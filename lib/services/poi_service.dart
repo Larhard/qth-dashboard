@@ -2,6 +2,7 @@ import 'package:get_storage/get_storage.dart';
 
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../refdata/ref_table.dart';
 import 'city_service.dart';
 import 'reference_service.dart';
 
@@ -130,9 +131,14 @@ class PoiService {
   }
 
   /// Merged list of the nearest POIs across [cats], nearest first. Loads any
-  /// reference tables that aren't in memory yet.
+  /// reference tables that aren't in memory yet. [excludeRefs] (e.g.
+  /// `ActivationService.instance.hiddenRefs`) gives refs to skip per category;
+  /// they are skipped BEFORE taking the [perCategory] nearest, so each category
+  /// still contributes up to [perCategory] items.
   Future<List<PoiHit>> nearby(double lat, double lon, Iterable<PoiCategory> cats,
-      {required int perCategory, required int maxItems}) async {
+      {required int perCategory,
+      required int maxItems,
+      Set<String> Function(PoiCategory c)? excludeRefs}) async {
     final out = <PoiHit>[];
     for (final c in cats) {
       final mode = cityModeOf(c);
@@ -144,12 +150,26 @@ class PoiService {
       }
       final t = await ReferenceService.instance.load(c);
       if (t == null) continue;
-      for (final h in t.nearestK(lat, lon, perCategory)) {
-        out.add(PoiHit.ref(c, t.row(h.index), lat, lon, distKm: h.distKm));
-      }
+      out.addAll(nearestRefs(c, t, lat, lon, perCategory,
+          exclude: excludeRefs?.call(c) ?? const <String>{}));
     }
     out.sort((a, b) => a.distKm.compareTo(b.distKm));
     return out.length > maxItems ? out.sublist(0, maxItems) : out;
+  }
+
+  /// The [k] references of [t] nearest to ([lat], [lon]) whose code is not in
+  /// [exclude], nearest first (over-fetches by `exclude.length`, so exactly
+  /// [k] are returned whenever the table has that many others).
+  static List<PoiHit> nearestRefs(PoiCategory c, RefTable t, double lat, double lon, int k,
+      {Set<String> exclude = const {}}) {
+    final out = <PoiHit>[];
+    for (final h in t.nearestK(lat, lon, k + exclude.length)) {
+      final row = t.row(h.index);
+      if (exclude.contains(row.ref)) continue;
+      out.add(PoiHit.ref(c, row, lat, lon, distKm: h.distKm));
+      if (out.length == k) break;
+    }
+    return out;
   }
 
   // ── List-view filter (persisted separately from the dashboard selection) ──

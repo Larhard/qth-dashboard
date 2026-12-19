@@ -1,0 +1,91 @@
+{
+  "_comment": [
+    "Offline-map regions for scripts/offline_maps/make_region.(ps1|sh). See docs/offline-maps.md.",
+    "bboxes: one or more [west, south, east, north] boxes (EPSG:4326); the catalogue bounds are their union.",
+    "extracts: Geofabrik extract paths (https://download.geofabrik.de/<path>-latest.osm.pbf) covering the bboxes.",
+    "sea: true → also render the sea from OSM water polygons (osmdata.openstreetmap.de, ODbL).",
+    "contourInterval / demResolution in metres; contours are only drawn from zoom 12.",
+    "Fields id, name, description, minZoom, maxZoom, format, attribution, license are copied into catalog.json."
+  ],
+  "defaults": {
+    "format": "jpg",
+    "jpegQuality": 80,
+    "attribution": "© OpenStreetMap contributors · Relief produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
+    "license": "Map data © OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright). Elevation: Copernicus DEM GLO-30 (ESA licence for the general public: free use, attribution notice required; https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM). Rendering: QTH Dashboard offline-map tooling."
+  },
+  "regions": [
+    {
+      "id": "pl-mountains",
+      "name": "Polish mountains (Tatras, Beskids, Sudetes)",
+      "description": "Topographic with hiking trails, contours and hillshade, zoom 6–15",
+      "bboxes": [
+        [18.70, 49.05, 23.00, 49.90],
+        [15.00, 50.10, 17.40, 51.00]
+      ],
+      "minZoom": 6,
+      "maxZoom": 15,
+      "extracts": ["europe/poland", "europe/slovakia", "europe/czech-republic"],
+      "sea": false,
+      "contourInterval": 10,
+      "demResolution": 30
+    },
+    {
+      "id": "pl-country",
+      "name": "Poland",
+      "description": "Whole country overview, zoom 5–13",
+      "bboxes": [
+        [14.05, 49.00, 24.20, 54.90]
+      ],
+      "minZoom": 5,
+      "maxZoom": 13,
+      "extracts": ["europe/poland"],
+      "sea": true,
+      "contourInterval": 50,
+      "demResolution": 60
+    },
+    {
+      "id": "pl-baltic",
+      "name": "Polish Baltic coast and Gdańsk Bay",
+      "description": "Coast, lagoons and harbours from Szczecin to the Vistula Spit, zoom 6–15",
+      "bboxes": [
+        [14.10, 53.40, 19.70, 54.90]
+      ],
+      "minZoom": 6,
+      "maxZoom": 15,
+      "extracts": ["europe/poland"],
+      "sea": true,
+      "contourInterval": 10,
+      "demResolution": 30
+    },
+    {
+      "id": "sample-kasprowy",
+      "name": "Sample: Kasprowy Wierch / Zakopane",
+      "description": "Small test area for the tooling (not published), zoom 10–15",
+      "bboxes": [
+        [19.90, 49.20, 20.04, 49.29]
+      ],
+      "minZoom": 10,
+      "maxZoom": 15,
+      "extracts": ["europe/poland/malopolskie", "europe/slovakia"],
+      "sea": false,
+      "contourInterval": 10,
+      "demResolution": 30,
+      "publish": false
+    },
+    {
+      "id": "sample-hel",
+      "name": "Sample: Hel peninsula",
+      "description": "Small coastal test area for the tooling (not published), zoom 9–14",
+      "bboxes": [
+        [18.60, 54.55, 18.85, 54.70]
+      ],
+      "minZoom": 9,
+      "maxZoom": 14,
+      "extracts": ["europe/poland/pomorskie"],
+      "sea": true,
+      "contourInterval": 10,
+      "demResolution": 30,
+      "publish": false
+    }
+  ]
+}

@@ -21,6 +21,7 @@ void main() {
       'kN0': kN0, 'kN1': kN1, 'kN2': kN2, 'kN3': kN3, 'kN4': kN4,
       'kNBg': kNBg, 'kNDiv': kNDiv, 'kNSheet': kNSheet,
       'kNEmgRing': kNEmgRing, 'kNEmgRingDim': kNEmgRingDim, 'kNEmgArc': kNEmgArc,
+      'kNMapAccuracy': kNMapAccuracy,
     };
     nightConstants.forEach((name, c) {
       test('$name has no green/blue channel', () {
@@ -41,6 +42,13 @@ void main() {
         'divider': p.divider, 'border': p.border, 'focus': p.focus,
         'rippleMuted': p.rippleMuted,
         'ringIdle': p.ringIdle, 'ringActive': p.ringActive, 'ringArc': p.ringArc,
+        // Map roles (basemap, overlays, attribution).
+        'mapWater': p.mapWater, 'mapLand': p.mapLand, 'mapLake': p.mapLake,
+        'mapRiver': p.mapRiver, 'mapCoast': p.mapCoast, 'mapBorder': p.mapBorder,
+        'mapPosition': p.mapPosition, 'mapAccuracy': p.mapAccuracy,
+        'mapRoute': p.mapRoute, 'mapWaypoint': p.mapWaypoint, 'mapAnchor': p.mapAnchor,
+        'mapLabel': p.mapLabel, 'mapClusterText': p.mapClusterText,
+        'mapAttributionBg': p.mapAttributionBg, 'mapAttributionText': p.mapAttributionText,
         // Nearby-POI category colours (every city tier and ham program).
         for (final c in PoiCategory.values) ...{
           'poi(${c.id})': p.poi(c),
@@ -54,6 +62,17 @@ void main() {
       expect(leaks, isEmpty,
           reason: 'these night roles leak green/blue light: $leaks');
     });
+  });
+
+  test('day map: land, water and line colours are distinguishable', () {
+    const p = Palette(true);
+    final c = {p.mapWater, p.mapLand, p.mapRiver, p.mapCoast, p.mapBorder};
+    expect(c.length, 5);
+  });
+
+  test('night map: land is distinguishable from water', () {
+    const p = Palette(false);
+    expect(p.mapLand, isNot(p.mapWater));
   });
 
   test('every POI category has a distinct day colour', () {

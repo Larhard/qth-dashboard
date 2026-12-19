@@ -86,3 +86,150 @@ abstract final class PoiTuning {
   /// "high enough" on a different hill would be meaningless.
   static const double summitZoneMaxDistKm = 3.0;
 }
+
+/// Map (lib/map/): clustering, labels, culling and tap targets.
+abstract final class MapTuning {
+  /// POI clusters are formed on a grid of cells about this many screen pixels.
+  /// Small on purpose: the map is for planning across MANY POIs, so nearby
+  /// points should stay individual dots as early as possible; only genuinely
+  /// dense areas (and world views) collapse into count bubbles.
+  static const double clusterCellPx = 20;
+
+  /// Bubble radius (px) for a cluster of 2 points; grows with log10(count)…
+  static const double clusterMinRadiusPx = 7;
+  /// …by this many pixels per decade of points.
+  static const double clusterRadiusPerDecadePx = 2.5;
+
+  /// Radius (px) of a single POI dot.
+  static const double poiDotRadiusPx = 3.5;
+
+  /// Activated POIs are drawn as hollow rings of this stroke width (px)…
+  static const double activatedRingStrokePx = 2;
+  /// …at this opacity when the last activation is older than 12 months.
+  static const double activatedOldAlpha = 0.45;
+
+  /// Single POIs get a text tag (reference / name) from this zoom up…
+  static const double poiLabelMinZoom = 10;
+  /// …but only while no more than this many single points are on screen.
+  static const int poiMaxLabels = 150;
+
+  /// Extra touch slop (px) around dots, bubbles and waypoints.
+  static const double tapSlopPx = 14;
+
+  /// Tapping a cluster zooms in this many levels (default action).
+  static const double clusterTapZoomIn = 2;
+
+  /// Viewport queries (basemap features, POI clusters) cover the visible area
+  /// grown by this fraction on every side, so small pans reuse the last result.
+  static const double queryPadFraction = 0.5;
+
+  /// Night mode recolours raster tiles to inverted luminance on the red channel,
+  /// scaled by this brightness (0..1): light paper → dim red, dark ink → black-ish
+  /// red stays readable without glare.
+  static const double nightTileBrightness = 0.6;
+
+  /// Stroke widths (px) of basemap lines and nav overlays.
+  static const double coastStrokePx = 1.2;
+  static const double borderStrokePx = 1.0;
+  static const double riverStrokePx = 1.0;
+  static const double routeStrokePx = 2.5;
+  static const double anchorStrokePx = 2.0;
+
+  /// Camera limits.
+  static const double minZoom = 1;
+  static const double maxZoom = 18;
+}
+
+/// Web planner (lib/planner/, PC browsers; online tiles allowed).
+abstract final class PlannerTuning {
+  /// Waypoint side panel width (px). With the panel open the map keeps
+  /// ≥ 700 px on a 1024 px wide window.
+  static const double panelWidth = 320;
+
+  /// The panel starts collapsed below this window width (px).
+  static const double panelAutoCollapseWidth = 900;
+
+  /// Search: at most this many results are listed.
+  static const int searchMaxResults = 30;
+
+  /// Zoom used when flying to a POI / coordinates found by search or picked
+  /// from the waypoint list.
+  static const double flyToZoom = 13;
+
+  /// A press that moves less than this (px) and lifts within [clickMaxMs] is a
+  /// click (add waypoint in "Add" mode / right-click), not a drag.
+  static const double clickSlopPx = 6;
+  static const int clickMaxMs = 600;
+
+  /// The map view is saved (restored on the next visit) this long after the
+  /// camera stops moving — never per frame.
+  static const int cameraSaveDelayMs = 600;
+
+  /// Start view (central Europe) when nothing is saved.
+  static const double startLat = 50;
+  static const double startLon = 15;
+  static const double startZoom = 5;
+}
+
+/// Phone map screen (lib/screens/map_screen.dart).
+abstract final class PhoneMapTuning {
+  /// Zoom when the map opens on the current position (also used for the first
+  /// fix after opening without one, and for the active target).
+  static const double initialZoom = 13;
+
+  /// View when there is no position, no saved camera and no target (central Europe).
+  static const double noFixLat = 50;
+  static const double noFixLon = 15;
+  static const double noFixZoom = 4;
+
+  /// Re-centre zooms in to at least this level (keeps the current zoom if deeper).
+  static const double recentreMinZoom = 10;
+}
+
+/// Offline-map downloads on the phone (lib/services/map_download_service.dart,
+/// lib/services/ortho_downloader.dart, lib/screens/offline_maps_screen.dart).
+/// Network only on an explicit tap.
+abstract final class MapDownloadTuning {
+  /// Default catalogue (contract in .claude/plans/map.md, docs/offline-maps.md).
+  /// The user may override it with a custom URL in Offline maps.
+  static const String catalogUrl =
+      'https://github.com/Larhard/qth-dashboard/releases/download/offline-maps/catalog.json';
+
+  /// User-Agent of every map download (catalogue, region files, aerial tiles).
+  static const String userAgent = 'QTH-Dashboard offline-map downloader (+https://github.com/Larhard/qth-dashboard)';
+
+  /// Connect / idle timeouts (seconds). Idle = no bytes for this long → the
+  /// download pauses with an error (resumable).
+  static const int connectTimeoutS = 20;
+  static const int idleTimeoutS = 60;
+
+  /// Downloads larger than this (bytes) ask "Download N MB? Wi-Fi recommended".
+  static const int confirmAboveBytes = 50 * 1000 * 1000;
+
+  /// Kept free on top of what the download needs (bytes).
+  static const int freeSpaceMarginBytes = 50 * 1000 * 1000;
+
+  /// Progress is published at most this often (ms) — no timer, checked per chunk.
+  static const int progressIntervalMs = 300;
+
+  /// GUGiK aerial photo (orthophoto) offline download: hard cap on tiles per area.
+  static const int orthoMaxTiles = 30000;
+
+  /// Deepest zoom the aerial download offers (and its default), and the
+  /// shallowest zoom it starts from.
+  static const int orthoMaxZoom = 17;
+  static const int orthoMinZoom = 8;
+
+  /// Parallel tile requests and the polite pause after each request (ms).
+  static const int orthoParallel = 2;
+  static const int orthoDelayMs = 100;
+
+  /// Size estimate per aerial tile (JPEG 256 px; measured 6–14 kB at z15–17).
+  static const int orthoAvgTileBytes = 12000;
+
+  /// Tiles written per SQLite transaction.
+  static const int orthoBatch = 50;
+
+  /// Attempts per tile before the download pauses with an error.
+  static const int orthoRetries = 3;
+}

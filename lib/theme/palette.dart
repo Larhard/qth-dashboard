@@ -124,6 +124,16 @@ const kNEmgRingDim = Color(0xFF1A0000); // night: idle ring (pure red)
 const kDEmgArc     = Color(0xFFFF6666); // day: arc animation end colour
 const kNEmgArc     = Color(0xFFAA0000); // night: arc animation end colour (pure red)
 
+// Map (lib/map/) — a dark chart in day mode so it sits with the rest of the UI;
+// night mode uses only the kN* ramp (plus black) like everything else.
+const kDMapWater  = Color(0xFF0B1E33); // sea / background (also lakes)
+const kDMapLand   = Color(0xFF1E2A1C); // land fill — dark olive
+const kDMapRiver  = Color(0xFF3A78B5); // rivers
+const kDMapCoast  = Color(0xFF6A9CCB); // coastline stroke
+const kDMapBorder = Color(0xFF9E7B5A); // country borders
+const kDMapAccuracy = Color(0x3355DD55); // GPS accuracy disc (translucent kDGps)
+const kNMapAccuracy = Color(0x40CC0000); // night accuracy disc (translucent kN1 — still pure red)
+
 /// Resolves a semantic colour role to a concrete colour for the current mode.
 ///
 /// Construct cheaply per build: `final p = Palette.of(_dayMode);`.  Each getter
@@ -215,6 +225,23 @@ class Palette {
         PoiCategory.port         => kDPortL,
         _                        => _poiDay(c).withValues(alpha: 0.75),
       };
+
+  // Map (lib/map/). Basemap fills/lines, then overlays drawn on top of it.
+  Color get mapWater    => day ? kDMapWater : Colors.black;
+  Color get mapLand     => day ? kDMapLand : kNBg;
+  Color get mapLake     => day ? kDMapWater : Colors.black;
+  Color get mapRiver    => day ? kDMapRiver : kN4;
+  Color get mapCoast    => day ? kDMapCoast : kN3;
+  Color get mapBorder   => day ? kDMapBorder : kN4;
+  Color get mapPosition => day ? kDGps : kN0;        // own position + heading arrow
+  Color get mapAccuracy => day ? kDMapAccuracy : kNMapAccuracy;
+  Color get mapRoute    => day ? kDNav : kN1;        // line to the active target
+  Color get mapWaypoint => day ? kDNavL : kN2;
+  Color get mapAnchor   => day ? kDAmb : kN2;        // anchor swing circle
+  Color get mapLabel    => day ? kDFg1 : kN2;        // waypoint / POI tags
+  Color get mapClusterText => Colors.black;          // count inside a POI bubble
+  Color get mapAttributionBg => day ? kDSheetBg : kNSheet;
+  Color get mapAttributionText => day ? kDFg2 : kN3;
 
   // Hold-to-clear / progress ring animation endpoints
   Color get ringIdle   => day ? kDEmgRingDim : kNEmgRingDim;

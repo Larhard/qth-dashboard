@@ -1,0 +1,89 @@
+/// POI details in the planner: the phone app's own detail sheets
+/// ([RefDetailSheet] — points, activation zone, QSOs needed, rules, reference
+/// link — and [CityDetailSheet]) in a bottom sheet, plus "Add as waypoint".
+library;
+
+import 'package:flutter/material.dart';
+
+import '../models/poi_hit.dart';
+import '../settings/display_settings.dart';
+import '../theme/palette.dart';
+import '../utils/formatting.dart' show loadSpeedUnit;
+import '../widgets/city_detail_sheet.dart';
+import '../widgets/ref_detail_sheet.dart';
+
+/// Shows [hit] in a bottom sheet (max [maxWidth] wide on a desktop window).
+/// Completes when the sheet is closed.
+Future<void> showPlannerPoiDetails(
+  BuildContext context, {
+  required PoiHit hit,
+  required bool dayMode,
+  required VoidCallback onAddWaypoint,
+  double maxWidth = 600,
+}) {
+  final p = Palette.of(dayMode);
+  return showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: p.sheetBg,
+    isScrollControlled: true,
+    constraints: BoxConstraints(maxWidth: maxWidth),
+    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
+    builder: (ctx) => PlannerPoiDetails(
+      hit: hit,
+      dayMode: dayMode,
+      onAddWaypoint: () {
+        Navigator.pop(ctx);
+        onAddWaypoint();
+      },
+    ),
+  );
+}
+
+/// The detail sheet with an "Add as waypoint" button floating at its bottom
+/// right. No own position on the PC, so distance-dependent rows stay hidden.
+class PlannerPoiDetails extends StatelessWidget {
+  final PoiHit hit;
+  final bool dayMode;
+  final VoidCallback onAddWaypoint;
+  const PlannerPoiDetails({super.key, required this.hit, required this.dayMode, required this.onAddWaypoint});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final sheet = hit.isRef
+        ? RefDetailSheet(
+            hit: hit,
+            dayMode: dayMode,
+            position: null,
+            speedUnit: loadSpeedUnit(),
+            coordFormat: loadCoordFormat(),
+            locatorType: loadLocatorType())
+        : CityDetailSheet(
+            nc: (city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg),
+            dayMode: dayMode,
+            position: null,
+            speedUnit: loadSpeedUnit(),
+            coordFormat: loadCoordFormat(),
+            locatorType: loadLocatorType());
+    return Stack(
+      children: [
+        sheet,
+        Positioned(
+          right: 16,
+          bottom: 16,
+          child: FilledButton.icon(
+            key: const ValueKey('poi_add'),
+            style: FilledButton.styleFrom(
+              backgroundColor: p.nav.withValues(alpha: 0.25),
+              foregroundColor: p.textPrimary,
+              side: BorderSide(color: p.nav),
+            ),
+            onPressed: onAddWaypoint,
+            icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+            label: const Text('Add as waypoint'),
+          ),
+        ),
+      ],
+    );
+  }
+}

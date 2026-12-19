@@ -1,0 +1,316 @@
+/// State of the web planner screen: tile source, enabled POI categories (multi-
+/// select, loaded in the background), selection, add mode, day/night and the
+/// waypoint operations (delegated to [WaypointService], the same store and
+/// GPX format the phone uses).
+library;
+
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:get_storage/get_storage.dart';
+
+import '../config/tuning.dart';
+import '../map/map_tiles.dart';
+import '../map/poi_source.dart';
+import '../models/poi_category.dart';
+import '../models/poi_hit.dart';
+import '../models/waypoint.dart';
+import '../services/waypoint_service.dart';
+import '../utils/gpx_utils.dart';
+import 'planner_data.dart';
+
+/// A saved map view (centre + zoom).
+typedef PlannerView = ({double lat, double lon, double zoom});
+
+/// Default view when nothing (valid) is saved.
+const PlannerView defaultPlannerView =
+    (lat: PlannerTuning.startLat, lon: PlannerTuning.startLon, zoom: PlannerTuning.startZoom);
+
+/// Decodes a stored view; null if missing or invalid (out of range, NaN…).
+PlannerView? decodePlannerView(Object? raw) {
+  if (raw is! Map) return null;
+  final lat = raw['lat'], lon = raw['lon'], zoom = raw['zoom'];
+  if (lat is! num || lon is! num || zoom is! num) return null;
+  final v = (lat: lat.toDouble(), lon: lon.toDouble(), zoom: zoom.toDouble());
+  if (!v.lat.isFinite || !v.lon.isFinite || !v.zoom.isFinite) return null;
+  if (v.lat.abs() > 90 || v.zoom < MapTuning.minZoom || v.zoom > MapTuning.maxZoom) return null;
+  // Panning across the antimeridian yields unwrapped longitudes — wrap them.
+  final wrapped = v.lon.abs() <= 180 ? v.lon : ((v.lon + 180) % 360 + 360) % 360 - 180;
+  return (lat: v.lat, lon: wrapped, zoom: v.zoom);
+}
+
+Map<String, double> encodePlannerView(PlannerView v) => {'lat': v.lat, 'lon': v.lon, 'zoom': v.zoom};
+
+/// Background map choice.
+enum PlannerTiles {
+  osm('OpenStreetMap'),
+  topo('OpenTopoMap'),
+  basemap('Basemap only (offline)');
+
+  final String label;
+  const PlannerTiles(this.label);
+
+  MapTiles get tiles => switch (this) {
+        PlannerTiles.osm => OnlineTiles.osm,
+        PlannerTiles.topo => OnlineTiles.openTopoMap,
+        PlannerTiles.basemap => const NoTiles(),
+      };
+
+  /// The bundled vector basemap is drawn only without online tiles.
+  bool get showBasemap => this == PlannerTiles.basemap;
+}
+
+class PlannerController extends ChangeNotifier {
+  PlannerController({required this.data, GetStorage? store}) : _store = store ?? GetStorage() {
+    _dayMode = _store.read<bool>(dayModeKey) ?? true;
+    _tiles = PlannerTiles.values.firstWhere((t) => t.name == _store.read<String>(tilesKey),
+        orElse: () => PlannerTiles.osm);
+    final available = data.categories.toSet();
+    final saved = _store.read<List>(enabledKey)?.map((e) => PoiCategory.byId('$e')).whereType<PoiCategory>();
+    final initial = (saved ?? defaultCategories).where(available.contains);
+    for (final c in PoiCategory.values) {
+      if (initial.contains(c)) _enable(c);
+    }
+  }
+
+  static const dayModeKey = 'day_mode';
+  static const tilesKey = 'planner_tiles';
+  static const enabledKey = 'planner_poi_enabled';
+  static const viewKey = 'planner_view';
+
+  /// Shown on first start: a planning set — the big activation programs plus
+  /// large cities for orientation. Everything else is one click away.
+  static const defaultCategories = [
+    PoiCategory.cityLarge,
+    PoiCategory.sota,
+    PoiCategory.pota,
+    PoiCategory.wwff,
+  ];
+
+  final PlannerData data;
+  final GetStorage _store;
+  final WaypointService _wps = WaypointService.instance;
+
+  late bool _dayMode;
+  late PlannerTiles _tiles;
+  final Set<PoiCategory> _enabled = {};
+  final Map<PoiCategory, PoiSource> _sources = {};
+  final Set<PoiCategory> _loading = {};
+  final Set<PoiCategory> _empty = {};
+  Future<void> _queue = Future.value();
+  PoiHit? _selectedPoi;
+  String? _selectedWaypointId;
+  bool _addMode = false;
+  bool _disposed = false;
+  Timer? _viewTimer;
+  PlannerView? _pendingView;
+
+  bool get dayMode => _dayMode;
+  PlannerTiles get tiles => _tiles;
+  bool get addMode => _addMode;
+  PoiHit? get selectedPoi => _selectedPoi;
+  String? get selectedWaypointId => _selectedWaypointId;
+
+  List<PoiCategory> get categories => data.categories;
+  bool isEnabled(PoiCategory c) => _enabled.contains(c);
+  bool isLoading(PoiCategory c) => _loading.contains(c);
+  bool isEmpty(PoiCategory c) => _empty.contains(c);
+  bool get anyLoading => _loading.isNotEmpty;
+
+  /// Points loaded for [c] (0 while loading / disabled).
+  int pointCount(PoiCategory c) => _sources[c]?.length ?? 0;
+
+  /// Map sources for the enabled, loaded categories (enum order: places under
+  /// programs). Instances are reused, so the map keeps its cluster indexes.
+  List<PoiSource> get sources => [
+        for (final c in PoiCategory.values)
+          if (_enabled.contains(c) && _sources[c] != null) _sources[c]!,
+      ];
+
+  // ── Settings ──────────────────────────────────────────────────────────────
+
+  void toggleDayMode() {
+    _dayMode = !_dayMode;
+    _store.write(dayModeKey, _dayMode);
+    notifyListeners();
+  }
+
+  void setTiles(PlannerTiles t) {
+    if (t == _tiles) return;
+    _tiles = t;
+    _store.write(tilesKey, t.name);
+    notifyListeners();
+  }
+
+  // ── Map view (restored on the next visit) ─────────────────────────────────
+
+  /// Where the map opens: the last saved view, else [defaultPlannerView].
+  PlannerView get initialView => decodePlannerView(_store.read(viewKey)) ?? defaultPlannerView;
+
+  /// Camera moved: saved once it has been still for
+  /// [PlannerTuning.cameraSaveDelayMs] (one write per pan / zoom, not per frame).
+  void viewChanged(double lat, double lon, double zoom) {
+    _pendingView = (lat: lat, lon: lon, zoom: zoom);
+    _viewTimer?.cancel();
+    _viewTimer = Timer(const Duration(milliseconds: PlannerTuning.cameraSaveDelayMs), flushView);
+  }
+
+  /// Writes a pending view now (also called on dispose).
+  void flushView() {
+    _viewTimer?.cancel();
+    _viewTimer = null;
+    final v = _pendingView;
+    _pendingView = null;
+    if (v == null) return;
+    final valid = decodePlannerView(encodePlannerView(v));
+    if (valid != null) _store.write(viewKey, encodePlannerView(valid));
+  }
+
+  // ── POI categories ────────────────────────────────────────────────────────
+
+  void setEnabled(PoiCategory c, bool on) {
+    if (on == _enabled.contains(c)) return;
+    if (on) {
+      _enable(c);
+    } else {
+      _enabled.remove(c);
+      _sources.remove(c);
+      data.unload(c);
+      if (_selectedPoi?.category == c) _selectedPoi = null;
+    }
+    _store.write(enabledKey, [for (final e in PoiCategory.values) if (_enabled.contains(e)) e.id]);
+    notifyListeners();
+  }
+
+  void _enable(PoiCategory c) {
+    _enabled.add(c);
+    if (_sources.containsKey(c) || _loading.contains(c)) return;
+    _empty.remove(c);
+    _loading.add(c);
+    // One category at a time, with a frame in between: on web parsing runs on
+    // the main thread, so the progress indicator gets painted and each
+    // category appears on the map as soon as it's ready.
+    _queue = _queue.then((_) => _load(c));
+  }
+
+  Future<void> _load(PoiCategory c) async {
+    await Future<void>.delayed(const Duration(milliseconds: 16));
+    if (_disposed) return;
+    PoiSource? src;
+    if (_enabled.contains(c)) {
+      try {
+        src = await data.load(c);
+      } catch (e) {
+        debugPrint('[planner] ${c.id} failed: $e');
+      }
+    }
+    if (_disposed) return;
+    _loading.remove(c);
+    if (!_enabled.contains(c)) {
+      data.unload(c);
+    } else if (src == null || src.length == 0) {
+      _empty.add(c);
+    } else {
+      _sources[c] = src;
+    }
+    notifyListeners();
+  }
+
+  /// Completes when every queued category load has finished (tests).
+  Future<void> get idle => _queue;
+
+  // ── Selection / add mode ──────────────────────────────────────────────────
+
+  void selectPoi(PoiHit? hit) {
+    _selectedPoi = hit;
+    if (hit != null) _selectedWaypointId = null;
+    notifyListeners();
+  }
+
+  void selectWaypoint(String? id) {
+    _selectedWaypointId = id;
+    if (id != null) _selectedPoi = null;
+    notifyListeners();
+  }
+
+  void setAddMode(bool on) {
+    if (on == _addMode) return;
+    _addMode = on;
+    notifyListeners();
+  }
+
+  // ── Waypoints ─────────────────────────────────────────────────────────────
+
+  List<Waypoint> get waypoints => _wps.waypoints;
+  String? get activeId => _wps.activeId;
+  Waypoint? get active => _wps.active;
+
+  /// Adds a waypoint (named "WPT n" if [name] is blank) and selects it.
+  Waypoint addWaypoint(double lat, double lon, {String name = ''}) {
+    final w = _wps.addManual(name, lat, lon);
+    _addMode = false;
+    _selectedWaypointId = w.id;
+    _selectedPoi = null;
+    notifyListeners();
+    return w;
+  }
+
+  /// "Add as waypoint" from a POI: reuses an identical saved point.
+  Waypoint addPoi(PoiHit hit) {
+    for (final w in _wps.waypoints) {
+      if (!w.isEmergency && w.name == hit.label && (w.lat - hit.lat).abs() < 1e-5 && (w.lon - hit.lon).abs() < 1e-5) {
+        selectWaypoint(w.id);
+        return w;
+      }
+    }
+    return addWaypoint(hit.lat, hit.lon, name: hit.label);
+  }
+
+  void rename(String id, String name) {
+    _wps.rename(id, name);
+    notifyListeners();
+  }
+
+  void moveWaypoint(String id, double lat, double lon) {
+    _wps.updateCoords(id, lat, lon);
+    notifyListeners();
+  }
+
+  void remove(String id) {
+    _wps.remove(id);
+    if (_selectedWaypointId == id) _selectedWaypointId = null;
+    notifyListeners();
+  }
+
+  /// [newIndex] already adjusted (ReorderableListView.onReorderItem).
+  void reorder(int oldIndex, int newIndex) {
+    _wps.reorder(oldIndex, newIndex);
+    notifyListeners();
+  }
+
+  /// Toggle the highlighted navigation target (drawn with a route marker on
+  /// the map; GPX itself has no "active" flag).
+  void toggleActive(String id) {
+    _wps.activeId == id ? _wps.deactivate() : _wps.setActive(id);
+    notifyListeners();
+  }
+
+  // ── GPX ───────────────────────────────────────────────────────────────────
+
+  /// GPX 1.1 of all waypoints (same writer as the phone's export).
+  String exportGpx() => GpxUtils.build(_wps.waypoints);
+
+  /// Imports GPX text with the phone's duplicate rules. Throws on bad XML.
+  ({int added, int skipped, int renamed}) importGpx(String text) {
+    final r = _wps.importWaypoints(GpxUtils.parse(text));
+    notifyListeners();
+    return r;
+  }
+
+  @override
+  void dispose() {
+    flushView();
+    _disposed = true;
+    super.dispose();
+  }
+}

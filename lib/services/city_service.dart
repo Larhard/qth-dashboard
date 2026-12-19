@@ -63,6 +63,27 @@ class CityService {
     _store.write(_modeKey, _mode.index);
   }
 
+  /// Every city of [mode] as one flat list (built once per mode, then cached).
+  /// For the map, which clusters points itself; empty if the mode has no data
+  /// (yet — an empty result is not cached, so a grid loaded later shows up).
+  /// The same List instance is returned each time, so map POI sources built
+  /// from it compare equal and reuse their cluster index.
+  List<City> allForMode(CityMode mode) {
+    final cached = _flat[mode];
+    if (cached != null) return cached;
+    final grid = switch (mode) {
+      CityMode.large => _largeGrid,
+      CityMode.precise => _preciseGrid,
+      CityMode.detailed => _detailedGrid,
+      CityMode.port => _portGrid,
+    };
+    final all = List<City>.unmodifiable([for (final cell in grid.values) ...cell]);
+    if (all.isNotEmpty) _flat[mode] = all;
+    return all;
+  }
+
+  final Map<CityMode, List<City>> _flat = {};
+
   // ── Loading ────────────────────────────────────────────────────────────────
 
   Future<void> load() async {

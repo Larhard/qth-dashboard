@@ -1,0 +1,560 @@
+/// Planner building blocks: category chips, legend, search box, POI details,
+/// add-mode banner and the waypoint side panel (+ its dialogs).
+library;
+
+import 'package:flutter/material.dart';
+
+import '../models/waypoint.dart';
+import '../theme/palette.dart';
+import '../utils/coordinate_utils.dart' show formatLat, formatLon, maidenhead;
+import 'planner_controller.dart';
+import 'planner_search.dart';
+
+// ── Category chips (multi-select) ───────────────────────────────────────────
+
+class CategoryChips extends StatelessWidget {
+  final PlannerController controller;
+  const CategoryChips({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final p = Palette.of(c.dayMode);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+      child: Wrap(
+        spacing: 4,
+        runSpacing: 4,
+        children: [
+          for (final cat in c.categories)
+            Tooltip(
+              message: c.isEmpty(cat) ? '${cat.label} — no data in this build' : cat.label,
+              child: FilterChip(
+                key: ValueKey('chip_${cat.id}'),
+                selected: c.isEnabled(cat),
+                onSelected: (on) => c.setEnabled(cat, on),
+                showCheckmark: false,
+                visualDensity: VisualDensity.compact,
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                padding: const EdgeInsets.symmetric(horizontal: 2),
+                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+                backgroundColor: Colors.black,
+                selectedColor: p.poi(cat).withValues(alpha: 0.22),
+                side: BorderSide(color: c.isEnabled(cat) ? p.poi(cat) : p.border),
+                avatar: c.isLoading(cat)
+                    ? SizedBox.square(
+                        dimension: 10, child: CircularProgressIndicator(strokeWidth: 1.5, color: p.poi(cat)))
+                    : _Dot(color: p.poi(cat), hollow: !c.isEnabled(cat)),
+                label: Text(cat.tag,
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: c.isEnabled(cat) ? p.textPrimary : p.textDim,
+                        decoration: c.isEmpty(cat) ? TextDecoration.lineThrough : null)),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Dot extends StatelessWidget {
+  final Color color;
+  final bool hollow;
+  const _Dot({required this.color, this.hollow = false});
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 10,
+        height: 10,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: hollow ? null : color,
+          border: Border.all(color: color, width: 1.5),
+        ),
+      );
+}
+
+// ── Legend ───────────────────────────────────────────────────────────────────
+
+/// Compact legend of what's on the map: colour, tag, number of points loaded.
+class MapLegend extends StatelessWidget {
+  final PlannerController controller;
+  const MapLegend({super.key, required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final p = Palette.of(c.dayMode);
+    final cats = [for (final cat in c.categories) if (c.isEnabled(cat)) cat];
+    if (cats.isEmpty) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+        decoration: BoxDecoration(
+          color: p.sheetBg.withValues(alpha: 0.85),
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: p.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            for (final cat in cats)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 1),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _Dot(color: p.poi(cat)),
+                  const SizedBox(width: 6),
+                  SizedBox(
+                      width: 44,
+                      child: Text(cat.tag, style: TextStyle(color: p.textPrimary, fontSize: 11))),
+                  Text(
+                    c.isLoading(cat)
+                        ? 'loading…'
+                        : c.isEmpty(cat)
+                            ? 'no data'
+                            : _count(c.pointCount(cat)),
+                    style: TextStyle(color: p.textDim, fontSize: 11),
+                  ),
+                ]),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  static String _count(int n) {
+    final s = '$n';
+    final b = StringBuffer();
+    for (var i = 0; i < s.length; i++) {
+      if (i > 0 && (s.length - i) % 3 == 0) b.write('\u202F'); // thin space
+      b.write(s[i]);
+    }
+    return b.toString();
+  }
+}
+
+// ── Search ───────────────────────────────────────────────────────────────────
+
+class PlannerSearchBox extends StatefulWidget {
+  final bool dayMode;
+  final Future<List<SearchResult>> Function(String query) onSearch;
+  final ValueChanged<SearchResult> onPick;
+  const PlannerSearchBox({super.key, required this.dayMode, required this.onSearch, required this.onPick});
+
+  @override
+  State<PlannerSearchBox> createState() => _PlannerSearchBoxState();
+}
+
+class _PlannerSearchBoxState extends State<PlannerSearchBox> {
+  final _text = TextEditingController();
+  List<SearchResult>? _results;
+  bool _busy = false;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit(String q) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    final List<SearchResult> r;
+    try {
+      r = await widget.onSearch(q);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+    if (!mounted) return;
+    if (r.length == 1) {
+      widget.onPick(r.first);
+      setState(() => _results = null);
+    } else {
+      setState(() => _results = r);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(widget.dayMode);
+    final results = _results;
+    return Material(
+      color: Colors.transparent,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            color: p.sheetBg.withValues(alpha: 0.92),
+            child: TextField(
+              key: const ValueKey('planner_search'),
+              controller: _text,
+              style: TextStyle(color: p.textPrimary, fontSize: 14),
+              decoration: InputDecoration(
+                hintText: 'Reference, name, lat lon or locator — Enter',
+                prefixIcon: _busy
+                    ? Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: SizedBox.square(
+                            dimension: 16, child: CircularProgressIndicator(strokeWidth: 2, color: p.textDim)),
+                      )
+                    : Icon(Icons.search, color: p.textDim, size: 20),
+                suffixIcon: _text.text.isEmpty && results == null
+                    ? null
+                    : IconButton(
+                        tooltip: 'Clear',
+                        icon: Icon(Icons.close, color: p.textDim, size: 18),
+                        onPressed: () => setState(() {
+                          _text.clear();
+                          _results = null;
+                        }),
+                      ),
+              ),
+              onChanged: (_) => setState(() {}),
+              onSubmitted: _submit,
+            ),
+          ),
+          if (results != null)
+            Container(
+              constraints: const BoxConstraints(maxHeight: 340),
+              decoration: BoxDecoration(
+                color: p.sheetBg.withValues(alpha: 0.96),
+                border: Border.all(color: p.border),
+              ),
+              child: results.isEmpty
+                  ? Padding(
+                      padding: const EdgeInsets.all(10),
+                      child: Text('Nothing found in the enabled categories',
+                          style: TextStyle(color: p.textDim, fontSize: 13)),
+                    )
+                  : ListView.builder(
+                      shrinkWrap: true,
+                      padding: EdgeInsets.zero,
+                      itemCount: results.length,
+                      itemBuilder: (_, i) {
+                        final r = results[i];
+                        final color = r.hit != null ? p.poi(r.hit!.category) : p.textSecondary;
+                        return InkWell(
+                          onTap: () {
+                            widget.onPick(r);
+                            setState(() => _results = null);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                            child: Row(children: [
+                              Icon(
+                                  switch (r.kind) {
+                                    SearchKind.coordinates => Icons.place_outlined,
+                                    SearchKind.locator => Icons.grid_on,
+                                    SearchKind.poi => Icons.circle,
+                                  },
+                                  size: r.kind == SearchKind.poi ? 10 : 16,
+                                  color: color),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                                  Text(r.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(color: p.textPrimary, fontSize: 13)),
+                                  Text(r.subtitle, style: TextStyle(color: p.textDim, fontSize: 11)),
+                                ]),
+                              ),
+                            ]),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+// ── Add-mode banner ──────────────────────────────────────────────────────────
+
+class AddModeBanner extends StatelessWidget {
+  final bool dayMode;
+  final VoidCallback onCancel;
+  const AddModeBanner({super.key, required this.dayMode, required this.onCancel});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    return Material(
+      color: p.sheetBg.withValues(alpha: 0.95),
+      shape: RoundedRectangleBorder(side: BorderSide(color: p.nav), borderRadius: BorderRadius.circular(4)),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 12),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.add_location_alt_outlined, color: p.nav, size: 18),
+          const SizedBox(width: 8),
+          Text('Click the map to place a waypoint', style: TextStyle(color: p.textPrimary, fontSize: 13)),
+          TextButton(onPressed: onCancel, child: const Text('Cancel (Esc)')),
+        ]),
+      ),
+    );
+  }
+}
+
+// ── Waypoint panel ───────────────────────────────────────────────────────────
+
+class WaypointPanel extends StatelessWidget {
+  final PlannerController controller;
+  final ValueChanged<Waypoint> onFlyTo;
+  const WaypointPanel({super.key, required this.controller, required this.onFlyTo});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final p = Palette.of(c.dayMode);
+    final wps = c.waypoints;
+    final date = c.data.referenceDate;
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
+        child: Row(children: [
+          Expanded(
+            child: Text('Waypoints (${wps.length})',
+                style: TextStyle(color: p.textPrimary, fontSize: 15, fontWeight: FontWeight.w600)),
+          ),
+          FilledButton.tonalIcon(
+            key: const ValueKey('wpt_add'),
+            style: FilledButton.styleFrom(
+              backgroundColor: c.addMode ? p.nav.withValues(alpha: 0.35) : p.sheetBg,
+              foregroundColor: p.textPrimary,
+              visualDensity: VisualDensity.compact,
+            ),
+            onPressed: () => c.setAddMode(!c.addMode),
+            icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+            label: Text(c.addMode ? 'Click map…' : 'Add'),
+          ),
+        ]),
+      ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+        child: Text('Right-click or long-press the map to add. Drag ≡ to reorder.',
+            style: TextStyle(color: p.textDim, fontSize: 11)),
+      ),
+      Divider(height: 1, color: p.divider),
+      Expanded(
+        child: wps.isEmpty
+            ? Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text('No waypoints yet.\nOpen a GPX file or add points on the map.',
+                      textAlign: TextAlign.center, style: TextStyle(color: p.textDim, fontSize: 13)),
+                ),
+              )
+            : ReorderableListView.builder(
+                buildDefaultDragHandles: false,
+                itemCount: wps.length,
+                onReorderItem: c.reorder,
+                itemBuilder: (context, i) => _WaypointTile(
+                  key: ValueKey(wps[i].id),
+                  index: i,
+                  w: wps[i],
+                  controller: c,
+                  onFlyTo: onFlyTo,
+                ),
+              ),
+      ),
+      Divider(height: 1, color: p.divider),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(12, 6, 12, 8),
+        child: Text(
+          'Reference lists: ${date == null ? 'none bundled' : date.toIso8601String().substring(0, 10)}. '
+          'The web version updates its lists only when it is rebuilt.',
+          key: const ValueKey('ref_date'),
+          style: TextStyle(color: p.textDim, fontSize: 11),
+        ),
+      ),
+    ]);
+  }
+}
+
+class _WaypointTile extends StatelessWidget {
+  final int index;
+  final Waypoint w;
+  final PlannerController controller;
+  final ValueChanged<Waypoint> onFlyTo;
+  const _WaypointTile(
+      {super.key, required this.index, required this.w, required this.controller, required this.onFlyTo});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final p = Palette.of(c.dayMode);
+    final selected = c.selectedWaypointId == w.id;
+    final active = c.activeId == w.id;
+    final nameColor = w.isEmergency ? p.emergency : (active ? p.nav : p.textPrimary);
+    return Material(
+      color: selected ? p.rippleMuted.withValues(alpha: 0.18) : Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          c.selectWaypoint(w.id);
+          onFlyTo(w);
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+          child: Row(children: [
+            ReorderableDragStartListener(
+              index: index,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: Icon(Icons.drag_handle, size: 18, color: p.textFaint),
+                ),
+              ),
+            ),
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(w.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: nameColor, fontSize: 13, fontWeight: selected ? FontWeight.w600 : FontWeight.w400)),
+                Text('${formatLat(w.lat)}  ${formatLon(w.lon)}  ${maidenhead(w.lat, w.lon).substring(0, 6)}',
+                    style: TextStyle(color: p.textDim, fontSize: 11)),
+              ]),
+            ),
+            IconButton(
+              tooltip: active ? 'Navigation target (click to clear)' : 'Set as navigation target',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(active ? Icons.flag : Icons.outlined_flag, size: 18, color: active ? p.nav : p.textFaint),
+              onPressed: () => c.toggleActive(w.id),
+            ),
+            PopupMenuButton<String>(
+              tooltip: 'More',
+              icon: Icon(Icons.more_vert, size: 18, color: p.textDim),
+              onSelected: (v) => switch (v) {
+                'rename' => _rename(context),
+                'coords' => _editCoords(context),
+                'delete' => _delete(context),
+                _ => null,
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'rename', child: Text('Rename')),
+                PopupMenuItem(value: 'coords', child: Text('Edit coordinates')),
+                PopupMenuItem(value: 'delete', child: Text('Delete')),
+              ],
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _rename(BuildContext context) async {
+    final name = await showTextDialog(context,
+        dayMode: controller.dayMode, title: 'Rename waypoint', initial: w.name, label: 'Name');
+    if (name != null && name.trim().isNotEmpty) controller.rename(w.id, name);
+  }
+
+  Future<void> _editCoords(BuildContext context) async {
+    final text = await showTextDialog(
+      context,
+      dayMode: controller.dayMode,
+      title: 'Coordinates of "${w.name}"',
+      initial: '${w.lat.toStringAsFixed(6)}, ${w.lon.toStringAsFixed(6)}',
+      label: 'lat, lon (decimal, DDM or DMS; N/S/E/W)',
+      validate: (s) => parseLatLon(s) == null ? 'Not a valid position' : null,
+    );
+    final ll = text == null ? null : parseLatLon(text);
+    if (ll != null) controller.moveWaypoint(w.id, ll.lat, ll.lon);
+  }
+
+  Future<void> _delete(BuildContext context) async {
+    final p = Palette.of(controller.dayMode);
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Delete waypoint?'),
+        content: Text('Remove "${w.name}"?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            style: TextButton.styleFrom(foregroundColor: p.emergency),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) controller.remove(w.id);
+  }
+}
+
+/// One-field dialog; returns the text, or null if cancelled.
+Future<String?> showTextDialog(
+  BuildContext context, {
+  required bool dayMode,
+  required String title,
+  required String initial,
+  required String label,
+  String? Function(String)? validate,
+}) =>
+    showDialog<String>(
+      context: context,
+      builder: (_) => _TextDialog(
+          dayMode: dayMode, title: title, initial: initial, label: label, validate: validate),
+    );
+
+class _TextDialog extends StatefulWidget {
+  final bool dayMode;
+  final String title, initial, label;
+  final String? Function(String)? validate;
+  const _TextDialog(
+      {required this.dayMode, required this.title, required this.initial, required this.label, this.validate});
+
+  @override
+  State<_TextDialog> createState() => _TextDialogState();
+}
+
+class _TextDialogState extends State<_TextDialog> {
+  late final _ctrl = TextEditingController(text: widget.initial);
+  String? _error;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final e = widget.validate?.call(_ctrl.text);
+    if (e != null) {
+      setState(() => _error = e);
+      return;
+    }
+    Navigator.pop(context, _ctrl.text);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(widget.dayMode);
+    return AlertDialog(
+      title: Text(widget.title),
+      content: SizedBox(
+        width: 380,
+        child: TextField(
+          key: const ValueKey('dialog_field'),
+          controller: _ctrl,
+          autofocus: true,
+          style: TextStyle(color: p.textPrimary),
+          decoration: InputDecoration(labelText: widget.label, errorText: _error),
+          onSubmitted: (_) => _submit(),
+        ),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+        TextButton(onPressed: _submit, child: const Text('Save')),
+      ],
+    );
+  }
+}

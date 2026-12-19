@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../config/ref_sources.dart';
 import '../models/poi_category.dart';
+import '../services/offline_map_service.dart';
 import '../services/poi_service.dart';
 import '../services/ref_updater.dart';
 import '../services/reference_service.dart';
@@ -15,6 +16,7 @@ import '../theme/palette.dart';
 /// • Nearby POI categories — which categories the dashboard cycles through.
 /// • Reference data — re-download amateur-radio reference lists from the
 ///   programs' official sources (the app's only network access).
+/// • Offline map — import / remove a raster MBTiles file from the device.
 class SettingsScreen extends StatefulWidget {
   final bool dayMode;
   const SettingsScreen({super.key, required this.dayMode});
@@ -27,12 +29,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Palette get _pal => Palette.of(widget.dayMode);
   final _progress = <PoiCategory, double?>{}; // null = indeterminate
   final _busy = <PoiCategory>{};
+  OfflineMapInfo? _map;
+  bool _mapBusy = false;
 
   @override
   void initState() {
     super.initState();
     ReferenceService.instance.revision.addListener(_refresh);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    OfflineMapService.instance.ensureLoaded().then((m) {
+      if (mounted) setState(() => _map = m);
+    });
   }
 
   @override
@@ -117,6 +124,74 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
     if (ok == true) _updateAll();
+  }
+
+  Future<void> _importMap() async {
+    setState(() => _mapBusy = true);
+    try {
+      final m = await OfflineMapService.instance.import();
+      if (m != null) {
+        _map = m;
+        _snack('Offline map installed: ${m.name}');
+      }
+    } on OfflineMapException catch (e) {
+      _snack(e.message);
+    } catch (e) {
+      _snack('Import failed — $e');
+    } finally {
+      if (mounted) setState(() => _mapBusy = false);
+    }
+  }
+
+  Future<void> _confirmRemoveMap() async {
+    final m = _map;
+    if (m == null) return;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        backgroundColor: _pal.sheetBg,
+        title: Text('Remove offline map?', style: TextStyle(color: _pal.textPrimary)),
+        content: Text('Deletes "${m.name}" (${m.sizeText}) from the app. The basic world '
+            'map stays. You can import the file again later.', style: TextStyle(color: _pal.textSecondary)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d, false),
+              child: Text('Cancel', style: TextStyle(color: _pal.textDim))),
+          TextButton(onPressed: () => Navigator.pop(d, true),
+              child: Text('Remove', style: TextStyle(color: _pal.textPrimary))),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await OfflineMapService.instance.remove();
+    if (mounted) setState(() => _map = null);
+    _snack('Offline map removed');
+  }
+
+  Widget _offlineMapTile() {
+    final m = _map;
+    return ListTile(
+      leading: Icon(Icons.map_outlined, color: _pal.textSecondary),
+      title: Text(m?.name ?? 'No offline map installed',
+          style: TextStyle(color: m == null ? _pal.textFaint : _pal.textPrimary)),
+      subtitle: _mapBusy
+          ? Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: LinearProgressIndicator(color: _pal.textSecondary, backgroundColor: _pal.divider),
+            )
+          : Text(
+              m == null
+                  ? 'Only the built-in world map is shown.'
+                  : '${m.format.toUpperCase()} · ${m.sizeText} · ${m.zoomText}\n${m.boundsText}\n${m.attribution}',
+              style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.35)),
+      isThreeLine: m != null && !_mapBusy,
+      trailing: m == null || _mapBusy
+          ? null
+          : IconButton(
+              tooltip: 'Remove offline map',
+              icon: Icon(Icons.delete_outline, color: _pal.textDim),
+              onPressed: _confirmRemoveMap,
+            ),
+    );
   }
 
   Widget _section(String title, [String? hint]) => Padding(
@@ -233,6 +308,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
               onPressed: _busy.isEmpty ? _confirmUpdateAll : null,
               icon: Icon(Icons.sync, color: _pal.textSecondary),
               label: Text('Update all', style: TextStyle(color: _pal.textSecondary)),
+              style: OutlinedButton.styleFrom(
+                  side: BorderSide(color: _pal.border), overlayColor: _pal.rippleMuted),
+            ),
+          ),
+          Divider(color: _pal.divider, height: 32),
+          _section('Offline map (MBTiles)',
+              'Optional detailed map under the waypoints and POIs. Import a raster '
+              '.mbtiles file (PNG / JPEG / WebP tiles) that you already have on the phone; '
+              'it is copied into the app and never downloaded. Vector (pbf) files are not supported. '
+              'One map at a time; importing replaces it.'),
+          _offlineMapTile(),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            child: OutlinedButton.icon(
+              onPressed: _mapBusy ? null : _importMap,
+              icon: Icon(Icons.file_open_outlined, color: _pal.textSecondary),
+              label: Text(_map == null ? 'Import…' : 'Replace…', style: TextStyle(color: _pal.textSecondary)),
               style: OutlinedButton.styleFrom(
                   side: BorderSide(color: _pal.border), overlayColor: _pal.rippleMuted),
             ),

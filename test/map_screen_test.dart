@@ -1,0 +1,410 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart' show TileCoordinates, TileLayer, TileProvider;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:get_storage/get_storage.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:qth_dashboard/config/tuning.dart';
+import 'package:qth_dashboard/map/basemap_layer.dart';
+import 'package:qth_dashboard/map/map_tiles.dart';
+import 'package:qth_dashboard/map/poi_source.dart';
+import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/refdata/basemap.dart';
+import 'package:qth_dashboard/refdata/ref_table.dart';
+import 'package:qth_dashboard/screens/map_screen.dart';
+import 'package:qth_dashboard/services/waypoint_service.dart';
+import 'package:qth_dashboard/settings/display_settings.dart';
+import 'package:qth_dashboard/utils/formatting.dart';
+
+class _Bundle extends CachingAssetBundle {
+  final Map<String, Uint8List> files;
+  _Bundle(this.files);
+  @override
+  Future<ByteData> load(String key) async => ByteData.sublistView(files[key]!);
+}
+
+BasemapStore _store() {
+  final bin = encodeBasemap([
+    BasemapSourceLayer(kind: BasemapKind.land, minZoom: 0, maxZoom: 255, scale: 10000, features: [
+      BasemapSourceFeature([
+        [18, 49, 21, 49, 21, 50, 18, 50]
+      ]),
+    ]),
+  ]);
+  return BasemapStore(
+    bundle: _Bundle({
+      'bm/manifest.json': utf8.encode(jsonEncode({
+        'files': [
+          {'file': 'w.bin', 'minZoom': 0, 'maxZoom': 255}
+        ]
+      })),
+      'bm/w.bin': bin,
+    }),
+    assetDir: 'bm/',
+    decodeInBackground: false,
+  );
+}
+
+/// 1×1 transparent PNG.
+final _png = base64Decode(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
+
+class _FakeTiles extends TileProvider {
+  int disposed = 0;
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) => MemoryImage(_png);
+  @override
+  void dispose() {
+    disposed++;
+    super.dispose();
+  }
+}
+
+RefTable _table(List<(String, double, double)> rows) => RefTable.fromColumns(
+      [for (final r in rows) '${r.$1}\tName ${r.$1}\t${r.$2}\t${r.$3}\t1000\t4'],
+      Float64List.fromList([for (final r in rows) r.$2]),
+      Float64List.fromList([for (final r in rows) r.$3]),
+    );
+
+Position _pos(double lat, double lon) => Position(
+      latitude: lat,
+      longitude: lon,
+      timestamp: DateTime(2026),
+      accuracy: 5,
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 0,
+      speedAccuracy: 0,
+    );
+
+/// SOTA is in memory at once; POTA arrives when the test completes [potaLoad].
+class _FakeData implements MapPoiData {
+  final RefPoiSource sota;
+  final RefPoiSource pota;
+  Completer<PoiSource?> potaLoad = Completer();
+  Set<PoiCategory>? saved;
+  int released = 0;
+  final loadCalls = <PoiCategory>[];
+  _FakeData(this.sota, this.pota);
+
+  @override
+  List<PoiCategory> get available => const [PoiCategory.sota, PoiCategory.pota];
+  @override
+  Set<PoiCategory> get initialSelection => {PoiCategory.sota, PoiCategory.pota};
+  @override
+  void saveSelection(Set<PoiCategory> selected) => saved = {...selected};
+  @override
+  PoiSource? sourceNow(PoiCategory c) => c == PoiCategory.sota ? sota : null;
+  @override
+  Future<PoiSource?> load(PoiCategory c) {
+    loadCalls.add(c);
+    return c == PoiCategory.pota ? potaLoad.future : Future.value(sourceNow(c));
+  }
+
+  @override
+  void release() => released++;
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final tmp = Directory.systemTemp.createTempSync('qth_map_screen_test');
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'), (_) async => tmp.path);
+
+  const summit = LatLng(49.2320, 19.9817);
+  final sota = RefPoiSource(PoiCategory.sota, _table([('SP/TA-001', summit.latitude, summit.longitude)]));
+  final pota = RefPoiSource(PoiCategory.pota, _table([('SP-0001', 52.0, 21.0)]));
+
+  setUpAll(() async {
+    await GetStorage.init();
+    WaypointService.instance.load();
+    // Built up front: a background isolate never reports back in fake async.
+    await clusterIndexFor(sota, background: false);
+    await clusterIndexFor(pota, background: false);
+  });
+
+  setUp(() async {
+    final ws = WaypointService.instance;
+    for (final w in ws.waypoints) {
+      ws.remove(w.id);
+    }
+    await GetStorage().remove('map_source');
+    await GetStorage().remove('map_camera');
+  });
+
+  /// Pushes the map from a host page; returns a getter for the popped result.
+  Future<bool? Function()> open(WidgetTester tester, _FakeData data,
+      {Position? position, ValueNotifier<Position?>? live, Future<MapTiles?> Function()? loadTiles}) async {
+    tester.view.physicalSize = const Size(400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    bool? result;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (ctx) => Scaffold(
+          body: Center(
+            child: TextButton(
+              onPressed: () async {
+                result = await Navigator.push<bool>(
+                    ctx,
+                    MaterialPageRoute(
+                        builder: (_) => MapScreen(
+                              position: position,
+                              dayMode: true,
+                              speedUnit: SpeedUnit.metric,
+                              coordFormat: CoordFormat.degDec,
+                              locatorType: LocatorType.maidenhead,
+                              positionUpdates: live ?? ValueNotifier(null),
+                              poiData: data,
+                              basemapStore: _store(),
+                              loadTiles: loadTiles ?? () async => null,
+                            )));
+              },
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    // Not pumpAndSettle: the loading bar animates while a table loads.
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500)); // route transition
+    await tester.pump();
+    return () => result;
+  }
+
+  QthMap map(WidgetTester tester) => tester.widget<QthMap>(find.byType(QthMap));
+  Offset mapCentre(WidgetTester tester) => tester.getCenter(find.byType(QthMap));
+
+  Future<void> tapMapCentre(WidgetTester tester) async {
+    await tester.tapAt(mapCentre(tester));
+    await tester.pump(const Duration(milliseconds: 600)); // past the double-tap window
+    await tester.pumpAndSettle();
+  }
+
+  group('resolveMapSource', () {
+    test('default: the imported file if installed, else the offline basemap', () {
+      expect(resolveMapSource(null, fileAvailable: true), MapSource.file);
+      expect(resolveMapSource(null, fileAvailable: false), MapSource.basemap);
+    });
+    test('saved choice wins; a removed file falls back to the basemap', () {
+      expect(resolveMapSource('osm', fileAvailable: true), MapSource.osm);
+      expect(resolveMapSource('topo', fileAvailable: false), MapSource.openTopo);
+      expect(resolveMapSource('file', fileAvailable: false), MapSource.basemap);
+      expect(resolveMapSource('bogus', fileAvailable: false), MapSource.basemap);
+    });
+  });
+
+  group('initialMapView', () {
+    test('current position wins over a saved camera, at the local zoom', () {
+      final v = initialMapView(position: const LatLng(49, 20), savedCamera: [10, 10, 5], focus: const LatLng(1, 1));
+      expect(v.center, const LatLng(49, 20));
+      expect(v.zoom, PhoneMapTuning.initialZoom);
+    });
+    test('no position: saved camera, then target, then default', () {
+      expect(initialMapView(savedCamera: [54.5, 18.5, 9.5]).center, const LatLng(54.5, 18.5));
+      expect(initialMapView(savedCamera: [54.5, 18.5, 9.5]).zoom, 9.5);
+      expect(initialMapView(savedCamera: ['x', 1, 2], focus: const LatLng(1, 2)).center, const LatLng(1, 2));
+      expect(initialMapView(savedCamera: [99, 0, 5]).zoom, PhoneMapTuning.noFixZoom, reason: 'invalid camera ignored');
+      expect(initialMapView().center, const LatLng(PhoneMapTuning.noFixLat, PhoneMapTuning.noFixLon));
+    });
+  });
+
+  testWidgets('opens on the current position at the local zoom, even with a saved camera', (tester) async {
+    await GetStorage().write('map_camera', [10.0, 10.0, 6.0]);
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(49.5, 20.1));
+    final cam = map(tester).controller!.camera;
+    expect(cam.center.latitude, closeTo(49.5, 1e-6));
+    expect(cam.zoom, PhoneMapTuning.initialZoom);
+  });
+
+  testWidgets('no fix: uses the dashboard\'s last fix; else last camera, then centres on the first fix', (tester) async {
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    // The dashboard already published a fix → that is the current position.
+    await open(tester, data, live: ValueNotifier(_pos(51, 17)));
+    expect(map(tester).controller!.camera.center.latitude, closeTo(51, 1e-6));
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(GetStorage().read<List>('map_camera')?.first, closeTo(51, 1e-6), reason: 'view saved on close');
+
+    // Nothing at all → last viewed camera; the first fix then centres + zooms in.
+    await GetStorage().write('map_camera', [54.0, 18.0, 7.0]);
+    final live = ValueNotifier<Position?>(null);
+    await open(tester, data, live: live);
+    LatLng centre() => map(tester).controller!.camera.center;
+    expect(centre().latitude, closeTo(54, 1e-6));
+    expect(map(tester).controller!.camera.zoom, 7);
+    live.value = _pos(54.4, 18.6);
+    await tester.pump();
+    expect(centre().latitude, closeTo(54.4, 1e-6));
+    expect(map(tester).controller!.camera.zoom, PhoneMapTuning.initialZoom);
+  });
+
+  testWidgets('shows all selected categories at once; POTA added when its table arrives', (tester) async {
+    final data = _FakeData(sota, pota);
+    await open(tester, data);
+
+    expect(find.text('SOTA'), findsOneWidget);
+    expect(find.text('POTA'), findsOneWidget);
+    expect(map(tester).poiSources, [sota]);
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    expect(data.loadCalls, [PoiCategory.pota]);
+
+    data.potaLoad.complete(pota);
+    await tester.pump();
+    expect(map(tester).poiSources, [sota, pota], reason: 'several programs visible together for planning');
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+
+    // Hiding a category removes it and persists the selection.
+    await tester.tap(find.text('SOTA'));
+    await tester.pump();
+    expect(map(tester).poiSources, [pota]);
+    expect(data.saved, {PoiCategory.pota});
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(data.released, 1, reason: 'tables loaded for the map are freed on close');
+  });
+
+  testWidgets('tap POI → Navigate here sets the active waypoint and pops true', (tester) async {
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    final result = await open(tester, data, position: _pos(summit.latitude, summit.longitude));
+
+    await tapMapCentre(tester);
+    expect(find.text('Navigate here'), findsOneWidget);
+    await tester.tap(find.text('Navigate here'));
+    await tester.pumpAndSettle();
+
+    final active = WaypointService.instance.active;
+    expect(active, isNotNull);
+    expect(active!.name, 'SP/TA-001 Name SP/TA-001');
+    expect(active.lat, closeTo(summit.latitude, 1e-9));
+    expect(result(), isTrue);
+    expect(find.byType(MapScreen), findsNothing);
+  });
+
+  testWidgets('long press adds a waypoint only after confirming', (tester) async {
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(50, 15));
+    final ws = WaypointService.instance;
+
+    await tester.longPressAt(mapCentre(tester));
+    await tester.pumpAndSettle();
+    expect(find.text('Add waypoint here?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(ws.waypoints, isEmpty);
+
+    await tester.longPressAt(mapCentre(tester));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'Camp');
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(ws.waypoints.single.name, 'Camp');
+    expect(ws.waypoints.single.lat, closeTo(50, 0.01));
+    expect(ws.activeId, isNull, reason: 'adding a waypoint does not start navigation');
+  });
+
+  testWidgets('tap waypoint: Navigate sets it active; when active, Stop navigating clears it', (tester) async {
+    final ws = WaypointService.instance;
+    final w = ws.addManual('Hut', 50, 15);
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    var result = await open(tester, data, position: _pos(50, 15));
+
+    await tapMapCentre(tester);
+    expect(find.text('Hut'), findsWidgets);
+    await tester.tap(find.text('Navigate'));
+    await tester.pumpAndSettle();
+    expect(ws.activeId, w.id);
+    expect(result(), isTrue);
+
+    result = await open(tester, data, position: _pos(50, 15));
+    await tapMapCentre(tester);
+    await tester.tap(find.text('Stop navigating'));
+    await tester.pumpAndSettle();
+    expect(ws.activeId, isNull);
+    expect(find.byType(MapScreen), findsOneWidget, reason: 'stopping keeps the map open');
+  });
+
+  testWidgets('follows live fixes until the user pans the map', (tester) async {
+    final live = ValueNotifier<Position?>(null);
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(50, 15), live: live);
+    LatLng centre() => map(tester).controller!.camera.center;
+
+    live.value = _pos(50.01, 15.01);
+    await tester.pump();
+    expect(centre().latitude, closeTo(50.01, 1e-6));
+    expect(find.byIcon(Icons.gps_fixed), findsOneWidget);
+
+    await tester.drag(find.byType(QthMap), const Offset(80, 60));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.gps_not_fixed), findsOneWidget, reason: 'a pan turns follow-me off');
+    final panned = centre();
+
+    live.value = _pos(50.02, 15.02);
+    await tester.pump();
+    expect(centre(), panned, reason: 'no auto-move while follow is off');
+    expect(map(tester).nav.position, const LatLng(50.02, 15.02));
+
+    // Follow on again re-centres on the latest fix.
+    await tester.tap(find.byIcon(Icons.gps_not_fixed));
+    await tester.pump();
+    expect(centre().latitude, closeTo(50.02, 1e-6));
+  });
+
+  testWidgets('map source: file by default when installed; switching rebuilds a fresh provider', (tester) async {
+    final built = <_FakeTiles>[];
+    Future<MapTiles?> load() async {
+      final p = _FakeTiles();
+      built.add(p);
+      return ProviderTiles(provider: p, attribution: 'Test map');
+    }
+
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(50, 15), loadTiles: load);
+    expect(map(tester).tiles, isA<ProviderTiles>());
+    expect(map(tester).showBasemap, isTrue);
+    expect(find.text('Test map'), findsOneWidget, reason: 'attribution visible');
+
+    Future<void> pick(String label) async {
+      await tester.tap(find.byTooltip('Map layer'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await pick('OpenStreetMap (online)');
+    expect(map(tester).tiles, OnlineTiles.osm);
+    expect(map(tester).showBasemap, isTrue, reason: 'basemap stays under online tiles (no signal)');
+    expect(built.single.disposed, 1, reason: 'flutter_map disposed the file provider');
+    expect(GetStorage().read<String>('map_source'), 'osm');
+
+    await pick('Offline map file');
+    expect(built.length, 2);
+    expect((map(tester).tiles as ProviderTiles).provider, same(built.last));
+
+    await pick('Offline basemap');
+    expect(map(tester).tiles, isA<NoTiles>());
+  });
+
+  testWidgets('saved online choice is restored; an unused probe provider is disposed', (tester) async {
+    await GetStorage().write('map_source', 'topo');
+    final probe = _FakeTiles();
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, loadTiles: () async => ProviderTiles(provider: probe));
+    expect(map(tester).tiles, OnlineTiles.openTopoMap);
+    expect(probe.disposed, 1);
+  });
+}

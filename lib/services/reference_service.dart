@@ -1,14 +1,13 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:get_storage/get_storage.dart';
-import 'package:path_provider/path_provider.dart';
 
 import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
 import '../refdata/ref_table.dart';
+import 'ref_storage.dart';
 
 /// Where a program's data currently comes from.
 enum RefOrigin { bundled, downloaded }
@@ -28,7 +27,8 @@ class RefInfo {
 ///                `tool/fetch_refs.dart` (described by `assets/refs/manifest.json`);
 ///   • downloaded — `<app-support>/refs/<id>.tsv`, written by "Update via network".
 /// Whichever is NEWER is used, so an app update that ships fresher data beats an
-/// old download and vice versa.
+/// old download and vice versa. On web (the planner) there is no downloaded
+/// copy: [RefStorage] is a stub there, so this file stays free of dart:io.
 ///
 /// Tables are loaded lazily (only categories that are actually shown) and parsed
 /// in a background isolate, so the UI never janks on SOTA's ~170k rows. Only the
@@ -43,7 +43,7 @@ class ReferenceService {
   final Map<PoiCategory, RefInfo> _bundled = {};
   final Map<PoiCategory, RefTable> _tables = {};
   final Map<PoiCategory, Future<RefTable?>> _loading = {};
-  Directory? _dir;
+  RefStorage? _storage;
 
   /// Bumped whenever a table finishes loading or is replaced — listeners
   /// (dashboard, list view) re-query when it changes.
@@ -63,12 +63,11 @@ class ReferenceService {
     } catch (_) {
       // No bundled references in this build (fetch_refs not run) — that's fine.
     }
-    try {
-      _dir = Directory('${(await getApplicationSupportDirectory()).path}/refs');
-    } catch (_) {}
+    _storage = await RefStorage.open();
   }
 
   RefInfo? _downloaded(PoiCategory c) {
+    if (_storage == null) return null; // web: bundled lists only
     final m = _store.read<Map>(_metaKey(c));
     if (m == null) return null;
     final date = DateTime.tryParse('${m['date']}');
@@ -109,7 +108,7 @@ class ReferenceService {
       // whole file and no copy of a 14 MB String between isolates.
       final RefTable table;
       if (which.origin == RefOrigin.downloaded) {
-        table = await compute(_tableFromFile, '${_dir!.path}/${c.id}.tsv');
+        table = await _storage!.load(c.id);
       } else {
         final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
         table = await compute(RefTable.fromBytes, bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes));
@@ -142,11 +141,8 @@ class ReferenceService {
     final header = RefFileHeader.parse(normalizedText.substring(
         0, normalizedText.indexOf('\n').clamp(0, normalizedText.length)));
     if (header == null || header.count <= 0) throw const FormatException('empty reference file');
-    final dir = _dir ?? (throw StateError('storage unavailable'));
-    await dir.create(recursive: true);
-    final tmp = File('${dir.path}/${c.id}.tsv.part');
-    await tmp.writeAsString(normalizedText, flush: true);
-    await tmp.rename('${dir.path}/${c.id}.tsv'); // atomic swap
+    final storage = _storage ?? (throw StateError('storage unavailable'));
+    await storage.write(c.id, normalizedText);
     await _store.write(_metaKey(c), {
       'date': header.date.toIso8601String().substring(0, 10),
       'count': header.count,
@@ -158,14 +154,8 @@ class ReferenceService {
   /// Forget a download and fall back to the bundled copy (if any).
   Future<void> deleteDownloaded(PoiCategory c) async {
     await _store.remove(_metaKey(c));
-    try {
-      final f = File('${_dir?.path}/${c.id}.tsv');
-      if (await f.exists()) await f.delete();
-    } catch (_) {}
+    await _storage?.delete(c.id);
     _tables.remove(c);
     revision.value++;
   }
 }
-
-/// Isolate entry: read a downloaded reference file and index it.
-RefTable _tableFromFile(String path) => RefTable.fromBytes(File(path).readAsBytesSync());

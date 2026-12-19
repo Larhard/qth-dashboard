@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "generated": "2026-12-19",
+  "source": "Natural Earth (public domain), naturalearthdata.com, via github.com/nvkelso/natural-earth-vector",
+  "files": [
+    {
+      "file": "world_110m.bin",
+      "minZoom": 0,
+      "maxZoom": 4,
+      "bytes": 58826
+    },
+    {
+      "file": "world_50m.bin",
+      "minZoom": 4,
+      "maxZoom": 7,
+      "bytes": 634621
+    },
+    {
+      "file": "world_10m.bin",
+      "minZoom": 7,
+      "maxZoom": 255,
+      "bytes": 4257135
+    }
+  ]
+}

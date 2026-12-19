@@ -66,9 +66,71 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         }
     }
 
+    // ── Offline map import (pickFileToPath) ───────────────────────────────────
+    // Any file type (MBTiles has no registered MIME type). The picked document
+    // is streamed to `dest` on a background thread — never loaded into memory
+    // (map files can be several GB). Result: {name, size} or null if cancelled.
+    private var mapPickResult: MethodChannel.Result? = null
+    private var mapPickDest: String? = null
+
+    private fun copyPickedFile(uri: Uri, dest: String, result: MethodChannel.Result) {
+        val main = Handler(Looper.getMainLooper())
+        Thread {
+            var name = "map.mbtiles"
+            var size = -1L
+            try {
+                contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    if (c.moveToFirst()) {
+                        val ni = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                        val si = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                        if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni)
+                        if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                    }
+                }
+                val out = java.io.File(dest)
+                out.parentFile?.mkdirs()
+                if (size > 0 && size > (out.parentFile?.usableSpace ?: Long.MAX_VALUE)) {
+                    main.post { result.error("NO_SPACE", "Not enough free storage", null) }
+                    return@Thread
+                }
+                var copied = 0L
+                contentResolver.openInputStream(uri).use { input ->
+                    if (input == null) throw java.io.IOException("Cannot open the file")
+                    java.io.FileOutputStream(out).use { output ->
+                        val buf = ByteArray(1 shl 20)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            copied += n
+                        }
+                    }
+                }
+                main.post { result.success(mapOf("name" to name, "size" to copied)) }
+            } catch (e: Exception) {
+                try { java.io.File(dest).delete() } catch (_: Exception) {}
+                val code = if (e.message?.contains("ENOSPC") == true) "NO_SPACE" else "COPY_ERROR"
+                main.post { result.error(code, e.message, null) }
+            }
+        }.start()
+    }
+
     @Deprecated("Still required for FlutterActivity compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQUEST_PICK_MAP) {
+            val pending = mapPickResult ?: return
+            val dest = mapPickDest
+            mapPickResult = null
+            mapPickDest = null
+            val uri = data?.data
+            if (resultCode == Activity.RESULT_OK && uri != null && dest != null) {
+                copyPickedFile(uri, dest, pending)
+            } else {
+                pending.success(null)
+            }
+            return
+        }
         if (requestCode != REQUEST_PICK_FILE) return
         val pending = filePickerResult ?: return
         filePickerResult = null
@@ -291,6 +353,24 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             REQUEST_PICK_FILE
                         )
                     }
+                    "pickFileToPath" -> {
+                        val dest = call.argument<String>("dest")
+                        if (dest == null) {
+                            result.error("BAD_ARGS", "dest missing", null)
+                        } else {
+                            mapPickResult?.success(null) // a stale request is cancelled
+                            mapPickResult = result
+                            mapPickDest = dest
+                            @Suppress("DEPRECATION")
+                            startActivityForResult(
+                                Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                    type = "*/*"
+                                },
+                                REQUEST_PICK_MAP
+                            )
+                        }
+                    }
                     "getPendingGpx" -> {
                         // Return content from an ACTION_VIEW intent (or null).
                         // Consumed once so repeated calls return null.
@@ -431,6 +511,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
     companion object {
         private const val REQUEST_PICK_FILE = 1001
+        private const val REQUEST_PICK_MAP = 1002
     }
 }
 

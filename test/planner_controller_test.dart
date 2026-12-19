@@ -1,0 +1,194 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/models/city.dart';
+import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_hit.dart';
+import 'package:qth_dashboard/planner/planner_controller.dart';
+import 'package:qth_dashboard/planner/planner_gpx.dart';
+import 'package:qth_dashboard/utils/gpx_utils.dart';
+
+import 'planner_test_support.dart';
+
+void main() {
+  setUpAll(initPlannerStorage);
+  setUp(() async {
+    clearWaypoints();
+    await GetStorage().remove(PlannerController.enabledKey);
+    await GetStorage().remove(PlannerController.tilesKey);
+    await GetStorage().remove(PlannerController.viewKey);
+  });
+
+  final sota = fakeTable([('SP/BZ-005', 'Turbacz', 49.54278, 20.11139)]);
+  final pota = fakeTable([('PL-0001', 'Park', 50.0, 20.0), ('PL-0002', 'Park 2', 51.0, 21.0)]);
+  final gma = fakeTable([('GMA/1', 'Hill', 48.0, 18.0)]);
+  final cities = [const City(name: 'Kraków', country: 'PL', lat: 50.06, lon: 19.94)];
+
+  FakePlannerData data() => FakePlannerData(
+        tables: {PoiCategory.sota: sota, PoiCategory.pota: pota, PoiCategory.gma: gma},
+        cities: {PoiCategory.cityLarge: cities},
+      );
+
+  group('categories (multi-select)', () {
+    test('default planning set is enabled and loaded in the background, one by one', () async {
+      final d = data();
+      final c = PlannerController(data: d);
+      // WWFF is in the default set but has no data in this build → skipped.
+      expect(c.isEnabled(PoiCategory.sota), isTrue);
+      expect(c.isEnabled(PoiCategory.pota), isTrue);
+      expect(c.isEnabled(PoiCategory.cityLarge), isTrue);
+      expect(c.isEnabled(PoiCategory.gma), isFalse);
+      expect(c.anyLoading, isTrue);
+      await c.idle;
+      expect(c.anyLoading, isFalse);
+      expect(d.loads, [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.pota]);
+      expect(c.pointCount(PoiCategory.pota), 2);
+      // Several categories visible at once; places drawn under programs.
+      expect(c.sources.map((s) => s.category), [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.pota]);
+    });
+
+    test('selection persists; disabling frees the data', () async {
+      final c = PlannerController(data: data());
+      await c.idle;
+      c.setEnabled(PoiCategory.gma, true);
+      c.setEnabled(PoiCategory.sota, false);
+      await c.idle;
+      expect(c.sources.map((s) => s.category), [PoiCategory.cityLarge, PoiCategory.gma, PoiCategory.pota]);
+
+      final d2 = data();
+      final again = PlannerController(data: d2);
+      expect(again.isEnabled(PoiCategory.gma), isTrue);
+      expect(again.isEnabled(PoiCategory.sota), isFalse);
+      await again.idle;
+      expect(d2.loads, isNot(contains(PoiCategory.sota)));
+    });
+
+    test('a chip switched off while queued is not kept', () async {
+      final d = data();
+      final c = PlannerController(data: d);
+      c.setEnabled(PoiCategory.pota, false); // still queued
+      await c.idle;
+      expect(c.pointCount(PoiCategory.pota), 0);
+      expect(c.isLoading(PoiCategory.pota), isFalse);
+      expect(d.loads, isNot(contains(PoiCategory.pota)));
+    });
+
+    test('a category without rows is marked empty', () async {
+      final d = FakePlannerData(tables: {PoiCategory.sota: fakeTable([])});
+      final c = PlannerController(data: d);
+      await c.idle;
+      expect(c.isEmpty(PoiCategory.sota), isTrue);
+      expect(c.sources, isEmpty);
+    });
+
+    test('tiles choice persists; online tiles hide the basemap', () {
+      final c = PlannerController(data: data());
+      expect(c.tiles, PlannerTiles.osm);
+      expect(c.tiles.showBasemap, isFalse);
+      c.setTiles(PlannerTiles.basemap);
+      expect(PlannerController(data: data()).tiles, PlannerTiles.basemap);
+      expect(PlannerTiles.basemap.showBasemap, isTrue);
+      expect(PlannerTiles.topo.tiles.attribution, contains('OpenTopoMap'));
+    });
+  });
+
+  group('waypoints', () {
+    test('add, add POI (deduplicated), rename, move, reorder, target, delete', () {
+      final c = PlannerController(data: data());
+      final a = c.addWaypoint(50, 20);
+      expect(a.name, startsWith('WPT'));
+      expect(c.selectedWaypointId, a.id);
+
+      final hit = PoiHit.ref(PoiCategory.sota, sota.row(0), 0, 0);
+      final b = c.addPoi(hit);
+      expect(b.name, 'SP/BZ-005 Turbacz');
+      expect(c.addPoi(hit).id, b.id);
+      expect(c.waypoints, hasLength(2));
+
+      c.rename(a.id, 'Camp');
+      c.moveWaypoint(a.id, 51.5, 21.5);
+      final moved = c.waypoints.firstWhere((w) => w.id == a.id);
+      expect((moved.name, moved.lat, moved.lon), ('Camp', 51.5, 21.5));
+
+      expect(c.waypoints.first.id, b.id); // newest first
+      c.reorder(0, 1);
+      expect(c.waypoints.first.id, a.id);
+
+      c.toggleActive(b.id);
+      expect(c.activeId, b.id);
+      c.toggleActive(b.id);
+      expect(c.activeId, isNull);
+
+      c.remove(a.id);
+      expect(c.waypoints.map((w) => w.id), [b.id]);
+      expect(c.selectedWaypointId, isNot(a.id));
+    });
+
+    test('GPX save → open round-trip uses the phone format and duplicate rules', () {
+      final c = PlannerController(data: data());
+      c.addWaypoint(49.54278, 20.11139, name: 'SP/BZ-005 Turbacz');
+      c.addWaypoint(50.061430, 19.936580, name: 'Kraków & <Wawel>');
+      final gpx = c.exportGpx();
+      expect(gpx, contains('creator="QTH Dashboard"'));
+      expect(GpxUtils.parse(gpx).map((w) => w.name), ['Kraków & <Wawel>', 'SP/BZ-005 Turbacz']);
+
+      // Re-opening the same file adds nothing (exact duplicates)…
+      expect(c.importGpx(gpx), (added: 0, skipped: 2, renamed: 0));
+
+      // …into an empty planner it restores every point.
+      clearWaypoints();
+      final r = c.importGpx(gpx);
+      expect(r.added, 2);
+      final names = {for (final w in c.waypoints) w.name: w};
+      expect(names['Kraków & <Wawel>']!.lat, closeTo(50.06143, 1e-6));
+      expect(names['SP/BZ-005 Turbacz']!.lon, closeTo(20.11139, 1e-6));
+    });
+
+    test('bad GPX throws (the screen shows a message)', () {
+      final c = PlannerController(data: data());
+      expect(() => c.importGpx('<gpx'), throwsA(anything));
+    });
+
+    test('GPX file name', () {
+      expect(gpxFileName(DateTime(2026, 3, 7)), 'qth_plan_20260307.gpx');
+    });
+  });
+
+  group('map view (restored on reopen)', () {
+    test('decode validates and wraps', () {
+      expect(decodePlannerView({'lat': 49.5, 'lon': 20.1, 'zoom': 11}), (lat: 49.5, lon: 20.1, zoom: 11.0));
+      expect(decodePlannerView({'lat': 10, 'lon': 190, 'zoom': 5})!.lon, closeTo(-170, 1e-9));
+      expect(decodePlannerView(null), isNull);
+      expect(decodePlannerView('x'), isNull);
+      expect(decodePlannerView({'lat': 95, 'lon': 0, 'zoom': 5}), isNull);
+      expect(decodePlannerView({'lat': 0, 'lon': 0, 'zoom': 40}), isNull);
+      expect(decodePlannerView({'lat': double.nan, 'lon': 0, 'zoom': 5}), isNull);
+      expect(decodePlannerView({'lat': '1', 'lon': 0, 'zoom': 5}), isNull);
+    });
+
+    test('nothing saved → default view', () {
+      expect(PlannerController(data: data()).initialView, defaultPlannerView);
+    });
+
+    test('camera changes are saved once, after the camera settles', () async {
+      final c = PlannerController(data: data());
+      for (var i = 0; i < 10; i++) {
+        c.viewChanged(49 + i / 100, 20, 9); // a pan: many frames
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+      expect(GetStorage().read(PlannerController.viewKey), isNull); // still moving
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      expect(PlannerController(data: data()).initialView, (lat: 49.09, lon: 20.0, zoom: 9.0));
+    });
+
+    test('dispose flushes a pending view; invalid views are not saved', () {
+      final c = PlannerController(data: data());
+      c.viewChanged(54.4, 18.6, 12);
+      c.dispose();
+      expect(PlannerController(data: data()).initialView, (lat: 54.4, lon: 18.6, zoom: 12.0));
+      final d = PlannerController(data: data());
+      d.viewChanged(0, 0, 99);
+      d.flushView();
+      expect(PlannerController(data: data()).initialView.zoom, 12.0);
+    });
+  });
+}

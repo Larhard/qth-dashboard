@@ -1,0 +1,359 @@
+/// Main planner layout: toolbar, POI category chips (multi-select), the map
+/// with search / legend / POI details on top, and the waypoint side panel.
+library;
+
+import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart' show MapController;
+import 'package:latlong2/latlong.dart' show LatLng;
+
+import '../config/tuning.dart';
+import '../map/basemap_layer.dart';
+import '../map/nav_layers.dart';
+import '../map/poi_source.dart';
+import '../map/qth_map.dart';
+import '../models/city.dart';
+import '../models/poi_category.dart';
+import '../models/poi_hit.dart';
+import '../refdata/ref_table.dart';
+import '../theme/palette.dart';
+import 'planner_controller.dart';
+import 'planner_gpx.dart';
+import 'planner_search.dart';
+import 'planner_widgets.dart';
+import 'poi_details.dart';
+
+class PlannerScreen extends StatefulWidget {
+  final PlannerController controller;
+  final BasemapStore? basemapStore;
+  const PlannerScreen({super.key, required this.controller, this.basemapStore});
+
+  @override
+  State<PlannerScreen> createState() => _PlannerScreenState();
+}
+
+class _PlannerScreenState extends State<PlannerScreen> {
+  final _map = MapController();
+  bool? _panelOpen; // null → decided by window width on first build
+  late final PlannerView _startView = widget.controller.initialView;
+
+  // Click detection on the map (Add mode / right-click), see _onPointerUp.
+  Offset? _downPos;
+  Duration _downTime = Duration.zero;
+  int _downButtons = 0;
+  LatLng? _pendingAdd;
+
+  PlannerController get c => widget.controller;
+
+  // Save the map view right away when the tab is hidden / closed.
+  late final _lifecycle = AppLifecycleListener(onHide: c.flushView, onInactive: c.flushView);
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle; // create the listener
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    c.flushView();
+    _map.dispose();
+    super.dispose();
+  }
+
+  // ── Map interaction ───────────────────────────────────────────────────────
+
+  void _onPointerDown(PointerDownEvent e) {
+    _downPos = e.localPosition;
+    _downTime = e.timeStamp;
+    _downButtons = e.buttons;
+  }
+
+  void _onPointerUp(PointerUpEvent e) {
+    final start = _downPos;
+    _downPos = null;
+    if (start == null) return;
+    final isClick = (e.localPosition - start).distance <= PlannerTuning.clickSlopPx &&
+        (e.timeStamp - _downTime).inMilliseconds <= PlannerTuning.clickMaxMs;
+    if (!isClick) return;
+    final LatLng at;
+    try {
+      at = _map.camera.screenOffsetToLatLng(e.localPosition);
+    } catch (_) {
+      return; // map not laid out yet
+    }
+    if (_downButtons & kSecondaryMouseButton != 0) {
+      _addAt(at);
+    } else if (c.addMode) {
+      // The map's own tap (POI hit) is resolved in the same event dispatch,
+      // after this listener; if it hits a POI, _onTapPoi adds the POI instead.
+      _pendingAdd = at;
+      Future.microtask(() {
+        final p = _pendingAdd;
+        _pendingAdd = null;
+        if (p != null && mounted) _addAt(p);
+      });
+    }
+  }
+
+  void _onTapPoi(PoiHit hit) {
+    if (_pendingAdd != null) {
+      _pendingAdd = null;
+      c.addPoi(hit);
+      _openPanel();
+      return;
+    }
+    _showPoi(hit);
+  }
+
+  /// The phone's detail sheet (rules, points, reference link) + "Add as waypoint".
+  void _showPoi(PoiHit hit) {
+    c.selectPoi(hit);
+    showPlannerPoiDetails(context, hit: hit, dayMode: c.dayMode, onAddWaypoint: () {
+      c.addPoi(hit);
+      _openPanel();
+    }).whenComplete(() {
+      if (c.selectedPoi == hit) c.selectPoi(null);
+    });
+  }
+
+  void _addAt(LatLng p) {
+    c.addWaypoint(p.latitude, p.longitude);
+    _openPanel();
+  }
+
+  void _openPanel() {
+    if (_panelOpen != true) setState(() => _panelOpen = true);
+  }
+
+  void _flyTo(double lat, double lon, [double zoom = PlannerTuning.flyToZoom]) =>
+      _map.move(LatLng(lat, lon), zoom);
+
+  // ── Search ────────────────────────────────────────────────────────────────
+
+  Future<List<SearchResult>> _search(String q) async {
+    final tables = <PoiCategory, RefTable>{};
+    final cities = <PoiCategory, List<City>>{};
+    for (final s in c.sources) {
+      switch (s) {
+        case RefPoiSource():
+          tables[s.category] = s.table;
+        case CityPoiSource():
+          cities[s.category] = s.cities;
+      }
+    }
+    final sw = Stopwatch()..start();
+    // First search over a table: build its keys in chunks (page stays live).
+    for (final t in tables.values) {
+      await prepareSearchKeys(t);
+    }
+    final tKeys = sw.elapsedMilliseconds;
+    final r = plannerSearch(q, tables: tables, cities: cities);
+    debugPrint('[planner] search "$q": ${r.length} results in ${sw.elapsedMilliseconds}ms '
+        '(keys ${tKeys}ms)');
+    return r;
+  }
+
+  void _pickResult(SearchResult r) {
+    _flyTo(r.lat, r.lon, r.zoom);
+    if (r.hit != null) _showPoi(r.hit!);
+  }
+
+  // ── GPX ───────────────────────────────────────────────────────────────────
+
+  void _snack(String text) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(text)));
+  }
+
+  Future<void> _openGpx() async {
+    try {
+      final f = await pickGpxFile();
+      if (f == null) return;
+      final r = c.importGpx(f.text);
+      _openPanel();
+      _snack('${f.name}: ${r.added} added'
+          '${r.skipped > 0 ? ', ${r.skipped} already in the list' : ''}'
+          '${r.renamed > 0 ? ', ${r.renamed} renamed' : ''}');
+    } catch (e) {
+      _snack('Could not read GPX: $e');
+    }
+  }
+
+  Future<void> _saveGpx() async {
+    if (c.waypoints.isEmpty) {
+      _snack('No waypoints to save');
+      return;
+    }
+    final name = gpxFileName(DateTime.now());
+    try {
+      if (await saveGpxFile(c.exportGpx(), name)) {
+        _snack('Saved $name (${c.waypoints.length} waypoints) — import it on the phone in Waypoints');
+      }
+    } catch (e) {
+      _snack('Could not save GPX: $e');
+    }
+  }
+
+  // ── Build ─────────────────────────────────────────────────────────────────
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(listenable: c, builder: (context, _) => _build(context));
+  }
+
+  Widget _build(BuildContext context) {
+    final p = Palette.of(c.dayMode);
+    final width = MediaQuery.sizeOf(context).width;
+    final panelOpen = _panelOpen ?? width >= PlannerTuning.panelAutoCollapseWidth;
+
+    return CallbackShortcuts(
+      bindings: {
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          c.setAddMode(false);
+          c.selectPoi(null);
+        },
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          appBar: AppBar(
+            titleSpacing: 12,
+            title: Text('QTH Planner', style: TextStyle(color: p.textPrimary, fontSize: 18)),
+            actions: [
+              _TilesMenu(controller: c),
+              IconButton(
+                tooltip: 'Open GPX (adds its waypoints)',
+                icon: const Icon(Icons.file_open_outlined),
+                onPressed: _openGpx,
+              ),
+              IconButton(
+                tooltip: 'Save GPX (download — import it on the phone)',
+                icon: const Icon(Icons.download_outlined),
+                onPressed: _saveGpx,
+              ),
+              IconButton(
+                tooltip: c.dayMode ? 'Night mode (red)' : 'Day mode',
+                icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
+                onPressed: c.toggleDayMode,
+              ),
+              IconButton(
+                tooltip: panelOpen ? 'Hide waypoints' : 'Show waypoints',
+                icon: Icon(panelOpen ? Icons.view_sidebar : Icons.view_sidebar_outlined),
+                onPressed: () => setState(() => _panelOpen = !panelOpen),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
+          body: Column(
+            children: [
+              CategoryChips(controller: c),
+              Divider(height: 1, color: p.divider),
+              Expanded(
+                child: Row(
+                  children: [
+                    Expanded(child: _mapArea(p)),
+                    if (panelOpen) ...[
+                      VerticalDivider(width: 1, color: p.divider),
+                      SizedBox(
+                        width: PlannerTuning.panelWidth,
+                        child: WaypointPanel(
+                          controller: c,
+                          onFlyTo: (w) => _flyTo(w.lat, w.lon),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _mapArea(Palette p) {
+    return Stack(
+      children: [
+        Positioned.fill(
+          child: MouseRegion(
+            cursor: c.addMode ? SystemMouseCursors.precise : MouseCursor.defer,
+            child: Listener(
+              onPointerDown: _onPointerDown,
+              onPointerUp: _onPointerUp,
+              child: QthMap(
+                dayMode: c.dayMode,
+                controller: _map,
+                initialCenter: LatLng(_startView.lat, _startView.lon),
+                initialZoom: _startView.zoom,
+                onPositionChanged: (cam, _) =>
+                    c.viewChanged(cam.center.latitude, cam.center.longitude, cam.zoom),
+                tiles: c.tiles.tiles,
+                showBasemap: c.tiles.showBasemap,
+                basemapStore: widget.basemapStore,
+                poiSources: c.sources,
+                nav: NavOverlay(waypoints: c.waypoints, target: c.active),
+                onTapPoi: _onTapPoi,
+                onTapWaypoint: (w) {
+                  c.selectWaypoint(w.id);
+                  _openPanel();
+                },
+                onLongPress: _addAt,
+              ),
+            ),
+          ),
+        ),
+        if (c.anyLoading)
+          const Positioned(top: 0, left: 0, right: 0, child: LinearProgressIndicator(minHeight: 3)),
+        Positioned(
+          top: 10,
+          left: 10,
+          width: 360,
+          child: PlannerSearchBox(dayMode: c.dayMode, onSearch: _search, onPick: _pickResult),
+        ),
+        if (c.addMode)
+          Positioned(
+            top: 10,
+            right: 10,
+            child: AddModeBanner(dayMode: c.dayMode, onCancel: () => c.setAddMode(false)),
+          ),
+        Positioned(left: 10, bottom: 22, child: MapLegend(controller: c)),
+      ],
+    );
+  }
+}
+
+class _TilesMenu extends StatelessWidget {
+  final PlannerController controller;
+  const _TilesMenu({required this.controller});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(controller.dayMode);
+    return PopupMenuButton<PlannerTiles>(
+      tooltip: 'Map background',
+      initialValue: controller.tiles,
+      onSelected: controller.setTiles,
+      itemBuilder: (_) => [
+        for (final t in PlannerTiles.values)
+          CheckedPopupMenuItem(
+              value: t,
+              checked: t == controller.tiles,
+              child: Text(t.label, style: TextStyle(color: p.textPrimary))),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.layers_outlined, color: p.textSecondary),
+          const SizedBox(width: 6),
+          Text(controller.tiles.label, style: TextStyle(color: p.textSecondary, fontSize: 13)),
+          Icon(Icons.arrow_drop_down, color: p.textSecondary),
+        ]),
+      ),
+    );
+  }
+}

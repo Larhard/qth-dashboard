@@ -44,6 +44,48 @@ class RefTable {
   HamRef row(int i) =>
       HamRef.fromTsv(utf8.decode(Uint8List.sublistView(_data, _start[i], _end[i]), allowMalformed: true))!;
 
+  /// Rows whose reference code (first column, verbatim) is in [refs], ascending.
+  /// One pass over the raw bytes with no per-row allocation: each row's code
+  /// is hashed in place and compared byte-wise only on a hash match.
+  Int32List rowsWithRefs(Set<String> refs) {
+    if (refs.isEmpty || isEmpty) return Int32List(0);
+    final byHash = <int, List<Uint8List>>{};
+    for (final r in refs) {
+      final b = utf8.encode(r);
+      (byHash[_hashBytes(b, 0, b.length)] ??= []).add(b);
+    }
+    final out = <int>[];
+    for (var i = 0; i < length; i++) {
+      final s = _start[i], e = _end[i];
+      final t = _indexOf(_data, 0x09, s, e);
+      final end = t < 0 ? e : t;
+      final cands = byHash[_hashBytes(_data, s, end)];
+      if (cands == null) continue;
+      for (final c in cands) {
+        if (c.length != end - s) continue;
+        var k = 0;
+        while (k < c.length && _data[s + k] == c[k]) {
+          k++;
+        }
+        if (k == c.length) {
+          out.add(i);
+          break;
+        }
+      }
+    }
+    return Int32List.fromList(out);
+  }
+
+  /// FNV-1a over bytes [from, to), 26-bit so the product stays exact in a JS
+  /// double (same result on VM and web).
+  static int _hashBytes(Uint8List b, int from, int to) {
+    var h = 0x811C9DC5 & 0x3FFFFFF;
+    for (var i = from; i < to; i++) {
+      h = ((h ^ b[i]) * 0x01000193) & 0x3FFFFFF;
+    }
+    return h;
+  }
+
   /// Builds a table from a normalized reference file (see `ham_ref.dart`).
   factory RefTable.fromTsv(String text) => RefTable.fromBytes(utf8.encode(text));
 
@@ -193,6 +235,43 @@ class RefTable {
     final poleward = math.min(89.9, lat.abs() + (ring + 1) * _cellDeg);
     final kmPerDegLon = 111.32 * math.cos(poleward * math.pi / 180);
     return ring * _cellDeg * math.min(110.57, kmPerDegLon);
+  }
+
+  /// Indices of rows inside the box (edges inclusive), found via the grid.
+  ///
+  /// A box with [west] > [east] crosses the antimeridian; longitudes outside
+  /// ±180 (unwrapped map bounds) are accepted, and a span of 360° or more means
+  /// every longitude. Stops after [limit] hits; order is deterministic (grid
+  /// cell order, then row order within a cell).
+  List<int> indicesInBounds(double south, double west, double north, double east, {int limit = 5000}) {
+    if (isEmpty || limit <= 0) return const [];
+    if (south > north) {
+      final t = south;
+      south = north;
+      north = t;
+    }
+    var span = east - west;
+    if (span < 0) span += 360;
+    final allLon = !(span < 360);
+    final w = ((west + 180) % 360 + 360) % 360 - 180; // wrap to [-180,180)
+    final lonCells = allLon ? _lonBins : math.min(_lonBins, (w + span).floor() - w.floor() + 1);
+    final firstLon = allLon ? -180 : w.floor();
+    final out = <int>[];
+    final lat0 = _latBin(math.max(-90, south)), lat1 = _latBin(math.min(90, north));
+    for (var lb = lat0; lb <= lat1; lb++) {
+      for (var c = 0; c < lonCells; c++) {
+        final cell = _grid[_key(lb, _lonBin((firstLon + c).toDouble()))];
+        if (cell == null) continue;
+        for (final i in cell) {
+          final la = lats[i];
+          if (la < south || la > north) continue;
+          if (!allLon && ((lons[i] - w) % 360 + 360) % 360 > span) continue;
+          out.add(i);
+          if (out.length >= limit) return out;
+        }
+      }
+    }
+    return out;
   }
 
   /// The single closest reference, or null if the table is empty.

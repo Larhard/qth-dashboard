@@ -3,8 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../config/tuning.dart';
+import '../map/poi_layer.dart' show activationMarkColor;
+import '../models/activation_log.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../services/activation_service.dart';
 import '../services/poi_service.dart';
 import '../services/reference_service.dart';
 import '../services/waypoint_service.dart';
@@ -58,11 +61,13 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
     _selected = PoiService.instance.listSelection.where(avail.contains).toSet();
     if (_selected.isEmpty) _selected = PoiService.instance.active.toSet();
     _reload();
+    ActivationService.instance.revision.addListener(_reload);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   }
 
   @override
   void dispose() {
+    ActivationService.instance.revision.removeListener(_reload);
     // The list may have loaded many tables; keep only the dashboard's one.
     ReferenceService.instance.retainOnly({PoiService.instance.current});
     super.dispose();
@@ -73,12 +78,52 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
 
   void _reload() {
     final p = _pos;
+    final act = ActivationService.instance;
+    final today = DateTime.now();
     setState(() {
       _items = p == null
           ? Future.value(const [])
           : PoiService.instance.nearby(p.latitude, p.longitude, _selected,
-              perCategory: PoiTuning.listPerCategory, maxItems: PoiTuning.listMaxItems);
+              perCategory: PoiTuning.listPerCategory,
+              maxItems: PoiTuning.listMaxItems,
+              excludeRefs: act.filter == ActivationFilter.all
+                  ? null
+                  : (c) => act.hiddenRefs(c, today: today));
     });
+  }
+
+  /// "Show: …" activation filter (persisted; shared with the map).
+  Widget _activationMenu() {
+    final f = ActivationService.instance.filter;
+    final on = f != ActivationFilter.all;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: PopupMenuButton<ActivationFilter>(
+        tooltip: 'Show POIs by activation',
+        initialValue: f,
+        color: _pal.sheetBg,
+        onSelected: ActivationService.instance.setFilter, // revision → _reload
+        itemBuilder: (_) => [
+          for (final v in ActivationFilter.values)
+            PopupMenuItem(
+              value: v,
+              child: Text(v.label,
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: v == f ? FontWeight.w700 : FontWeight.w400,
+                      color: _pal.textDim)),
+            ),
+        ],
+        child: Chip(
+          avatar: Icon(Icons.filter_alt_outlined, size: 16, color: on ? _pal.textSecondary : _pal.textDim),
+          label: Text(on ? f.label : 'Show: All',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+                  color: on ? _pal.textSecondary : _pal.textDim)),
+          backgroundColor: _pal.tileBg,
+          side: BorderSide(color: on ? _pal.textSecondary : _pal.divider),
+        ),
+      ),
+    );
   }
 
   Future<void> _refreshPosition() async {
@@ -139,6 +184,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           children: [
+            _activationMenu(),
             for (final c in _available)
               Padding(
                 padding: const EdgeInsets.only(right: 6),
@@ -163,6 +209,9 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   Widget _row(PoiHit h) {
     final color = _pal.poi(h.category);
     final sub = _pal.poiSub(h.category);
+    final mark = h.isRef
+        ? ActivationService.instance.markFor(h.category, h.ref!.ref)
+        : ActivationMark.none;
     return InkWell(
       onTap: () => _copy(h),
       onLongPress: () => _details(h),
@@ -187,6 +236,13 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                       maxLines: 1, overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: color)),
                 ),
+                if (mark != ActivationMark.none)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(Icons.check_circle_outline,
+                        size: 16, color: activationMarkColor(color, mark),
+                        semanticLabel: 'Activated'),
+                  ),
               ]),
               if (h.isRef)
                 Text(h.name, maxLines: 1, overflow: TextOverflow.ellipsis,

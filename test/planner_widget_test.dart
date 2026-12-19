@@ -1,0 +1,238 @@
+import 'dart:convert';
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/map/basemap_layer.dart';
+import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/models/city.dart';
+import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/planner/planner_app.dart';
+import 'package:qth_dashboard/planner/planner_controller.dart';
+import 'package:qth_dashboard/planner/poi_details.dart';
+import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
+import 'package:qth_dashboard/refdata/basemap.dart';
+
+import 'planner_test_support.dart';
+
+class _Bundle extends CachingAssetBundle {
+  final Map<String, Uint8List> files;
+  _Bundle(this.files);
+  @override
+  Future<ByteData> load(String key) async => ByteData.sublistView(files[key]!);
+}
+
+BasemapStore _basemap() {
+  final bin = encodeBasemap([
+    BasemapSourceLayer(kind: BasemapKind.land, minZoom: 0, maxZoom: 255, scale: 10000, features: [
+      BasemapSourceFeature([
+        [10, 45, 25, 45, 25, 55, 10, 55]
+      ]),
+    ]),
+  ]);
+  return BasemapStore(
+    bundle: _Bundle({
+      'bm/manifest.json': utf8.encode(jsonEncode({
+        'files': [
+          {'file': 'w.bin', 'minZoom': 0, 'maxZoom': 255}
+        ]
+      })),
+      'bm/w.bin': bin,
+    }),
+    assetDir: 'bm/',
+    decodeInBackground: false,
+  );
+}
+
+void main() {
+  setUpAll(initPlannerStorage);
+
+  late PlannerController controller;
+  late FakePlannerData data;
+
+  Future<void> pumpPlanner(WidgetTester tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    clearWaypoints();
+    // No network in tests: "Basemap only" (NoTiles + fake bundled basemap).
+    await GetStorage().write(PlannerController.tilesKey, PlannerTiles.basemap.name);
+    await GetStorage().remove(PlannerController.enabledKey);
+    await GetStorage().write(PlannerController.dayModeKey, true);
+    await GetStorage().write(PlannerController.viewKey, {'lat': 49.6, 'lon': 20.0, 'zoom': 9.0});
+    data = FakePlannerData(
+      tables: {
+        PoiCategory.sota: fakeTable([
+          ('SP/BZ-005', 'Turbacz', 49.54278, 20.11139),
+          ('SP/BZ-001', 'Babia Góra', 49.57306, 19.52944),
+        ]),
+        PoiCategory.gma: fakeTable([('GMA/1', 'Hill', 48.0, 18.0)]),
+      },
+      cities: {
+        PoiCategory.cityLarge: [const City(name: 'Kraków', country: 'PL', lat: 50.06, lon: 19.94)],
+      },
+      referenceDate: DateTime(2026, 11, 9),
+    );
+    controller = PlannerController(data: data);
+    await tester.pumpWidget(PlannerApp(controller: controller, basemapStore: _basemap()));
+    for (var i = 0; i < 6; i++) {
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(controller.anyLoading, isFalse);
+  }
+
+  Future<void> settle(WidgetTester tester) => tester.pumpAndSettle();
+
+  testWidgets('layout: map, chips for categories with data, legend with counts, ref date', (tester) async {
+    await pumpPlanner(tester);
+    expect(find.byType(QthMap), findsOneWidget);
+    expect(find.text('QTH Planner'), findsOneWidget);
+    for (final c in [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.gma]) {
+      expect(find.byKey(ValueKey('chip_${c.id}')), findsOneWidget);
+    }
+    expect(find.byKey(const ValueKey('chip_pota')), findsNothing); // no data → no chip
+    // Legend: METRO 1, SOTA 2 (default set); GMA off.
+    expect(find.text('SOTA'), findsNWidgets(2)); // chip + legend
+    expect(find.text('2'), findsOneWidget);
+    expect(find.text('GMA'), findsOneWidget); // chip only
+    expect(find.textContaining('2026-11-09'), findsOneWidget);
+    expect(find.text('Waypoints (0)'), findsOneWidget);
+
+    // Enable a second program: both visible together.
+    await tester.tap(find.byKey(const ValueKey('chip_gma')));
+    await settle(tester);
+    expect(controller.sources.map((s) => s.category),
+        [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.gma]);
+    expect(find.text('GMA'), findsNWidgets(2));
+  });
+
+  testWidgets('search by reference → details → Add as waypoint', (tester) async {
+    await pumpPlanner(tester);
+    await tester.enterText(find.byKey(const ValueKey('planner_search')), 'sp/bz-005');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await settle(tester);
+    // The phone's detail sheet (rules, points, link) with "Add as waypoint".
+    expect(find.byType(PlannerPoiDetails), findsOneWidget);
+    expect(find.byType(RefDetailSheet), findsOneWidget);
+    expect(find.textContaining('Turbacz'), findsWidgets);
+    await tester.tap(find.byKey(const ValueKey('poi_add')));
+    await settle(tester);
+    expect(find.byType(PlannerPoiDetails), findsNothing); // sheet closed
+    expect(find.text('Waypoints (1)'), findsOneWidget);
+    expect(find.text('SP/BZ-005 Turbacz'), findsOneWidget);
+  });
+
+  testWidgets('search by name opens the details; no match shows a message', (tester) async {
+    await pumpPlanner(tester);
+    await tester.enterText(find.byKey(const ValueKey('planner_search')), 'gora');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await settle(tester);
+    expect(find.byType(PlannerPoiDetails), findsOneWidget); // single hit → details
+    expect(controller.selectedPoi?.name, 'Babia Góra');
+    Navigator.of(tester.element(find.byType(PlannerPoiDetails))).pop();
+    await settle(tester);
+    expect(controller.selectedPoi, isNull);
+    await tester.enterText(find.byKey(const ValueKey('planner_search')), 'b');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await settle(tester);
+    expect(find.text('Nothing found in the enabled categories'), findsOneWidget);
+  });
+
+  testWidgets('Add mode: click the map places a waypoint; Esc cancels', (tester) async {
+    await pumpPlanner(tester);
+    await tester.tap(find.byKey(const ValueKey('wpt_add')));
+    await settle(tester);
+    expect(find.text('Click the map to place a waypoint'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await settle(tester);
+    expect(controller.addMode, isFalse);
+
+    await tester.tap(find.byKey(const ValueKey('wpt_add')));
+    await settle(tester);
+    final map = tester.getRect(find.byType(QthMap));
+    await tester.tapAt(map.center + const Offset(-200, 120));
+    await settle(tester);
+    expect(controller.addMode, isFalse);
+    expect(controller.waypoints, hasLength(1));
+    expect(find.text('Waypoints (1)'), findsOneWidget);
+
+    // Right-click adds directly (no Add mode).
+    await tester.tapAt(map.center + const Offset(-150, 60),
+        buttons: kSecondaryMouseButton, kind: PointerDeviceKind.mouse);
+    await settle(tester);
+    expect(controller.waypoints, hasLength(2));
+    // A drag is not a click.
+    await tester.dragFrom(map.center + const Offset(-100, 0), const Offset(80, 40));
+    await settle(tester);
+    expect(controller.waypoints, hasLength(2));
+  });
+
+  testWidgets('rename and edit coordinates via the waypoint menu', (tester) async {
+    await pumpPlanner(tester);
+    final w = controller.addWaypoint(50, 20);
+    await settle(tester);
+
+    await tester.tap(find.byTooltip('More'));
+    await settle(tester);
+    await tester.tap(find.text('Rename'));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('dialog_field')), 'Camp');
+    await tester.tap(find.text('Save'));
+    await settle(tester);
+    expect(find.text('Camp'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('More'));
+    await settle(tester);
+    await tester.tap(find.text('Edit coordinates'));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('dialog_field')), 'nonsense');
+    await tester.tap(find.text('Save'));
+    await settle(tester);
+    expect(find.text('Not a valid position'), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('dialog_field')), 'N49 30.000 E019 15.000');
+    await tester.tap(find.text('Save'));
+    await settle(tester);
+    final moved = controller.waypoints.single;
+    expect(moved.id, w.id);
+    expect(moved.lat, closeTo(49.5, 1e-9));
+    expect(moved.lon, closeTo(19.25, 1e-9));
+  });
+
+  testWidgets('reopening restores the saved map view; moving the map saves it', (tester) async {
+    await pumpPlanner(tester);
+    final map = tester.widget<QthMap>(find.byType(QthMap));
+    expect(map.initialCenter.latitude, 49.6);
+    expect(map.initialZoom, 9.0);
+
+    await tester.dragFrom(tester.getRect(find.byType(QthMap)).center, const Offset(0, 200));
+    await tester.pump(const Duration(seconds: 1));
+    final saved = decodePlannerView(GetStorage().read(PlannerController.viewKey))!;
+    expect(saved.lat, greaterThan(49.6)); // dragged down → view moved north
+    expect(saved.zoom, 9.0);
+  });
+
+  testWidgets('night mode toggles and persists', (tester) async {
+    await pumpPlanner(tester);
+    await tester.tap(find.byTooltip('Night mode (red)'));
+    await settle(tester);
+    expect(controller.dayMode, isFalse);
+    expect(GetStorage().read<bool>(PlannerController.dayModeKey), isFalse);
+    expect(find.byTooltip('Day mode'), findsOneWidget);
+  });
+
+  testWidgets('narrow window: panel collapsed by default and can be opened', (tester) async {
+    tester.view.physicalSize = const Size(800, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await GetStorage().write(PlannerController.tilesKey, PlannerTiles.basemap.name);
+    controller = PlannerController(data: FakePlannerData(tables: {PoiCategory.sota: fakeTable([])}));
+    await tester.pumpWidget(PlannerApp(controller: controller, basemapStore: _basemap()));
+    await settle(tester);
+    expect(find.textContaining('Waypoints ('), findsNothing);
+    await tester.tap(find.byTooltip('Show waypoints'));
+    await settle(tester);
+    expect(find.textContaining('Waypoints ('), findsOneWidget);
+  });
+}

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart' show SystemChrome, SystemUiMode;
 import 'package:get_storage/get_storage.dart';
 import 'screens/home_screen.dart';
 import 'config/ref_sources.dart';
+import 'services/activation_service.dart';
 import 'services/city_service.dart';
 import 'services/poi_service.dart';
 import 'services/reference_service.dart';
@@ -21,6 +22,7 @@ void main() async {
   await CityService.instance.load();
   await ReferenceService.instance.init(); // bundled + downloaded reference lists
   PoiService.instance.init(); // enabled categories, current cycle position
+  ActivationService.instance.init(); // activation dates + list / map filter
   runApp(const QthHelperApp());
 }
 

@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart' show Position;
@@ -6,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../config/ref_sources.dart';
 import '../models/poi_hit.dart';
 import '../refdata/activation_rules.dart';
+import '../refdata/ref_links.dart';
 import '../settings/display_settings.dart';
 import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart';
@@ -15,7 +17,8 @@ import 'poi_widgets.dart';
 
 /// Detail sheet for an amateur-radio reference: identity, location in the user's
 /// coordinate format, activation essentials (+ the GPS zone estimate and its
-/// caveat), and actions — copy coordinates, open in a map app, open the rules.
+/// caveat), and actions — the reference's own program page, copy coordinates,
+/// open in a map app, open the rules.
 class RefDetailSheet extends StatelessWidget {
   final PoiHit hit;
   final bool dayMode;
@@ -50,6 +53,7 @@ class RefDetailSheet extends StatelessWidget {
     final pal = Palette.of(dayMode);
     final ref = hit.ref!;
     final rule = ruleFor(hit.category, hit.ref?.ref);
+    final pageUrl = refPageUrl(hit.category, ref);
     final color = pal.poi(hit.category);
     final label = pal.textDim;
     final value = pal.textPrimary;
@@ -181,10 +185,21 @@ class RefDetailSheet extends StatelessWidget {
 
             const SizedBox(height: 20),
             Wrap(spacing: 10, runSpacing: 8, children: [
+              if (pageUrl != null)
+                OutlinedButton.icon(
+                  key: const ValueKey('refPageButton'),
+                  onPressed: () => launchUrl(pageUrl, mode: LaunchMode.externalApplication),
+                  icon: Icon(Icons.open_in_new, size: 18, color: color),
+                  label: Text('Reference page',
+                      style: TextStyle(color: color, fontWeight: FontWeight.w700)),
+                  style: OutlinedButton.styleFrom(
+                    side: BorderSide(color: color, width: 1.5),
+                    overlayColor: pal.rippleMuted,
+                  ),
+                ),
               _button(pal, Icons.content_copy, 'Copy coordinates', () => _copy(ctx, hit.coordsText)),
               _button(pal, Icons.map_outlined, 'Open in map', () => launchUrl(
-                  Uri.parse('geo:${ref.lat},${ref.lon}?q=${ref.lat},${ref.lon}'
-                      '(${Uri.encodeComponent('${ref.ref} ${ref.name}')})'),
+                  mapLinkFor(ref.lat, ref.lon, '${ref.ref} ${ref.name}', web: kIsWeb),
                   mode: LaunchMode.externalApplication)),
               if (rule != null)
                 _button(pal, Icons.gavel_outlined, 'Rules', () => launchUrl(Uri.parse(rule.rulesUrl),
@@ -209,3 +224,10 @@ class RefDetailSheet extends StatelessWidget {
         ),
       );
 }
+
+/// "Open in map" target: the Android `geo:` intent (any installed map app) on
+/// the phone; on the web there is no geo: handler, so an OpenStreetMap page
+/// centred on the point instead.
+Uri mapLinkFor(double lat, double lon, String label, {required bool web}) => web
+    ? Uri.parse('https://www.openstreetmap.org/?mlat=$lat&mlon=$lon#map=15/$lat/$lon')
+    : Uri.parse('geo:$lat,$lon?q=$lat,$lon(${Uri.encodeComponent(label)})');

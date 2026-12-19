@@ -9,6 +9,7 @@ import '../utils/gpx_utils.dart';
 import '../services/anchor_service.dart';
 import '../services/overlay_service.dart';
 import 'about_screen.dart';
+import 'map_screen.dart';
 import 'nearby_poi_screen.dart';
 import 'settings_screen.dart';
 import '../models/waypoint.dart';
@@ -108,6 +109,23 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
           locatorType: widget.locatorType,
         )));
     if (picked == true && mounted) Navigator.pop(context, true);
+  }
+
+  /// Offline map. Same contract as [_openNearby]: a navigation target picked on
+  /// the map closes this screen too.
+  Future<void> _openMap() async {
+    final picked = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => MapScreen(
+          position: widget.currentPosition,
+          dayMode: widget.dayMode,
+          speedUnit: widget.speedUnit,
+          coordFormat: widget.coordFormat,
+          locatorType: widget.locatorType,
+        )));
+    if (picked == true && mounted) {
+      Navigator.pop(context, true);
+    } else if (mounted) {
+      setState(() {}); // waypoints may have been added on the map
+    }
   }
 
   Future<void> _toggleOverlay() async {
@@ -352,6 +370,8 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
           case 'overlay': _toggleOverlay();
           case 'nearby':
             _openNearby();
+          case 'map':
+            _openMap();
           case 'settings':
             Navigator.push(context,
                 MaterialPageRoute(builder: (_) => SettingsScreen(dayMode: widget.dayMode)));
@@ -368,6 +388,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
             overlayOn ? 'Floating compass: ON' : 'Floating compass',
             color: overlayOn ? (_pal.port) : null),
         item('nearby', Icons.near_me_outlined, 'Nearby POI list'),
+        item('map', Icons.map_outlined, 'Map'),
         item('settings', Icons.tune, 'Settings & reference data'),
         item('about', Icons.info_outline, 'About & Legal'),
       ],

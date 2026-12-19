@@ -94,3 +94,10 @@ android/key.properties       # release signing credentials — NEVER commit
 
 # Versioned release APKs from scripts/release
 /dist/
+
+# Offline-map tooling (scripts/offline_maps): download/work cache and outputs
+# (outputs go to dist/offline-maps/, already ignored by /dist/).
+/.offline_maps_cache/
+
+# Claude Code per-machine settings
+.claude/settings.local.json

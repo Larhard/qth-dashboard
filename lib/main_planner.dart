@@ -1,0 +1,30 @@
+/// Entry point of the web planner ("QTH Planner"): a PC-browser map for
+/// planning — online OSM / OpenTopoMap tiles, the bundled POI lists, waypoints
+/// moved to / from the phone as GPX.
+///
+///   flutter build web --release -t lib/main_planner.dart   (scripts/build_web.*)
+///
+/// Keep this import graph web-safe: no dart:io, no platform channels, no
+/// flutter_compass / geolocator-driven screens, no flutter_map_mbtiles.
+library;
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/services.dart' show BrowserContextMenu;
+import 'package:flutter/widgets.dart';
+import 'package:get_storage/get_storage.dart';
+
+import 'planner/planner_app.dart';
+import 'planner/planner_controller.dart';
+import 'planner/planner_data.dart';
+import 'services/reference_service.dart';
+import 'services/waypoint_service.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Right-click on the map adds a waypoint instead of the browser menu.
+  if (kIsWeb) await BrowserContextMenu.disableContextMenu();
+  await GetStorage.init(); // localStorage on web
+  WaypointService.instance.load();
+  await ReferenceService.instance.init(); // bundled manifest only on web
+  runApp(PlannerApp(controller: PlannerController(data: ServicePlannerData())));
+}

@@ -1,0 +1,46 @@
+# Work status — read this first when resuming
+
+Updated by the overlord (main session) after every milestone and before every commit.
+Plan and decisions: `.claude/plans/map.md`. Team: `.claude/agents/`, playbook: `.claude/skills/overlord/SKILL.md`.
+Branch: `feature/map`.
+
+## How to resume after an interruption
+1. `git status` / `git log --oneline -5` on `feature/map` — the last commit message lists slice states.
+2. Read this file, then `.claude/plans/map.md` (decisions are final unless the user changes them).
+3. Slices marked **in progress** may be half-written: run `flutter analyze` + `flutter test`; finish or redo the
+   slice with an `implementer` agent using its brief in map.md (+ the notes below). Don't redo **done** slices.
+4. Continue with the next steps below, following the overlord playbook (test → reviewers → fix → bump → retro).
+
+## Current state — 2026-12-19
+Version in pubspec: 1.4.2+22 (not yet bumped for the map work).
+
+| Slice | What | State |
+|---|---|---|
+| — | POI references feature, encoding repair, nearby list, navigate-to-POI (pre-map work) | done, verified (1.4.2+22 built) |
+| S1 | POI viewport query + ClusterIndex (`lib/refdata/poi_cluster.dart`) | done, verified |
+| S2 | Bundled Natural Earth basemap (`tool/fetch_basemap.dart`, `lib/refdata/basemap.dart`, `assets/basemap/`) | done, verified |
+| S3 | Shared map widget `lib/map/` (QthMap, basemap/POI/nav layers, night red) | done, verified |
+| S4 | Phone map screen, MBTiles import, online tile sources, start at current location | done (implementer report; full-suite re-run pending) |
+| S8 | Per-reference program links + web-safe detail sheet (`lib/refdata/ref_links.dart`) | done (implementer report) |
+| S5 | Web planner (`lib/main_planner.dart`, `lib/planner/`, web/, reference_service web split, camera restore) | **in progress** |
+| S7 | PC tooling for offline map files (`scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | **in progress** |
+| S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | **in progress** |
+| S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto) | **in progress** |
+
+## Next steps (in order)
+1. Wait for S5, S6, S7, S9; verify each (analyze, tests, spot-check claims); commit after each.
+2. S9 phase 2: "Mark activated" + dates in RefDetailSheet; Show-filter on phone map, Nearby list, web planner.
+3. S10: activations import/export (JSON both ways; ADIF import; SOTA/POTA CSV only with real sample files from the user).
+4. Planner: add GUGiK orthophoto online layer (reuse S6's tile provider).
+5. Docs slice: README, CONSTITUTION (network policy now "usable offline; online allowed when connected"),
+   LicenseRegistry entries (Natural Earth, OSM tiles, OpenTopoMap, GUGiK, Copernicus/SRTM).
+6. Tester: full suite + `flutter build apk --release` + `flutter build web -t lib/main_planner.dart`.
+7. Reviewers in parallel: correctness, tests, battery, performance, ui, offline. Verify findings, fix.
+8. Bump version (feature → minor: 1.5.0), build, report. Generate the three map regions (long, background);
+   publishing to GitHub Releases needs the user's explicit OK.
+9. Retro agent → proposals to the user.
+
+## Open items needing the user
+- Real SOTA/POTA activation export files (for CSV importers), personal data stripped.
+- OK before publishing map files to GitHub Releases (public, user's account).
+- Optional: notify GUGiK before shipping orthophoto downloads.

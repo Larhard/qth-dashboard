@@ -11,6 +11,7 @@ import '../controllers/sensor_lifecycle.dart';
 import '../utils/heading_source.dart';
 import '../services/city_service.dart';
 import '../services/declination_service.dart';
+import '../services/live_position.dart';
 import '../services/waypoint_service.dart';
 import '../utils/coordinate_utils.dart';
 import '../utils/geo_utils.dart';
@@ -422,6 +423,7 @@ class _HomeScreenState extends State<HomeScreen>
       _cachedAccuracy = pos.accuracy;
       _gpsClockOffset = pos.timestamp.difference(DateTime.now());
       AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy);
+      LivePosition.publish(pos); // screens on top (map) follow the dashboard's fixes
       setState(() {
         _position = pos;
         _gpsStaleSeconds = 0;
@@ -553,6 +555,8 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     // Foreground: update display caches and rebuild.
+    // Screens pushed on top (the map) take fixes from here — no second stream.
+    LivePosition.publish(pos);
     _cachedLatStr = formatLatF(pos.latitude, _coordFormat);
     _cachedLonStr = formatLonF(pos.longitude, _coordFormat);
     _cachedLocStr = _locStr(pos.latitude, pos.longitude);
