@@ -49,11 +49,21 @@ reading, searching, implementing and reviewing.
 7. **Fix.** Verify each finding yourself (reviewers can be wrong); send real
    ones to an implementer; re-test.
 8. **Ship.** Bump the version with `scripts/bump.ps1` (feature → minor, fix →
-   patch, unless the user said otherwise), build, report to the user. Commit
-   only when the user asks.
+   patch, unless the user said otherwise), build, report to the user, commit.
 9. **Retro.** Run `retro` with a short factual account of the run (what was
    redone, wrong turns, reviewer hits/misses). Show the user its top proposals;
    apply agent/skill edits only on their yes.
+
+## Checkpoints (user rule: work must survive interruptions)
+
+- Work on a feature branch (`feature/<topic>`), never directly on `master`;
+  never push or merge without the user's OK.
+- Keep `.claude/plans/STATUS.md` current: slice table (done / in progress /
+  next), next steps in order, open items for the user, how to resume.
+- Update STATUS.md and **commit** after each verified slice, after fixes, and
+  before any long or risky step. If parallel slices are mid-edit, still commit
+  a checkpoint and say in the message which parts are in progress.
+- On resume, read STATUS.md and `git log` first; don't redo done slices.
 
 ## Rules
 
