@@ -63,3 +63,4 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 - Real SOTA/POTA activation export files (for CSV importers), personal data stripped.
 - OK before publishing map files to GitHub Releases (public, user's account).
 - Optional: notify GUGiK before shipping orthophoto downloads.
+- Before merging feature/map: commit 9fa14fa accidentally added .playgrounds_cache (48 MB, removed in f70f478) — squash/rewrite the branch history before merging (needs user OK) so the blobs don't land on master.
