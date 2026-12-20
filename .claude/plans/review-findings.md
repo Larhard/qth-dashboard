@@ -78,3 +78,10 @@
 - X1 → F4: web startup fetches ALL refs TSVs (~37 MB) + all city lists — should fetch only enabled chips.
 - X2 low: ActivationJudge sweep test 13.3 s → trim (later).
 - X3 low: flutter_lints missing from dev_dependencies (pre-existing on master) — offer to fix.
+
+## Review round 2 (9fa14fa..HEAD: S11, S12a, S12b, H1) — 2026-12-20
+### UI (reviewer-ui)
+- U2-1 [medium] poi_user_block.dart:190-238 note editor AlertDialog not `scrollable: true` → landscape + keyboard overflow, Save cut off. Fix: scrollable: true, drop inner SingleChildScrollView.
+- U2-2 [low] map_screen.dart:725-737, nearby_poi_screen.dart:206-210 filter chips (Show/★/Private) before category chips push categories off-screen at 360 dp. Fix: categories first, filters last (or compact Show).
+- U2-3 [low] playground_widgets.dart:450-452 PlaygroundList tap = details vs Nearby tap = copy / long-press = details. Fix: same gesture meaning as Nearby.
+- (cross-lane, unverified) offline_maps_screen.dart: Remove enabled while that pack's update downloads → race.
