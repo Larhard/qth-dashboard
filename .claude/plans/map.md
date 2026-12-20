@@ -233,3 +233,9 @@ Hosted as a release asset under the fixed tag `offline-maps`:
   "poi", same parts/sha256/resume pipeline); bundled Europe + installed packs merged for the category.
   S12a: tool + pack format + catalogue kind + loading API; S12b: download UI + map/sheet/filters + online button.
   Building the whole world is a long polite-paced background job; publishing needs the user's OK.
+
+## Self-hosting (user, 2026-12-20) — slice H1
+- User has a VPS: nginx serves the web planner (/) and the pack store (/maps/: catalog.json + map/POI pack parts,
+  Range, CORS *, no-cache catalog, immutable versioned parts). deploy/ scripts (ssh/scp/rsync, no stored creds).
+- Catalogue URL: user-editable in the app (exists); default becomes a build-time `--dart-define QTH_CATALOG_URL`
+  (fallback: GitHub Releases URL). Relative part URLs (relative to catalog.json) wanted so pack sets can be mirrored.
