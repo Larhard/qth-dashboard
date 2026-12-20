@@ -12,6 +12,8 @@
 #   --port N           ssh port (or env QTH_DEPLOY_PORT; default 22)
 #   --identity FILE    ssh private key file (or env QTH_DEPLOY_IDENTITY)
 #   --ssh-option OPT   extra `ssh -o OPT` (repeatable), e.g. StrictHostKeyChecking=accept-new
+#   --no-mux           don't share one ssh connection between the two steps
+#                      (OpenSSH ControlMaster; on by default where it works)
 #   --root DIR         remote root (or env QTH_DEPLOY_ROOT; default /home/qth)
 #   --web              build the planner and switch <root>/web to it atomically
 #   --skip-build       with --web: deploy the existing build/web as it is
@@ -24,7 +26,8 @@
 #                      to <root>/maps/catalog.json.
 #   --subdir PATH      with --maps: remote sub-directory for the pack files,
 #                      e.g. v/2026-12-20 (match package_region --base-url)
-#   --verify           with --maps: compare SHA-256 of the uploaded files
+#   --verify           with --maps: also check the SHA-256 of the files that
+#                      were skipped (uploaded files are always checked)
 #   --catalog-only     with --maps: upload only catalog.json (map files live on
 #                      GitHub Releases or elsewhere; the recommended small-VPS setup)
 #   --prune-maps       with --maps: after publishing, delete offline-MAP files
@@ -33,7 +36,13 @@
 #                      are never touched (their refresh tool retires them).
 #   --min-free-mb N    refuse to upload if the server would have less than
 #                      N MB free afterwards (default 1024)
-#   --dry-run          print what would be done, change nothing
+#   --dry-run          print what would be done; no connection, nothing changed
+#
+# ssh connections (= key passphrase prompts without ssh-agent): one per deploy;
+# two when pack files are uploaded (the first asks the server which files it
+# already has), one again when the ssh connection is shared (see --no-mux).
+# Everything goes in one tar stream; the server checks every file's SHA-256
+# before anything goes live (deploy/qth-remote.sh apply).
 #
 # Examples:
 #   deploy/deploy.sh --host qth@qth.example.org --web
@@ -47,7 +56,7 @@ port="${QTH_DEPLOY_PORT:-22}"
 remote_root="${QTH_DEPLOY_ROOT:-/home/qth}"
 identity="${QTH_DEPLOY_IDENTITY:-}"
 extra_opts=()
-do_web=0; do_maps=0; skip_build=0; verify=0; dry=0
+do_web=0; do_maps=0; skip_build=0; verify=0; dry=0; mux=1
 base_href="/"; keep=2; prune_maps=0; catalog_only=0; min_free_mb=1024; maps_dir="dist/offline-maps/release"; subdir=""
 
 while [[ $# -gt 0 ]]; do
@@ -57,6 +66,7 @@ while [[ $# -gt 0 ]]; do
     --root) remote_root="${2:?}"; shift 2 ;;
     --identity) identity="${2:?}"; shift 2 ;;
     --ssh-option) extra_opts+=(-o "${2:?}"); shift 2 ;;
+    --no-mux) mux=0; shift ;;
     --web) do_web=1; shift ;;
     --skip-build) skip_build=1; shift ;;
     --base-href) base_href="${2:?}"; shift 2 ;;
@@ -70,7 +80,7 @@ while [[ $# -gt 0 ]]; do
     --catalog-only) catalog_only=1; shift ;;
     --min-free-mb) min_free_mb="${2:?}"; shift 2 ;;
     --dry-run) dry=1; shift ;;
-    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,50p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 1 ;;
   esac
 done
@@ -79,48 +89,61 @@ done
 [[ $do_web -eq 1 || $do_maps -eq 1 ]] || { echo "Nothing to do: give --web and/or --maps." >&2; exit 1; }
 [[ "$keep" =~ ^[1-9][0-9]*$ ]] || { echo "--keep must be a positive number" >&2; exit 1; }
 [[ "$min_free_mb" =~ ^[0-9]+$ ]] || { echo "--min-free-mb must be a number" >&2; exit 1; }
-[[ "$remote_root" == /* && "$remote_root" != *" "* ]] || { echo "--root must be an absolute path without spaces" >&2; exit 1; }
+[[ "$remote_root" =~ ^/[A-Za-z0-9._/-]*$ && "$remote_root" != *..* ]] ||
+  { echo "--root must be an absolute path of letters, digits, . _ - and /" >&2; exit 1; }
 subdir="${subdir#/}"; subdir="${subdir%/}"
 [[ "$subdir" != *..* && "$subdir" != *" "* ]] || { echo "--subdir must not contain '..' or spaces" >&2; exit 1; }
 
-ssh_opts=(-p "$port")
-scp_opts=(-P "$port" -q)
-if [[ -n "$identity" ]]; then ssh_opts+=(-i "$identity"); scp_opts+=(-i "$identity"); fi
-if [[ ${#extra_opts[@]} -gt 0 ]]; then ssh_opts+=("${extra_opts[@]}"); scp_opts+=("${extra_opts[@]}"); fi
-
-run() {  # prints the command; runs it unless --dry-run
-  echo "+ $*"
-  [[ $dry -eq 1 ]] || "$@"
-}
-check_space() {  # $1 = bytes about to be uploaded; aborts if the server would get too full
-  [[ $dry -eq 0 && $1 -gt 0 ]] || return 0
-  local free
-  free="$(ssh "${ssh_opts[@]}" "$host" bash "$remote_root/.deploy/qth-remote.sh" disk-free "$remote_root" | head -n 1)"
-  local need=$(( $1 + min_free_mb * 1024 * 1024 ))
-  echo "Server: $(( free / 1048576 )) MB free; this upload: $(( $1 / 1048576 )) MB (+ ${min_free_mb} MB kept free)."
-  if (( free < need )); then
-    echo "Not enough disk space on the server — nothing uploaded. Free space (e.g. --prune-maps on an" >&2
-    echo "earlier run, or delete old maps/v/<date>/ directories) or lower --min-free-mb." >&2
-    exit 1
-  fi
-}
-remote() {  # remote helper call
-  run ssh "${ssh_opts[@]}" "$host" bash "$remote_root/.deploy/qth-remote.sh" "$@"
-}
-
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+ctl=""
+cleanup() {
+  if [[ -n "$ctl" ]]; then
+    ssh -o ControlPath="$ctl/%C" -O exit "${ssh_opts[@]}" "$host" >/dev/null 2>&1 || true
+    rm -rf "$ctl"
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 
-# The helper is copied with LF line endings (a Windows checkout may have CRLF).
-tr -d '\r' < "$root_dir/deploy/qth-remote.sh" > "$tmp/qth-remote.sh"
-run ssh "${ssh_opts[@]}" "$host" "umask 022 && mkdir -p '$remote_root/.deploy' '$remote_root/releases' '$remote_root/maps'"
-run scp "${scp_opts[@]}" "$tmp/qth-remote.sh" "$host:$remote_root/.deploy/qth-remote.sh"
+ssh_opts=(-p "$port")
+if [[ -n "$identity" ]]; then ssh_opts+=(-i "$identity"); fi
+if [[ ${#extra_opts[@]} -gt 0 ]]; then ssh_opts+=("${extra_opts[@]}"); fi
+# Share one authenticated connection between the two steps of a pack upload
+# (one passphrase prompt). Not with Windows' MSYS/Cygwin ssh, where the
+# control socket is unreliable; a short /tmp path keeps the socket name
+# within the Unix limit (macOS $TMPDIR is long).
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) mux=0 ;; esac
+if [[ $mux -eq 1 && $dry -eq 0 ]] && ctl="$(mktemp -d /tmp/qthd.XXXXXX 2>/dev/null)"; then
+  ssh_opts+=(-o ControlMaster=auto -o "ControlPath=$ctl/%C" -o ControlPersist=60)
+else
+  ctl=""
+fi
 
-# ── Web planner ──────────────────────────────────────────────────────────────
+sha256_of() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
+
+# Every connection installs the helper (with LF line endings, as base64 in the
+# command line, so stdin stays free for the upload) and runs one command.
+helper_b64="$(tr -d '\r' < "$root_dir/deploy/qth-remote.sh" | base64 | tr -d '\n')"
+helper="$remote_root/.deploy/qth-remote.sh"
+remote_cmd() {  # $* = helper command line -> remote shell command
+  printf 'umask 022 && mkdir -p %s/.deploy && echo %s | base64 -d > %s.$$ && mv -f %s.$$ %s && exec bash %s proto=2 %s' \
+    "$remote_root" "$helper_b64" "$helper" "$helper" "$helper" "$helper" "$*"
+}
+show_remote() {  # prints a connection without the long helper text
+  echo "+ ssh ${ssh_opts[*]} $host '<install $helper> && bash $helper $*'"
+}
+
+# ── Web planner (built and checked locally) ─────────────────────────────────
+mkdir -p "$tmp/.qth-deploy"
+manifest="$tmp/.qth-deploy/manifest"
+echo "qth-deploy 1" > "$manifest"
+payload=(.qth-deploy/manifest)   # paths under $tmp
+need=0                            # bytes the server needs for this deploy
 if [[ $do_web -eq 1 ]]; then
   web="$root_dir/build/web"
   if [[ $skip_build -eq 0 ]]; then
-    run "$root_dir/scripts/build_web.sh" --base-href "$base_href" --local-canvaskit
+    echo "+ $root_dir/scripts/build_web.sh --base-href $base_href --local-canvaskit"
+    [[ $dry -eq 1 ]] || "$root_dir/scripts/build_web.sh" --base-href "$base_href" --local-canvaskit
   fi
   if [[ $dry -eq 0 || -f "$web/index.html" ]]; then
     [[ -f "$web/index.html" ]] || { echo "No build at $web (run without --skip-build)." >&2; exit 1; }
@@ -141,79 +164,98 @@ if [[ $do_web -eq 1 ]]; then
   fi
   stamp="$(date -u +%Y%m%d-%H%M%S)"
   echo "Packing $web ..."
-  [[ $dry -eq 1 ]] || tar -czf "$tmp/web.tgz" --exclude='*.symbols' -C "$web" .
-  # Unpacked size plus the .gz copies: roughly 1.5x the build.
-  [[ $dry -eq 1 ]] || check_space $(( $(du -sk --exclude='*.symbols' "$web" | cut -f1) * 1536 ))
-  run scp "${scp_opts[@]}" "$tmp/web.tgz" "$host:$remote_root/releases/web-$stamp.tgz"
-  remote activate-web "$remote_root" "$stamp" "$keep"
+  if [[ $dry -eq 0 ]]; then
+    tar -czf "$tmp/.qth-deploy/web.tgz" --exclude='*.symbols' -C "$web" .
+    # On the server: the .tgz, the unpacked build and its .gz copies (~1.5x the build).
+    need=$(( need + $(wc -c < "$tmp/.qth-deploy/web.tgz") + $(du -sk --exclude='*.symbols' "$web" | cut -f1) * 1536 ))
+    echo "web $(sha256_of "$tmp/.qth-deploy/web.tgz") $stamp $keep" >> "$manifest"
+  fi
+  payload+=(.qth-deploy/web.tgz)
 fi
 
 # ── Map / POI packs ──────────────────────────────────────────────────────────
+todo=(); catalog=()
 if [[ $do_maps -eq 1 ]]; then
   [[ "$maps_dir" == /* ]] || maps_dir="$root_dir/$maps_dir"
   [[ -d "$maps_dir" ]] || { echo "No pack directory $maps_dir" >&2; exit 1; }
-  dest="$remote_root/maps${subdir:+/$subdir}"
   prefix="${subdir:+$subdir/}"
-
-  # Remote sizes: "<size> <path relative to maps/>".
-  remote_list=""
-  if [[ $dry -eq 0 ]]; then
-    remote_list="$(ssh "${ssh_opts[@]}" "$host" bash "$remote_root/.deploy/qth-remote.sh" list-maps "$remote_root")"
-  fi
 
   files=()
   while IFS= read -r f; do
     [[ "$f" != *" "* ]] || { echo "File names with spaces are not supported: $f" >&2; exit 1; }
+    [[ "$f" != .* ]] || { echo "Paths starting with '.' are not supported: $f" >&2; exit 1; }
     files+=("$f")
   done < <([[ $catalog_only -eq 1 ]] || { cd "$maps_dir" && find . -type f ! -name catalog.json ! -name '*.package.json' ! -name '.*' |
            sed 's|^\./||' | sort; })
-  dirs=()
-  for f in "${files[@]}"; do d="$(dirname "$f")"; [[ "$d" == . ]] || dirs+=("$prefix$d"); done
-  [[ -z "$subdir" ]] || dirs+=("$subdir")
-  [[ ${#dirs[@]} -eq 0 ]] || remote prepare-maps "$remote_root" "${dirs[@]}"
 
-  todo=(); total=0
-  for f in "${files[@]}"; do
-    size="$(wc -c < "$maps_dir/$f" | tr -d ' ')"
-    if grep -qxF "$size $prefix$f" <<< "$remote_list"; then
-      echo "= $prefix$f (same size on the server, skipped)"
-      continue
-    fi
-    todo+=("$f"); total=$(( total + size ))
-  done
-  check_space "$total"
-  for f in ${todo[@]+"${todo[@]}"}; do
-    run scp "${scp_opts[@]}" "$maps_dir/$f" "$host:$dest/$f"
-  done
-
-  if [[ $verify -eq 1 && ${#files[@]} -gt 0 ]]; then
-    echo "Verifying SHA-256 on the server ..."
-    rel=(); for f in "${files[@]}"; do rel+=("$prefix$f"); done
+  # Step 1 (only when there are pack files): which files does the server have?
+  remote_list=""
+  if [[ ${#files[@]} -gt 0 ]]; then
+    show_remote preflight "$remote_root"
     if [[ $dry -eq 0 ]]; then
-      theirs="$(ssh "${ssh_opts[@]}" "$host" bash "$remote_root/.deploy/qth-remote.sh" sha256 "$remote_root" "${rel[@]}")"
-      bad=0
-      for f in "${files[@]}"; do
-        ours="$( (sha256sum "$maps_dir/$f" 2>/dev/null || shasum -a 256 "$maps_dir/$f") | cut -d' ' -f1)"
-        if ! grep -qxF "$ours  $prefix$f" <<< "$theirs"; then echo "MISMATCH: $prefix$f" >&2; bad=1; fi
-      done
-      [[ $bad -eq 0 ]] || { echo "Upload damaged — catalog.json NOT published. Re-run to retry." >&2; exit 1; }
-      echo "All ${#files[@]} files match."
+      remote_list="$(ssh "${ssh_opts[@]}" "$host" "$(remote_cmd preflight "$remote_root")")" ||
+        { echo "Could not reach the server (nothing changed)." >&2; exit 1; }
     fi
   fi
 
+  total=0
+  for f in ${files[@]+"${files[@]}"}; do
+    size="$(wc -c < "$maps_dir/$f" | tr -d ' ')"
+    if grep -qxF "file $size $prefix$f" <<< "$remote_list"; then
+      echo "= $prefix$f (same size on the server, skipped)"
+      if [[ $verify -eq 1 && $dry -eq 0 ]]; then echo "check $(sha256_of "$maps_dir/$f") $prefix$f" >> "$manifest"; fi
+      continue
+    fi
+    echo "> $prefix$f ($(( size / 1048576 )) MB)"
+    todo+=("$f"); total=$(( total + size ))
+    [[ $dry -eq 1 ]] || echo "map $(sha256_of "$maps_dir/$f") $f $prefix$f" >> "$manifest"
+  done
+  need=$(( need + total ))
+
   if [[ -f "$maps_dir/catalog.json" ]]; then
-    run scp "${scp_opts[@]}" "$maps_dir/catalog.json" "$host:$remote_root/maps/.catalog.json.upload"
-    remote publish-catalog "$remote_root"
-    # Where do the catalogue's files point? (Absolute URLs: the server, GitHub, …)
-    echo "catalog.json part URLs point to:"
-    grep -o '"url"[[:space:]]*:[[:space:]]*"[^"]*"' "$maps_dir/catalog.json" | sed 's/.*"\([^"]*\)"$/\1/' |
-      sed 's|/[^/]*$|/|' | sort | uniq -c | sed 's/^/  /'
+    catalog=(catalog.json)
+    need=$(( need + $(wc -c < "$maps_dir/catalog.json") ))
+    [[ $dry -eq 1 ]] || echo "catalog $(sha256_of "$maps_dir/catalog.json")" >> "$manifest"
   else
     echo "No catalog.json in $maps_dir: pack files uploaded, catalogue unchanged."
   fi
-  if [[ $prune_maps -eq 1 ]]; then
-    remote prune-maps "$remote_root"
+  [[ $prune_maps -eq 0 ]] || echo "prune-maps" >> "$manifest"
+
+  if [[ -n "$remote_list" ]]; then
+    free="$(sed -n 's/^free \([0-9]*\)$/\1/p' <<< "$remote_list" | head -n 1)"
+    if [[ -n "$free" ]] && (( free < need + min_free_mb * 1048576 )); then
+      echo "Server: $(( free / 1048576 )) MB free; this upload: $(( need / 1048576 )) MB (+ ${min_free_mb} MB kept free)." >&2
+      echo "Not enough disk space on the server - nothing uploaded. Free space (e.g. --prune-maps on an" >&2
+      echo "earlier run, or delete old maps/v/<date>/ directories) or lower --min-free-mb." >&2
+      exit 1
+    fi
   fi
+fi
+echo "end" >> "$manifest"
+
+if [[ $do_web -eq 0 && ${#todo[@]} -eq 0 && ${#catalog[@]} -eq 0 && $prune_maps -eq 0 && $verify -eq 0 ]]; then
+  echo "Nothing to upload."; exit 0
+fi
+
+# Step 2: one tar stream (manifest, web build, pack files, catalog.json last)
+# into one ssh connection; the server checks it all, then switches.
+tar_args=(-C "$tmp" "${payload[@]}")
+[[ ${#todo[@]} -eq 0 && ${#catalog[@]} -eq 0 ]] || tar_args+=(-C "$maps_dir" ${todo[@]+"${todo[@]}"} ${catalog[@]+"${catalog[@]}"})
+echo "+ tar -cf - ${tar_args[*]} |"
+show_remote apply "$remote_root" "$need" "$(( min_free_mb * 1048576 ))"
+if [[ $dry -eq 0 ]]; then
+  if ! tar -cf - "${tar_args[@]}" | ssh "${ssh_opts[@]}" "$host" "$(remote_cmd apply "$remote_root" "$need" "$(( min_free_mb * 1048576 ))")"; then
+    echo "Deploy failed. Unless the server listed a switch above (web: / catalogue published), the" >&2
+    echo "live site is unchanged. Re-run to retry (the upload restarts from the beginning)." >&2
+    exit 1
+  fi
+fi
+
+if [[ ${#catalog[@]} -gt 0 ]]; then
+  # Where do the catalogue's files point? (Absolute URLs: the server, GitHub, …)
+  echo "catalog.json part URLs point to:"
+  grep -o '"url"[[:space:]]*:[[:space:]]*"[^"]*"' "$maps_dir/catalog.json" | sed 's/.*"\([^"]*\)"$/\1/' |
+    sed 's|/[^/]*$|/|' | sort | uniq -c | sed 's/^/  /' || true
 fi
 
 echo "Done."

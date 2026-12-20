@@ -146,8 +146,10 @@ the mode, an ACL does the same for nginx alone:
 rest of the home reachable over HTTP: nginx only maps URLs to `web/` and
 `maps/` (§1).
 
-On the PC, check `ssh qth@qth.example.org true` works without a password
-prompt (ssh-agent, or a `Host` entry in `~/.ssh/config` with `IdentityFile`).
+On the PC, check `ssh qth@qth.example.org true` logs in with the key (a
+`Host` entry in `~/.ssh/config` with `IdentityFile` saves typing). If the key
+has a passphrase, load it into ssh-agent once (§3.1) and deploys ask for
+nothing.
 
 ### 2.3 Certificate (Let's Encrypt)
 Get the first certificate while the default nginx site still answers on
@@ -218,13 +220,16 @@ What it does:
 2. Checks the build against the CSP in `deploy/nginx/qth.conf` (CanvasKit
    location, hash of the inline script in `index.html`) and warns if the
    server would block something.
-3. Uploads one `.tgz`, unpacks it into `releases/web-<UTC time>/`, writes
-   `.gz` copies of text files for nginx's `gzip_static`, then switches the
-   `web` symlink in one step: visitors never see a half-uploaded site.
+3. Sends the build as one `.tgz` over a single ssh connection. The server
+   first checks it keeps at least 1 GB free afterwards (`-MinFreeMB` /
+   `--min-free-mb`) and otherwise refuses before anything is sent; then
+   it checks the upload's SHA-256, unpacks it into a staging directory,
+   writes `.gz` copies of text files for nginx's `gzip_static`, moves it to
+   `releases/web-<UTC time>/` and switches the `web` symlink in one step:
+   visitors never see a half-uploaded site, and a failed or interrupted
+   deploy changes nothing.
 4. Keeps the newest 2 releases (`-Keep` / `--keep`), about 120 MB each on
    the server (Flutter's debug `*.symbols` files are not uploaded).
-5. Checks first that the server keeps at least 1 GB free after the upload
-   (`-MinFreeMB` / `--min-free-mb`), and stops otherwise.
 
 **Roll back** to an older release on the server:
 ```bash
@@ -235,6 +240,41 @@ ln -sfn releases/web-20261218-090000 web.next && mv -Tf web.next web
 Settings can also come from the environment: `QTH_DEPLOY_HOST`,
 `QTH_DEPLOY_PORT`, `QTH_DEPLOY_ROOT` (default `/home/qth`; §1.1),
 `QTH_DEPLOY_IDENTITY` (a key file).
+
+### 3.1 ssh connections and passphrase prompts
+
+Every deploy opens as few ssh connections as it can, and without ssh-agent
+each connection asks for the key's passphrase once:
+
+| deploy | connections |
+|---|---|
+| `-Web` / `--web` | 1 |
+| `-Maps -CatalogOnly` / `--maps --catalog-only` | 1 |
+| `-Maps` / `--maps` with pack files (with or without `-Web`) | 2: the first asks the server which files it already has; the second uploads everything |
+| the same from `deploy.sh` on Linux / macOS | 1 (the second step reuses the first connection, OpenSSH `ControlMaster`; `--no-mux` turns it off) |
+| `-DryRun` / `--dry-run` | 0 |
+
+Each connection also re-installs the server helper (`.deploy/qth-remote.sh`)
+from your checkout, so it always matches the script. If the server answers
+`helper protocol N, deploy script expects M`, your `deploy/` files come from
+different versions: update the checkout and run the deploy again.
+
+For **no prompts at all**, load the key into ssh-agent once per login:
+```powershell
+# Windows (the agent service, once, in an administrator PowerShell):
+Get-Service ssh-agent | Set-Service -StartupType Automatic; Start-Service ssh-agent
+# then, as yourself (the key stays loaded across reboots):
+ssh-add $HOME\.ssh\id_ed25519
+```
+```bash
+# Linux / macOS / Git Bash: per shell session
+eval "$(ssh-agent)"; ssh-add
+# or once for all sessions, in ~/.ssh/config (asks on the first use only):
+#   Host *
+#     AddKeysToAgent yes
+```
+(The Windows agent and Git Bash's `ssh` are separate: `deploy.ps1` uses the
+Windows one, `deploy.sh` under Git Bash its own.)
 
 **Caching.** Flutter's web output has no content hashes in its file names
 (`main.dart.js`, `canvaskit/canvaskit.wasm`, `assets/…` keep their names
@@ -271,14 +311,20 @@ dart tool/build_map_catalog.dart --check dist/offline-maps/release/catalog.json
 ```
 - Every file of the pack directory except `catalog.json` and
   `*.package.json` goes to `/home/qth/maps/v/2026-12-20/`. Files already
-  on the server with the same size are skipped, so an interrupted upload is
-  simply re-run.
-- `-Verify` / `--verify` compares the SHA-256 of every uploaded file on the
-  server with your copy (slow for GB files: it reads them all). On a mismatch
-  the catalogue is **not** published.
-- `catalog.json` goes **last**, uploaded under a temporary name and renamed
-  in one step, so phones never see a catalogue that points at missing
-  files.
+  on the server with the same size are skipped.
+- Everything (pack files, `catalog.json`, with `-Web` the planner too) goes
+  in **one** stream over one ssh connection (§3.1) into a staging directory
+  on the server. The server checks the SHA-256 of every uploaded file
+  against your copy first (it reads them all: a few seconds per GB on each
+  side); on a mismatch or an interrupted upload nothing is published.
+- There is no resume inside a file: an interrupted upload is re-run, and
+  the pack files that had arrived whole (and verified) were kept, so only
+  the rest is sent again. For big uploads on a slow line, upload one region
+  at a time.
+- `-Verify` / `--verify` also checks the SHA-256 of the files that were
+  skipped as already there (slow for GB files).
+- `catalog.json` goes **last**, renamed into place in one step after all
+  checks, so phones never see a catalogue that points at missing files.
 - `-MapsDir` / `--maps DIR` uploads another directory.
 - `-CatalogOnly` / `--catalog-only` uploads only `catalog.json` (the map
   files live on GitHub Releases; §5, §11).
