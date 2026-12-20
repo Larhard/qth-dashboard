@@ -5,8 +5,10 @@ import 'package:geolocator/geolocator.dart' show Position;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/ref_sources.dart';
+import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../refdata/activation_rules.dart';
+import '../refdata/playgrounds.dart' show playgroundSearchRadiusM;
 import '../refdata/ref_links.dart';
 import '../settings/display_settings.dart';
 import '../theme/palette.dart';
@@ -14,6 +16,7 @@ import '../utils/coordinate_utils.dart';
 import '../utils/formatting.dart';
 import '../utils/mgrs_utils.dart';
 import 'poi_user_block.dart';
+import 'playground_widgets.dart';
 import 'poi_widgets.dart';
 import 'ref_activation_block.dart';
 
@@ -21,8 +24,10 @@ import 'ref_activation_block.dart';
 /// star), location in the user's coordinate format, the user's note
 /// ([PoiNoteBlock]), the user's own activations ([RefActivationBlock]: last
 /// date, mark activated, history), activation essentials (+ the GPS zone
-/// estimate and its caveat), and actions — the reference's own program page, copy coordinates,
-/// open in a map app, open the rules.
+/// estimate and its caveat), "Playgrounds within X m" ([PlaygroundsNearLine]),
+/// and actions — the reference's own program page, copy coordinates,
+/// open in a map app, open the rules. A playground hit is shown by
+/// [PlaygroundDetailSheet] instead.
 class RefDetailSheet extends StatelessWidget {
   final PoiHit hit;
   final bool dayMode;
@@ -40,6 +45,11 @@ class RefDetailSheet extends StatelessWidget {
   /// [bottomInset] that clears one floating 40 dp button at 16 dp from the edge.
   static const double floatingActionInset = 72;
 
+  /// Tap on "Playgrounds within X m": the found playgrounds (nearest first,
+  /// distances from this POI) and the radius — e.g. show them on the map.
+  /// Default: a list sheet.
+  final void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds;
+
   const RefDetailSheet({
     super.key,
     required this.hit,
@@ -49,6 +59,7 @@ class RefDetailSheet extends StatelessWidget {
     required this.coordFormat,
     required this.locatorType,
     this.bottomInset = 0,
+    this.onShowPlaygrounds,
   });
 
   void _copy(BuildContext ctx, String text) {
@@ -64,6 +75,16 @@ class RefDetailSheet extends StatelessWidget {
 
   @override
   Widget build(BuildContext ctx) {
+    if (hit.category == PoiCategory.playground) {
+      return PlaygroundDetailSheet(
+          hit: hit,
+          dayMode: dayMode,
+          position: position,
+          speedUnit: speedUnit,
+          coordFormat: coordFormat,
+          locatorType: locatorType,
+          bottomInset: bottomInset);
+    }
     final pal = Palette.of(dayMode);
     final ref = hit.ref!;
     final rule = ruleFor(hit.category, hit.ref?.ref);
@@ -150,6 +171,30 @@ class RefDetailSheet extends StatelessWidget {
 
             if (hit.category.isReference)
               RefActivationBlock(category: hit.category, ref: ref.ref, dayMode: dayMode),
+
+            if (hit.category.isReference)
+              Builder(builder: (_) {
+                final radius = playgroundSearchRadiusM(rule);
+                return PlaygroundsNearLine(
+                  lat: ref.lat,
+                  lon: ref.lon,
+                  radiusM: radius,
+                  dayMode: dayMode,
+                  speedUnit: speedUnit,
+                  onTap: (hits) => onShowPlaygrounds != null
+                      ? onShowPlaygrounds!(hits, radius)
+                      : showPlaygroundList(ctx,
+                          title: PlaygroundsNearLine.text(radius, speedUnit, count: hits.length,
+                              nearestM: hits.first.distKm * 1000),
+                          subtitle: 'Distances from ${ref.ref}. Data © OpenStreetMap contributors.',
+                          hits: hits,
+                          dayMode: dayMode,
+                          position: position,
+                          speedUnit: speedUnit,
+                          coordFormat: coordFormat,
+                          locatorType: locatorType),
+                );
+              }),
 
             PoiNoteBlock(category: hit.category, id: hit.userId, title: ref.ref, dayMode: dayMode),
 

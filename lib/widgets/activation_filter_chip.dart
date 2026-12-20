@@ -107,3 +107,44 @@ class FavouritesFilterChip extends StatelessWidget {
     );
   }
 }
+
+/// The phone's "private playgrounds" toggle chip (map screen and Nearby list,
+/// shown when playgrounds are available): on = playgrounds with restricted
+/// access (private, customers or residents only…) are shown too. Hidden by
+/// default; persisted and shared ([ActivationService.setShowRestricted]);
+/// callers rebuild on [ActivationService.revision].
+class RestrictedPlaygroundsChip extends StatelessWidget {
+  final bool dayMode;
+
+  /// Defaults to [ActivationService.instance].
+  final ActivationService? service;
+
+  const RestrictedPlaygroundsChip({super.key, required this.dayMode, this.service});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final svc = service ?? ActivationService.instance;
+    final on = svc.showRestricted;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Tooltip(
+        message: on ? 'Showing private playgrounds too' : 'Private playgrounds hidden — tap to show',
+        child: FilterChip(
+          key: const ValueKey('restrictedPlaygroundsChip'),
+          avatar: Icon(on ? Icons.lock_open : Icons.lock_outline,
+              size: 16, color: on ? p.textPrimary : p.textDim, semanticLabel: 'Private playgrounds'),
+          label: Text('Private',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: on ? p.textPrimary : p.textDim)),
+          labelPadding: const EdgeInsets.only(right: 2),
+          selected: on,
+          showCheckmark: false,
+          onSelected: svc.setShowRestricted, // revision → callers rebuild
+          selectedColor: p.tileBg,
+          backgroundColor: p.tileBg,
+          side: BorderSide(color: on ? p.textSecondary : p.divider),
+        ),
+      ),
+    );
+  }
+}

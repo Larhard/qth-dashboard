@@ -243,7 +243,29 @@ table and file format, same entry kind `poi`.
   monthly timer re-fetches each country about every three months); OSM
   playground data changes slowly.
 
-## 7. Measured (2026-12-20)
+## 7. In the app (S12b)
+
+- **Map** (phone + planner): category chip `PLAY` like the programs (clustered,
+  Palette colour, pure red at night). Restricted playgrounds are hidden by
+  default; the **Private** toggle (phone chip / planner lock button, persisted
+  in `ActivationService.showRestricted`) shows them. The planner fetches the
+  18 MB Europe table only when its `PLAY` chip is switched on (startup fetch
+  unchanged, 26.85 MB measured 2026-12-20).
+- **Nearby list**: playgrounds as a category (private toggle and ★ filter
+  apply); the app-bar action **Find playgrounds around me online** (explicit tap;
+  enabled when connected or a saved answer exists) shows the Overpass answer
+  with its age, saved for offline use.
+- **Program POI sheet**: "Playgrounds within X m: n (nearest d)" — X is the
+  activation zone radius for point-radius programs (BOTA, TOTA, WCA…), else
+  `PlaygroundTuning.nearRadiusM` (500 m). Tap: the map zooms there with the
+  layer on (map, planner) or a list opens (Nearby, dashboard).
+- **Playground sheet**: name (else "Playground"), access, ages, fee,
+  wheelchair, coordinates, OpenStreetMap link, ★ + note, Navigate here.
+- **Offline maps → POI packs**: catalogue entries of kind `poi` with size and
+  data date; Download / "Update available (date)" / Remove; Europe shows
+  "Built into the app" until a newer download replaces it.
+
+## 8. Measured (2026-12-20)
 
 `.playgrounds_cache/report-<pack>.json` has the numbers of the last build.
 

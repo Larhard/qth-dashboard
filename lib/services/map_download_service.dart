@@ -12,15 +12,18 @@ import 'package:path_provider/path_provider.dart';
 
 import '../config/tuning.dart';
 import '../models/map_catalog.dart';
+import '../models/poi_category.dart';
+import '../refdata/poi_pack.dart';
 import 'download_http.dart';
 import 'gugik_tiles.dart';
 import 'offline_map_service.dart';
 import 'ortho_downloader.dart';
+import 'reference_service.dart';
 
 /// Downloads offline maps on the phone — ONLY on an explicit tap (catalogue
 /// refresh, Download, Resume). PHONE-ONLY (dart:io, sqlite via the installer).
 ///
-/// Three sources, one pipeline, one download at a time:
+/// Four sources, one pipeline, one download at a time:
 /// • catalogue region ([startRegion]) — parts in order, each into
 ///   `<job>.part<i>` with HTTP Range resume, SHA-256 checked, appended to
 ///   `<job>.mbtiles.tmp` (streamed) and deleted at once, so peak storage is the
@@ -30,6 +33,8 @@ import 'ortho_downloader.dart';
 ///   optional SHA-256.
 /// • GUGiK aerial photo of a small area ([startOrtho]) — tiles into a raster
 ///   MBTiles ([downloadOrtho]); resumes by skipping tiles already stored.
+/// • POI pack ([startPoiPack], e.g. playgrounds outside Europe) — the region
+///   pipeline; the verified file goes to `ReferenceService.installPack`.
 ///
 /// The job is persisted (GetStorage `map_download_job`) after every completed
 /// part, so after an interruption or an app restart the screen offers Resume.
@@ -50,11 +55,13 @@ class MapDownloadService {
     DownloadHttp Function()? httpFactory,
     Future<Directory> Function()? workDir,
     MapInstaller? installer,
+    PoiPackInstaller? poiInstaller,
     Future<int?> Function(String path)? freeBytes,
     GetStorage? store,
   })  : _httpFactory = httpFactory ?? IoDownloadHttp.new,
         _workDir = workDir ?? _defaultWorkDir,
         _install = installer ?? _defaultInstall,
+        _installPoi = poiInstaller ?? _defaultInstallPoi,
         _freeBytes = freeBytes ?? _channelFreeBytes,
         _storeOverride = store;
 
@@ -63,6 +70,7 @@ class MapDownloadService {
   final DownloadHttp Function() _httpFactory;
   final Future<Directory> Function() _workDir;
   final MapInstaller _install;
+  final PoiPackInstaller _installPoi;
   final Future<int?> Function(String path) _freeBytes;
   final GetStorage? _storeOverride;
   GetStorage get _store => _storeOverride ?? GetStorage();
@@ -177,17 +185,35 @@ class MapDownloadService {
       );
 
   /// Downloads a catalogue region (see the class doc). Returns the installed map.
-  Future<OfflineMapInfo?> startRegion(MapCatalogRegion r) => _start(_regionJob(r));
+  Future<OfflineMapInfo?> startRegion(MapCatalogRegion r) async => await _start(_regionJob(r)) as OfflineMapInfo?;
+
+  /// Downloads a POI pack (catalogue entry of kind "poi") through the same
+  /// verified, resumable pipeline, then hands the file to
+  /// `ReferenceService.installPack` — which keeps the previously installed
+  /// version of the pack in use until the new file has been validated, then
+  /// swaps it atomically. Returns the installed pack (null when paused).
+  Future<InstalledPoiPack?> startPoiPack(MapCatalogPoiPack p) async => await _start(DownloadJob(
+        kind: JobKind.poi,
+        key: 'poi_${_safe(p.id)}',
+        name: p.name,
+        parts: [for (final x in p.parts) x.resolvedAgainst(catalogUrl)],
+        sha256: p.sha256,
+        bytes: p.downloadBytes,
+        attribution: p.attribution,
+        regionId: p.id,
+        updated: p.updated,
+        category: p.category,
+      )) as InstalledPoiPack?;
 
   /// Downloads any .mbtiles from [url]; [sha256] (64 hex digits) optional.
-  Future<OfflineMapInfo?> startLink(String url, {String? sha256}) {
+  Future<OfflineMapInfo?> startLink(String url, {String? sha256}) async {
     final u = url.trim();
     if (!isHttpUrl(u)) throw const MapDownloadException('Enter an http(s):// link to a .mbtiles file.');
     final sha = sha256?.trim().toLowerCase() ?? '';
     if (sha.isNotEmpty && !RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) {
       throw const MapDownloadException('The SHA-256 must be 64 hexadecimal digits (or left empty).');
     }
-    return _start(DownloadJob(
+    return await _start(DownloadJob(
       kind: JobKind.link,
       key: 'link_${DateTime.now().millisecondsSinceEpoch}',
       name: linkDisplayName(u),
@@ -195,16 +221,16 @@ class MapDownloadService {
       sha256: sha,
       bytes: 0,
       attribution: '',
-    ));
+    )) as OfflineMapInfo?;
   }
 
   /// Downloads the GUGiK aerial photo for [plan] (refused over the tile cap).
-  Future<OfflineMapInfo?> startOrtho(OrthoPlan plan) {
+  Future<OfflineMapInfo?> startOrtho(OrthoPlan plan) async {
     if (plan.overCap) {
       throw MapDownloadException('Area too large: ${plan.tileCount} tiles '
           '(limit ${MapDownloadTuning.orthoMaxTiles}). Zoom in or lower the max zoom.');
     }
-    return _start(DownloadJob(
+    return await _start(DownloadJob(
       kind: JobKind.ortho,
       key: 'ortho_${DateTime.now().millisecondsSinceEpoch}',
       name: 'Aerial photo (GUGiK)',
@@ -215,11 +241,12 @@ class MapDownloadService {
       bounds: plan.bounds,
       minZoom: plan.minZoom,
       maxZoom: plan.maxZoom,
-    ));
+    )) as OfflineMapInfo?;
   }
 
-  /// Continues the paused / failed job.
-  Future<OfflineMapInfo?> resume() async {
+  /// Continues the paused / failed job. Returns what was installed: an
+  /// [OfflineMapInfo] (maps) or an [InstalledPoiPack] (POI packs), or null.
+  Future<Object?> resume() async {
     restore();
     final job = status.value.job;
     if (job == null) return null;
@@ -257,7 +284,7 @@ class MapDownloadService {
     }
   }
 
-  Future<OfflineMapInfo?> _start(DownloadJob job, {bool resuming = false}) async {
+  Future<Object?> _start(DownloadJob job, {bool resuming = false}) async {
     if (_running) throw const MapDownloadException('Another map is downloading — wait or cancel it first.');
     final current = status.value.job;
     if (!resuming && current != null && current.key != job.key && status.value.resumable) {
@@ -281,8 +308,13 @@ class MapDownloadService {
       // after the map is already installed.
       if (_cancelRequested) throw const DownloadCancelled();
       status.value = status.value.copyWith(phase: DownloadPhase.installing);
-      final info = await _install(path,
-          displayName: job.name, fallbackAttribution: job.attribution.isEmpty ? null : job.attribution);
+      final Object info;
+      if (job.kind == JobKind.poi) {
+        info = await _installPoiFile(job, path);
+      } else {
+        info = await _install(path,
+            displayName: job.name, fallbackAttribution: job.attribution.isEmpty ? null : job.attribution);
+      }
       await _deleteFiles(job);
       await _store.remove(jobKey);
       status.value = DownloadStatus(job: job, phase: DownloadPhase.done, done: 1, total: 1);
@@ -316,6 +348,20 @@ class MapDownloadService {
       _http?.close();
       _http = null;
       _running = false;
+    }
+  }
+
+  /// Installs a verified POI pack file; a file that isn't a pack of the
+  /// entry's category is not retryable (same as a broken map).
+  Future<InstalledPoiPack> _installPoiFile(DownloadJob job, String path) async {
+    final cat = PoiCategory.byId(job.category ?? '');
+    if (cat == null || !cat.supportsPacks) {
+      throw OfflineMapException('This app version cannot use "${job.category}" POI packs — please update the app.');
+    }
+    try {
+      return await _installPoi(cat, job.regionId!, path, sha256: job.sha256);
+    } on FormatException catch (e) {
+      throw OfflineMapException('Not a usable POI pack: ${e.message}');
     }
   }
 
@@ -397,6 +443,10 @@ class MapDownloadService {
       OfflineMapService.instance
           .installFromFile(path, displayName: displayName, fallbackAttribution: fallbackAttribution);
 
+  static Future<InstalledPoiPack> _defaultInstallPoi(PoiCategory c, String packId, String path,
+          {String sha256 = ''}) =>
+      ReferenceService.instance.installPack(c, packId, path, sha256: sha256);
+
   static const _ch = MethodChannel('qth_helper/file_picker');
 
   static Future<int?> _channelFreeBytes(String path) async {
@@ -410,6 +460,10 @@ class MapDownloadService {
 
 typedef MapInstaller = Future<OfflineMapInfo> Function(String path,
     {required String displayName, String? fallbackAttribution});
+
+/// Installs a downloaded POI pack file (default: `ReferenceService.installPack`).
+typedef PoiPackInstaller = Future<InstalledPoiPack> Function(PoiCategory c, String packId, String path,
+    {String sha256});
 
 /// Bytes/s over the last couple of seconds; [add] returns a value at most every
 /// [MapDownloadTuning.progressIntervalMs] (else null = don't publish yet).
@@ -672,7 +726,7 @@ Future<File> runFileJob({
 
 // ── Model ────────────────────────────────────────────────────────────────────
 
-enum JobKind { region, link, ortho }
+enum JobKind { region, link, ortho, poi }
 
 /// A download in progress (persisted as JSON so it survives app restarts).
 class DownloadJob {
@@ -687,8 +741,12 @@ class DownloadJob {
   /// Total download size (region / link), or the estimate (ortho). 0 = unknown.
   int bytes;
   final String attribution;
+  /// Catalogue id of the region / POI pack.
   final String? regionId;
   final String updated;
+
+  /// POI category of a POI pack job.
+  final String? category;
 
   /// Parts already verified and appended (region / link).
   int appended;
@@ -709,6 +767,7 @@ class DownloadJob {
     required this.attribution,
     this.regionId,
     this.updated = '',
+    this.category,
     this.appended = 0,
     this.done = 0,
     this.bounds,
@@ -745,6 +804,7 @@ class DownloadJob {
         'attribution': attribution,
         if (regionId != null) 'regionId': regionId,
         'updated': updated,
+        if (category != null) 'category': category,
         'appended': appended,
         'done': done,
         if (bounds != null) 'bounds': bounds!.toJson(),
@@ -769,6 +829,7 @@ class DownloadJob {
         attribution: (j['attribution'] as String?) ?? '',
         regionId: j['regionId'] as String?,
         updated: (j['updated'] as String?) ?? '',
+        category: j['category'] as String?,
         appended: (j['appended'] as num?)?.toInt() ?? 0,
         done: (j['done'] as num?)?.toInt() ?? 0,
         bounds: j['bounds'] == null ? null : MapBounds.parse(j['bounds']),

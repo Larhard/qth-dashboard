@@ -4,15 +4,37 @@ import 'package:get_storage/get_storage.dart';
 
 import '../config/tuning.dart';
 import '../models/map_catalog.dart';
+import '../models/poi_category.dart';
+import '../refdata/poi_pack.dart';
 import '../services/gugik_tiles.dart';
 import '../services/map_download_service.dart';
 import '../services/offline_map_service.dart';
 import '../services/ortho_downloader.dart';
+import '../services/reference_service.dart';
 import '../theme/palette.dart';
 
+/// What the POI-pack list shows for one catalogue entry: compares the entry's
+/// `updated` / `version` / `sha256` with the installed pack of the same id and,
+/// for the bundled table's pack (Europe), the built-in data ([poiPackState]).
+PoiPackState poiPackStateFor(MapCatalogPoiPack e, PoiPackRegistry reg) {
+  final cat = PoiCategory.byId(e.category);
+  if (cat == null) return PoiPackState.notInstalled;
+  InstalledPoiPack? inst;
+  for (final p in reg.installedPacks(cat)) {
+    if (p.id == e.id) inst = p;
+  }
+  final b = reg.bundledPack(cat);
+  return poiPackState(
+    catalog: (date: DateTime.tryParse(e.updated) ?? DateTime.utc(1970), version: e.version),
+    catalogSha256: e.sha256,
+    installed: inst,
+    bundled: b != null && b.packId == e.id ? b.stamp : null,
+  );
+}
+
 /// Offline maps (phone): installed maps, the download in progress, the
-/// catalogue, download from a link, the Polish aerial photo of an area, and
-/// import from a file. Reached from Settings and from the map's layer menu
+/// catalogue (map regions and POI packs), download from a link, the Polish
+/// aerial photo of an area, and import from a file. Reached from Settings and from the map's layer menu
 /// (which passes the visible area as [viewBounds]).
 ///
 /// Network only on an explicit tap (Refresh catalogue / Download / Resume).
@@ -27,8 +49,10 @@ class OfflineMapsScreen extends StatefulWidget {
   /// Test seams.
   final MapDownloadService? downloads;
   final OfflineMapService? maps;
+  final PoiPackRegistry? packs;
 
-  const OfflineMapsScreen({super.key, required this.dayMode, this.viewBounds, this.downloads, this.maps});
+  const OfflineMapsScreen(
+      {super.key, required this.dayMode, this.viewBounds, this.downloads, this.maps, this.packs});
 
   @override
   State<OfflineMapsScreen> createState() => _OfflineMapsScreenState();
@@ -38,6 +62,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   Palette get _pal => Palette.of(widget.dayMode);
   MapDownloadService get _dl => widget.downloads ?? MapDownloadService.instance;
   OfflineMapService get _svc => widget.maps ?? OfflineMapService.instance;
+  PoiPackRegistry get _packs => widget.packs ?? ReferenceService.instance;
 
   MapCatalog? _catalog;
   bool _catalogBusy = false;
@@ -53,6 +78,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     _dl.restore();
     _dl.status.addListener(_refresh);
     _svc.revision.addListener(_refresh);
+    _packs.revision.addListener(_refresh);
     _svc.ensureLoaded().then((_) => _refresh());
     _catalog = _dl.cachedCatalog;
     _area = widget.viewBounds;
@@ -68,6 +94,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   void dispose() {
     _dl.status.removeListener(_refresh);
     _svc.revision.removeListener(_refresh);
+    _packs.revision.removeListener(_refresh);
     super.dispose();
   }
 
@@ -115,12 +142,16 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   }
 
   /// Runs a download; reports the outcome. Errors also stay on the status card.
-  Future<void> _run(Future<OfflineMapInfo?> Function() start) async {
+  Future<void> _run(Future<Object?> Function() start) async {
     // The download can take minutes; the screen may be gone when it ends.
     final messenger = ScaffoldMessenger.of(context);
+    final name = _dl.status.value.job?.name;
     try {
       final m = await start();
-      if (m != null) _snackTo(messenger, 'Offline map installed: ${m.name}');
+      if (m is OfflineMapInfo) _snackTo(messenger, 'Offline map installed: ${m.name}');
+      if (m is InstalledPoiPack) {
+        _snackTo(messenger, 'POI pack installed: ${_dl.status.value.job?.name ?? name ?? m.id}');
+      }
     } on MapDownloadException catch (e) {
       _snackTo(messenger, e.message);
     } catch (e) {
@@ -154,6 +185,29 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     }
     if (!mounted) return;
     await _run(() => _dl.startRegion(r));
+  }
+
+  Future<void> _downloadPack(MapCatalogPoiPack p) async {
+    final size = formatMapBytes(p.downloadBytes);
+    if (p.downloadBytes > MapDownloadTuning.confirmAboveBytes &&
+        !await _confirm('Download $size?', '${p.name}\n\nWi-Fi recommended.', 'Download')) {
+      return;
+    }
+    if (!mounted) return;
+    // An update keeps the installed version in use until the new file is verified.
+    await _run(() => _dl.startPoiPack(p));
+  }
+
+  Future<void> _removePack(PoiCategory cat, String id, String name, {required bool replacesBuiltIn}) async {
+    if (!await _confirm('Remove POI pack?',
+        'Deletes "$name" from the phone.${replacesBuiltIn ? ' The data built into the app is used again.' : ''}',
+        'Remove') ||
+        !mounted) {
+      return;
+    }
+    final messenger = ScaffoldMessenger.of(context);
+    await _packs.removePack(cat, id);
+    _snackTo(messenger, 'POI pack removed');
   }
 
   Future<void> _editCatalogUrl() async {
@@ -426,6 +480,91 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     ];
   }
 
+  /// Catalogue entries of kind "poi" plus installed packs the (cached)
+  /// catalogue doesn't list: install, update ("Update available (date)"),
+  /// remove. Checking for updates = refreshing the catalogue (explicit tap).
+  List<Widget> _poiPackSection() {
+    final c = _catalog;
+    final busy = _jobPending;
+    final entries = c?.poiPacks ?? const <MapCatalogPoiPack>[];
+    final listed = {for (final e in entries) e.id};
+    final orphans = <(PoiCategory, InstalledPoiPack)>[
+      for (final cat in PoiCategory.values)
+        if (cat.supportsPacks)
+          for (final p in _packs.installedPacks(cat))
+            if (!listed.contains(p.id)) (cat, p),
+    ];
+    Widget iconButton(String key, String tip, IconData icon, VoidCallback? onPressed) => IconButton(
+          key: ValueKey(key),
+          tooltip: tip,
+          icon: Icon(icon, color: onPressed == null ? _pal.textFaint : _pal.textSecondary),
+          onPressed: onPressed,
+        );
+
+    final rows = <Widget>[];
+    for (final e in entries) {
+      final cat = PoiCategory.byId(e.category);
+      if (cat == null || !cat.supportsPacks) continue;
+      final state = poiPackStateFor(e, _packs);
+      InstalledPoiPack? inst;
+      for (final p in _packs.installedPacks(cat)) {
+        if (p.id == e.id) inst = p;
+      }
+      final bundled = _packs.bundledPack(cat);
+      final isBundledPack = bundled?.packId == e.id;
+      final stateText = switch (state) {
+        PoiPackState.notInstalled => 'Not installed',
+        PoiPackState.builtIn => 'Built into the app (data ${_ymd(bundled!.stamp.date)})',
+        PoiPackState.upToDate =>
+          'Installed (data ${_ymd(inst!.date)})${isBundledPack ? ' — replaces the built-in data' : ''}',
+        PoiPackState.updateAvailable => 'Update available (${e.updated.isEmpty ? 'newer data' : e.updated})',
+      };
+      final canRemove = inst != null && state != PoiPackState.builtIn && state != PoiPackState.notInstalled;
+      rows.add(ListTile(
+        key: ValueKey('poiPack_${e.id}'),
+        title: Text(e.name, style: TextStyle(color: _pal.textPrimary)),
+        subtitle: Text(
+            '${_n(e.count)} places · ${formatMapBytes(e.downloadBytes)}'
+            '${e.updated.isEmpty ? '' : ' · data ${e.updated}'}\n$stateText',
+            style: _sub),
+        isThreeLine: true,
+        trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (state == PoiPackState.notInstalled)
+            iconButton('poiPackDownload_${e.id}', 'Download', Icons.download, busy ? null : () => _downloadPack(e)),
+          if (state == PoiPackState.updateAvailable)
+            iconButton('poiPackUpdate_${e.id}', 'Update', Icons.system_update_alt,
+                busy ? null : () => _downloadPack(e)),
+          if (canRemove)
+            iconButton('poiPackRemove_${e.id}', 'Remove', Icons.delete_outline,
+                () => _removePack(cat, e.id, e.name, replacesBuiltIn: isBundledPack)),
+        ]),
+      ));
+    }
+    for (final (cat, p) in orphans) {
+      rows.add(ListTile(
+        key: ValueKey('poiPack_${p.id}'),
+        title: Text(p.id, style: TextStyle(color: _pal.textPrimary)),
+        subtitle: Text('${cat.label} · ${_n(p.count)} places · ${formatMapBytes(p.bytes)} · data ${_ymd(p.date)}',
+            style: _sub),
+        trailing: iconButton('poiPackRemove_${p.id}', 'Remove', Icons.delete_outline,
+            () => _removePack(cat, p.id, p.id, replacesBuiltIn: _packs.bundledPack(cat)?.packId == p.id)),
+      ));
+    }
+    return [
+      _section('POI packs',
+          'Extra points of interest for the map and lists — e.g. playgrounds outside Europe (Europe is built '
+          'in). Updates are checked only when you refresh the catalogue.'),
+      if (rows.isEmpty)
+        ListTile(
+            title: Text(
+                c == null ? 'Load the catalogue above to see the packs.' : 'The catalogue lists no POI packs yet.',
+                style: _sub)),
+      ...rows,
+    ];
+  }
+
+  static String _ymd(DateTime d) => d.toIso8601String().substring(0, 10);
+
   List<Widget> _orthoSection() {
     final area = _area;
     final plan = area == null ? null : OrthoPlan.of(area, maxZoom: _orthoMaxZoom);
@@ -491,6 +630,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
           if (card != null) card,
           Divider(color: _pal.divider, height: 32),
           ..._catalogSection(),
+          Divider(color: _pal.divider, height: 32),
+          ..._poiPackSection(),
           Divider(color: _pal.divider, height: 32),
           _section('Download — from a link', 'Any http(s) link to a raster .mbtiles file.'),
           _button('Download from link…', Icons.link, _jobPending ? null : _downloadLink),

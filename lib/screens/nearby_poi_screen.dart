@@ -7,7 +7,10 @@ import '../map/poi_layer.dart' show activationMarkColor;
 import '../models/activation_log.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../refdata/playgrounds.dart';
 import '../services/activation_service.dart';
+import '../services/network_status.dart';
+import '../services/playground_online.dart';
 import '../services/poi_service.dart';
 import '../services/reference_service.dart';
 import '../services/waypoint_service.dart';
@@ -17,6 +20,7 @@ import '../utils/formatting.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/arrow_widget.dart';
 import '../widgets/city_detail_sheet.dart';
+import '../widgets/playground_widgets.dart';
 import '../widgets/poi_widgets.dart';
 import '../widgets/ref_detail_sheet.dart';
 
@@ -25,6 +29,13 @@ import '../widgets/ref_detail_sheet.dart';
 /// menu — not from the dashboard. Tap a row to copy its coordinates; ⓘ for the
 /// detail sheet; the navigate button makes the POI the active waypoint (saved
 /// to the waypoint list, like any other) and returns to the dashboard.
+///
+/// Playgrounds are a category like the others; restricted ones (private,
+/// customers only…) are hidden unless the "Private" chip is on. The app-bar action
+/// "Find playgrounds around me online" asks OpenStreetMap (Overpass) — only on
+/// that explicit tap, enabled when the phone is connected (one-shot check on
+/// opening / refreshing the position) or a saved answer for this place exists
+/// (usable offline, shown with its age).
 ///
 /// Pops with `true` when a navigation target was set, so the Waypoints screen
 /// can close too.
@@ -35,6 +46,10 @@ class NearbyPoiScreen extends StatefulWidget {
   final CoordFormat coordFormat;
   final LocatorType locatorType;
 
+  /// Test seams (defaults: [PlaygroundOnline.instance], [NetworkStatus.isOnline]).
+  final PlaygroundOnline? playgroundOnline;
+  final Future<bool?> Function()? isOnline;
+
   const NearbyPoiScreen({
     super.key,
     required this.position,
@@ -42,6 +57,8 @@ class NearbyPoiScreen extends StatefulWidget {
     required this.speedUnit,
     required this.coordFormat,
     required this.locatorType,
+    this.playgroundOnline,
+    this.isOnline,
   });
 
   @override
@@ -54,6 +71,14 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   Position? _pos;
   Future<List<PoiHit>>? _items;
 
+  /// Online lookup: connection state (null = unknown), a saved answer for
+  /// this place, a lookup in flight.
+  bool? _connected;
+  bool _hasSavedLookup = false;
+  bool _onlineBusy = false;
+
+  PlaygroundOnline get _online => widget.playgroundOnline ?? PlaygroundOnline.instance;
+
   @override
   void initState() {
     super.initState();
@@ -62,6 +87,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
     _selected = PoiService.instance.listSelection.where(avail.contains).toSet();
     if (_selected.isEmpty) _selected = PoiService.instance.active.toSet();
     _reload();
+    _checkOnline();
     ActivationService.instance.revision.addListener(_reload);
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   }
@@ -90,16 +116,97 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
               excludeRefs: act.filter == ActivationFilter.all
                   ? null
                   : (c) => act.hiddenRefs(c, today: today),
-              onlyIds: act.favouritesOnly ? act.user.favouritesFor : null);
+              onlyIds: act.favouritesOnly ? act.user.favouritesFor : null,
+              showRestricted: act.showRestricted);
     });
   }
 
-  /// "Show: …" activation filter and the "★ Favourites" toggle (persisted;
-  /// shared with the map). A change bumps the activation revision → [_reload]
-  /// rebuilds the chips too.
+  /// One-shot: connection + saved lookup for the current position.
+  Future<void> _checkOnline() async {
+    final online = await (widget.isOnline ?? NetworkStatus.isOnline)();
+    final p = _pos;
+    final saved = p != null && _online.cachedAround(p.latitude, p.longitude) != null;
+    if (mounted) {
+      setState(() {
+        _connected = online;
+        _hasSavedLookup = saved;
+      });
+    }
+  }
+
+  bool get _onlineEnabled => _pos != null && !_onlineBusy && (_connected != false || _hasSavedLookup);
+
+  /// "Find playgrounds around me online" (explicit tap): Overpass when
+  /// connected (a recent saved answer is reused), else the saved answer.
+  Future<void> _findOnline() async {
+    final p = _pos;
+    if (p == null) return;
+    setState(() => _onlineBusy = true);
+    try {
+      final online = await (widget.isOnline ?? NetworkStatus.isOnline)();
+      final PlaygroundLookup r;
+      if (online == false) {
+        final saved = _online.cachedAround(p.latitude, p.longitude);
+        if (saved == null) {
+          _snack(const PlaygroundLookupException(PlaygroundLookupFailure.offline).message);
+          return;
+        }
+        r = saved;
+      } else {
+        r = await _online.lookupAround(p.latitude, p.longitude);
+      }
+      if (!mounted) return;
+      setState(() {
+        _connected = online;
+        _hasSavedLookup = true;
+      });
+      _showOnline(r, offline: online == false);
+    } on PlaygroundLookupException catch (e) {
+      _snack(e.message);
+    } finally {
+      if (mounted) setState(() => _onlineBusy = false);
+    }
+  }
+
+  void _showOnline(PlaygroundLookup r, {bool offline = false}) {
+    final show = ActivationService.instance.showRestricted;
+    final kept = [for (final pg in r.items) if (show || !pg.isRestricted) pg];
+    final hidden = r.items.length - kept.length;
+    final hits = [
+      for (final pg in kept.take(PlaygroundTuning.nearListMax))
+        PoiHit.ref(PoiCategory.playground, pg.toHamRef(), _pos!.latitude, _pos!.longitude),
+    ];
+    showPlaygroundList(context,
+        title: 'Playgrounds online — within ${formatDistanceUnit(r.radiusKm, widget.speedUnit)}',
+        subtitle: onlineLookupSubtitle(r, DateTime.now(), hiddenRestricted: hidden, offline: offline),
+        hits: hits,
+        dayMode: widget.dayMode,
+        position: _pos,
+        speedUnit: widget.speedUnit,
+        coordFormat: widget.coordFormat,
+        locatorType: widget.locatorType,
+        onNavigate: _navigate);
+  }
+
+  void _snack(String msg) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+        content: Text(msg, style: TextStyle(color: _pal.textSecondary, fontSize: 13)),
+        backgroundColor: _pal.snackBg,
+        behavior: SnackBarBehavior.floating,
+      ));
+  }
+
+  /// "Show: …" activation filter, the "★ Favourites" toggle and (with
+  /// playgrounds) the "Private" playgrounds toggle (persisted; shared with
+  /// the map). A change bumps the activation revision → [_reload] rebuilds
+  /// the chips too.
   Widget _activationMenu() => Row(mainAxisSize: MainAxisSize.min, children: [
         ActivationFilterChip(dayMode: widget.dayMode),
         FavouritesFilterChip(dayMode: widget.dayMode),
+        if (_available.contains(PoiCategory.playground)) RestrictedPlaygroundsChip(dayMode: widget.dayMode),
       ]);
 
   Future<void> _refreshPosition() async {
@@ -110,6 +217,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
       _pos = p;
     } catch (_) {}
     _reload();
+    _checkOnline();
   }
 
   void _toggle(PoiCategory c, bool on) {
@@ -138,15 +246,53 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   }
 
   void _details(PoiHit h) {
+    final playground = h.category == PoiCategory.playground;
     showModalBottomSheet(
       context: context,
-      backgroundColor: _pal.sheetBg,
+      backgroundColor: playground ? Colors.transparent : _pal.sheetBg,
       isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
-      builder: (_) => h.isRef
+      builder: (sheetCtx) => playground
+          // A playground has no row of its own to navigate from inside the
+          // sheet: "Navigate here" floats over it, as on the map.
+          ? Stack(alignment: Alignment.bottomCenter, children: [
+              PlaygroundDetailSheet(
+                  hit: h, dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
+                  coordFormat: widget.coordFormat, locatorType: widget.locatorType,
+                  bottomInset: RefDetailSheet.floatingActionInset),
+              Positioned(
+                right: 16 + MediaQuery.paddingOf(sheetCtx).right,
+                bottom: 16 + MediaQuery.paddingOf(sheetCtx).bottom,
+                child: FilledButton.icon(
+                  key: const ValueKey('nearbyNavigateHere'),
+                  style: FilledButton.styleFrom(backgroundColor: _pal.nav, foregroundColor: Colors.black),
+                  onPressed: () {
+                    Navigator.pop(sheetCtx);
+                    _navigate(h);
+                  },
+                  icon: const Icon(Icons.navigation_outlined),
+                  label: const Text('Navigate here'),
+                ),
+              ),
+            ])
+          : h.isRef
           ? RefDetailSheet(
               hit: h, dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
-              coordFormat: widget.coordFormat, locatorType: widget.locatorType)
+              coordFormat: widget.coordFormat, locatorType: widget.locatorType,
+              onShowPlaygrounds: (hits, r) {
+                Navigator.pop(sheetCtx);
+                showPlaygroundList(context,
+                    title: PlaygroundsNearLine.text(r, widget.speedUnit,
+                        count: hits.length, nearestM: hits.first.distKm * 1000),
+                    subtitle: 'Distances from ${h.ref!.ref}. Data © OpenStreetMap contributors.',
+                    hits: hits,
+                    dayMode: widget.dayMode,
+                    position: _pos,
+                    speedUnit: widget.speedUnit,
+                    coordFormat: widget.coordFormat,
+                    locatorType: widget.locatorType,
+                    onNavigate: _navigate);
+              })
           : CityDetailSheet(
               nc: (city: h.city!, distKm: h.distKm, bearingDeg: h.bearingDeg),
               dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
@@ -185,9 +331,11 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   Widget _row(PoiHit h) {
     final color = _pal.poi(h.category);
     final sub = _pal.poiSub(h.category);
-    final mark = h.isRef
+    final mark = h.isRef && h.category.isReference
         ? ActivationService.instance.markFor(h.category, h.ref!.ref)
         : ActivationMark.none;
+    final playground = h.category == PoiCategory.playground;
+    final facts = playground ? playgroundFacts(PlaygroundFlags.decode(h.ref!.extra)) : const <String>[];
     final favourite = ActivationService.instance.isFavourite(h.category, h.userId);
     return InkWell(
       onTap: () => _copy(h),
@@ -209,7 +357,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                 PoiTag(h.category, dayMode: widget.dayMode, fontSize: 9),
                 const SizedBox(width: 6),
                 Expanded(
-                  child: Text(h.isRef ? h.ref!.ref : h.name,
+                  child: Text(playground ? h.label : (h.isRef ? h.ref!.ref : h.name),
                       maxLines: 1, overflow: TextOverflow.ellipsis,
                       style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: color)),
                 ),
@@ -226,13 +374,17 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                     child: Icon(Icons.star, size: 16, color: color, semanticLabel: 'Favourite'),
                   ),
               ]),
-              if (h.isRef)
+              if (playground) ...[
+                if (facts.isNotEmpty)
+                  Text(facts.join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: sub)),
+              ] else if (h.isRef)
                 Text(h.name, maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 13, color: sub))
               else if (h.city!.country.isNotEmpty)
                 Text(h.city!.country, maxLines: 1, overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 12, color: sub)),
-              if (h.isRef)
+              if (h.isRef && !playground)
                 Padding(
                   padding: const EdgeInsets.only(top: 2),
                   child: RefRuleChips(hit: h, dayMode: widget.dayMode, fontSize: 11, position: _pos),
@@ -280,6 +432,17 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
           title: Text('Nearby POIs',
               style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: _pal.textDim)),
           actions: [
+            IconButton(
+              key: const ValueKey('findPlaygroundsOnline'),
+              tooltip: _connected == false && !_hasSavedLookup
+                  ? 'Find playgrounds around me online (needs a connection)'
+                  : 'Find playgrounds around me online',
+              icon: _onlineBusy
+                  ? SizedBox.square(
+                      dimension: 20, child: CircularProgressIndicator(strokeWidth: 2, color: _pal.textDim))
+                  : Icon(Icons.travel_explore, color: _onlineEnabled ? _pal.textDim : _pal.textFaint),
+              onPressed: _onlineEnabled ? _findOnline : null,
+            ),
             IconButton(
               tooltip: 'Refresh position',
               icon: Icon(Icons.my_location, color: _pal.textDim),

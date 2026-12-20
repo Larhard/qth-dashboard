@@ -131,6 +131,9 @@ class PlannerController extends ChangeNotifier {
   /// Points loaded for [c] (0 while loading / disabled).
   int pointCount(PoiCategory c) => _sources[c]?.length ?? 0;
 
+  /// The loaded (unfiltered) source of [c], or null.
+  PoiSource? sourceOf(PoiCategory c) => _sources[c];
+
   /// Map sources for the enabled, loaded categories (enum order: places under
   /// programs). Instances are reused, so the map keeps its cluster indexes.
   List<PoiSource> get sources => [

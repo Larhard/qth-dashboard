@@ -36,8 +36,14 @@ class PoiHit {
   double get lat => ref?.lat ?? city!.lat;
   double get lon => ref?.lon ?? city!.lon;
 
-  /// Short one-line label: "SP/BZ-005 Turbacz" for references, the name otherwise.
-  String get label => isRef ? '${ref!.ref} ${ref!.name}' : name;
+  /// Short one-line label: "SP/BZ-005 Turbacz" for references, the name
+  /// otherwise; amenities (playgrounds) have no meaningful code: their name,
+  /// else the category's noun ("Playground").
+  String get label {
+    if (!isRef) return name;
+    if (category.kind == PoiKind.amenity) return ref!.name.isNotEmpty ? ref!.name : amenityNoun(category);
+    return '${ref!.ref} ${ref!.name}';
+  }
 
   /// Id for favourites / notes: the reference code ([poiRefId]) or
   /// [poiPlaceId] of the name and coordinates (cities, ports, …).
@@ -46,3 +52,9 @@ class PoiHit {
   /// "lat, lon" with 5 decimals — pasteable into Google Maps / hiking maps.
   String get coordsText => '${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)}';
 }
+
+/// Singular noun for an amenity POI without a name ("Playground").
+String amenityNoun(PoiCategory c) => switch (c) {
+      PoiCategory.playground => 'Playground',
+      _ => c.label,
+    };

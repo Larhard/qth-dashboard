@@ -28,9 +28,15 @@
 library;
 
 import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
 
+import '../config/tuning.dart';
 import '../models/ham_ref.dart';
+import '../utils/geo_utils.dart';
+import 'activation_rules.dart';
 import 'poi_pack.dart';
+import 'ref_table.dart';
 
 /// OSM object types and their one-letter ref prefixes.
 enum OsmType {
@@ -463,3 +469,91 @@ Playground? playgroundFromGeoJsonFeature(String line) {
 }
 
 double _round5(double v) => (v * 100000).roundToDouble() / 100000;
+
+// ── Restricted access and "playgrounds near a point" (app side) ──────────────
+
+/// True when a row's `extra` column (the flags) marks the playground as
+/// restricted (`R`), without decoding the other flags.
+bool isRestrictedExtra(String extra) {
+  if (extra.isEmpty) return false;
+  for (final t in extra.split(',')) {
+    if (t == 'R') return true;
+  }
+  return false;
+}
+
+/// Rows (ascending) of a playground [table] flagged restricted (`R`). One pass
+/// over the raw bytes, no per-row allocation (≈ 560 k rows for Europe).
+Int32List restrictedPlaygroundRows(RefTable table) {
+  final b = table.rawBytes;
+  final out = <int>[];
+  for (var i = 0; i < table.length; i++) {
+    final end = table.rowEnd(i);
+    var p = table.rowStart(i), tabs = 0;
+    while (p < end && tabs < 7) {
+      if (b[p] == 0x09) tabs++;
+      p++;
+    }
+    if (tabs < 7) continue; // no flags column
+    // Tokens of the flags column: "R" alone between commas / ends.
+    var tokStart = p;
+    for (var q = p; q <= end; q++) {
+      if (q == end || b[q] == 0x2C || b[q] == 0x09) {
+        if (q - tokStart == 1 && b[tokStart] == 0x52) {
+          out.add(i);
+          break;
+        }
+        if (q < end && b[q] == 0x09) break;
+        tokStart = q + 1;
+      }
+    }
+  }
+  return Int32List.fromList(out);
+}
+
+/// One playground found near a point.
+typedef PlaygroundNear = ({int row, double distM});
+
+/// Playgrounds of [table] within [radiusM] metres of ([lat], [lon]), nearest
+/// first; restricted ones only with [includeRestricted]. Uses the table's grid
+/// (a box around the point), so it is cheap even on the 560 k-row Europe table.
+List<PlaygroundNear> playgroundsNear(RefTable table, double lat, double lon, double radiusM,
+    {bool includeRestricted = false}) {
+  if (table.isEmpty || radiusM <= 0) return const [];
+  final dLat = radiusM / 110574.0;
+  final cosLat = math.cos(lat * math.pi / 180).abs();
+  final dLon = cosLat < 1e-6 ? 360.0 : radiusM / (111320.0 * cosLat);
+  final cand = table.indicesInBounds(lat - dLat, lon - dLon, lat + dLat, lon + dLon, limit: 100000);
+  final out = <PlaygroundNear>[];
+  for (final i in cand) {
+    final d = haversineKm(lat, lon, table.lats[i], table.lons[i]) * 1000;
+    if (d > radiusM) continue;
+    if (!includeRestricted && isRestrictedExtra(table.row(i).extra)) continue;
+    out.add((row: i, distM: d));
+  }
+  out.sort((a, b) => a.distM.compareTo(b.distM));
+  return out;
+}
+
+/// Radius (m) of "Playgrounds within X m" for a program POI with [rule]: the
+/// activation zone's radius when it is measured from the reference point
+/// (bunkers, towers, castles…), else [PlaygroundTuning.nearRadiusM].
+double playgroundSearchRadiusM(ActivationRule? rule) =>
+    rule != null && rule.zone == ZoneKind.radius && rule.zoneFromPoint && rule.zoneMeters > 0
+        ? rule.zoneMeters.toDouble()
+        : PlaygroundTuning.nearRadiusM;
+
+/// Tag facts of a playground as short phrases for lists and sheets, e.g.
+/// `['ages 3–12', 'fee', 'wheelchair: limited', 'restricted access']`.
+List<String> playgroundFacts(PlaygroundFlags f) => [
+      if (f.minAge != null || f.maxAge != null)
+        switch ((f.minAge, f.maxAge)) {
+          (final a?, final b?) => 'ages $a–$b',
+          (final a?, null) => 'ages $a+',
+          (null, final b?) => 'ages up to $b',
+          _ => '',
+        },
+      if (f.fee) 'fee',
+      if (f.wheelchair != null) 'wheelchair: ${f.wheelchair}',
+      if (f.restricted) 'restricted access',
+    ];

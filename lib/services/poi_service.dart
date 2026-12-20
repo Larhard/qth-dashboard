@@ -3,8 +3,11 @@ import 'package:get_storage/get_storage.dart';
 import '../models/poi_category.dart';
 import '../models/city.dart';
 import '../models/poi_hit.dart';
+import '../models/ham_ref.dart';
 import '../models/poi_user_data.dart';
+import '../refdata/playgrounds.dart' show isRestrictedExtra;
 import '../refdata/ref_table.dart';
+import 'activation_service.dart';
 import 'city_service.dart';
 import 'reference_service.dart';
 
@@ -128,6 +131,11 @@ class PoiService {
       ReferenceService.instance.load(c);
       return null;
     }
+    if (c == PoiCategory.playground && !ActivationService.instance.showRestricted) {
+      // Restricted (private) playgrounds stay hidden here too.
+      final r = nearestRefs(c, t, lat, lon, 1, skip: _restricted);
+      return r.isEmpty ? null : r.first;
+    }
     final h = t.nearest(lat, lon);
     return h == null ? null : PoiHit.ref(c, t.row(h.index), lat, lon, distKm: h.distKm);
   }
@@ -138,12 +146,14 @@ class PoiService {
   /// [poiRefId]) gives refs to skip per category; they are skipped BEFORE
   /// taking the [perCategory] nearest, so each category still contributes up
   /// to [perCategory] items. [onlyIds] ("Favourites only": normalised POI
-  /// ids per category) keeps only those POIs, however far away.
+  /// ids per category) keeps only those POIs, however far away. Playgrounds
+  /// with restricted access are skipped unless [showRestricted].
   Future<List<PoiHit>> nearby(double lat, double lon, Iterable<PoiCategory> cats,
       {required int perCategory,
       required int maxItems,
       Set<String> Function(PoiCategory c)? excludeRefs,
-      Set<String> Function(PoiCategory c)? onlyIds}) async {
+      Set<String> Function(PoiCategory c)? onlyIds,
+      bool showRestricted = false}) async {
     final out = <PoiHit>[];
     for (final c in cats) {
       final only = onlyIds?.call(c);
@@ -162,7 +172,9 @@ class PoiService {
       final t = await ReferenceService.instance.load(c);
       if (t == null) continue;
       out.addAll(nearestRefs(c, t, lat, lon, perCategory,
-          exclude: excludeRefs?.call(c) ?? const <String>{}, only: only));
+          exclude: excludeRefs?.call(c) ?? const <String>{},
+          only: only,
+          skip: c == PoiCategory.playground && !showRestricted ? _restricted : null));
     }
     out.sort((a, b) => a.distKm.compareTo(b.distKm));
     return out.length > maxItems ? out.sublist(0, maxItems) : out;
@@ -173,25 +185,38 @@ class PoiService {
   /// (over-fetches by `exclude.length`, so exactly [k] are returned whenever
   /// the table has that many others). With [only] (normalised ids), just
   /// those references are considered.
+  /// [skip] drops rows by content (restricted playgrounds); the search widens
+  /// until [k] are found or the table is exhausted.
   static List<PoiHit> nearestRefs(PoiCategory c, RefTable t, double lat, double lon, int k,
-      {Set<String> exclude = const {}, Set<String>? only}) {
+      {Set<String> exclude = const {}, Set<String>? only, bool Function(HamRef row)? skip}) {
     final out = <PoiHit>[];
     if (only != null) {
       for (final r in t.rowsWithRefsIgnoreCase(only)) {
         final row = t.row(r);
+        if (skip != null && skip(row)) continue;
         if (!exclude.contains(poiRefId(row.ref))) out.add(PoiHit.ref(c, row, lat, lon));
       }
       out.sort((a, b) => a.distKm.compareTo(b.distKm));
       return out.length > k ? out.sublist(0, k) : out;
     }
-    for (final h in t.nearestK(lat, lon, k + exclude.length)) {
-      final row = t.row(h.index);
-      if (exclude.contains(poiRefId(row.ref))) continue;
-      out.add(PoiHit.ref(c, row, lat, lon, distKm: h.distKm));
-      if (out.length == k) break;
+    var want = k + exclude.length;
+    while (true) {
+      out.clear();
+      final near = t.nearestK(lat, lon, want);
+      for (final h in near) {
+        final row = t.row(h.index);
+        if (exclude.contains(poiRefId(row.ref))) continue;
+        if (skip != null && skip(row)) continue;
+        out.add(PoiHit.ref(c, row, lat, lon, distKm: h.distKm));
+        if (out.length == k) break;
+      }
+      // Enough found, or the whole table looked at.
+      if (out.length >= k || near.length < want || skip == null) return out;
+      want *= 2;
     }
-    return out;
   }
+
+  static bool _restricted(HamRef row) => isRestrictedExtra(row.extra);
 
   static final _placeIds = Expando<Map<String, City>>('poiPlaceIds');
 

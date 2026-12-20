@@ -30,6 +30,18 @@ abstract interface class RefTableLoader {
   void unload(PoiCategory c);
 }
 
+/// What the Offline maps screen needs to list POI packs (installed versions,
+/// the bundled table's pack, removal) — [ReferenceService] implements it;
+/// tests inject fakes.
+abstract interface class PoiPackRegistry {
+  List<InstalledPoiPack> installedPacks(PoiCategory c);
+  ({String packId, PoiDataStamp stamp})? bundledPack(PoiCategory c);
+  Future<void> removePack(PoiCategory c, String packId);
+
+  /// Bumps when packs change.
+  ValueListenable<int> get revision;
+}
+
 /// Loads and caches the amateur-radio reference tables.
 ///
 /// Two possible copies per program:
@@ -50,7 +62,7 @@ abstract interface class RefTableLoader {
 /// [PoiCategory.supportsPacks] can additionally have downloaded POI packs
 /// installed ([installPack], phone only): the bundled file and every
 /// installed pack are merged into ONE table (see `refdata/poi_pack.dart`).
-class ReferenceService implements RefTableLoader {
+class ReferenceService implements RefTableLoader, PoiPackRegistry {
   ReferenceService._();
   static final instance = ReferenceService._();
 
@@ -68,7 +80,8 @@ class ReferenceService implements RefTableLoader {
 
   /// Bumped whenever a table finishes loading or is replaced — listeners
   /// (dashboard, list view) re-query when it changes.
-  final revision = ValueNotifier<int>(0);
+  @override
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   Future<void> init() async {
     try {
@@ -210,6 +223,7 @@ class ReferenceService implements RefTableLoader {
   // ── POI packs ──────────────────────────────────────────────────────────────
 
   /// Packs installed for [c] (empty on web and for categories without packs).
+  @override
   List<InstalledPoiPack> installedPacks(PoiCategory c) {
     if (!c.supportsPacks || _storage == null) return const [];
     final raw = _store.read<List>(_packsKey(c)) ?? const [];
@@ -230,6 +244,7 @@ class ReferenceService implements RefTableLoader {
 
   /// Date + version of the bundled table and the pack id it is published
   /// under (e.g. "playground-europe"), or null — for [poiPackState].
+  @override
   ({String packId, PoiDataStamp stamp})? bundledPack(PoiCategory c) {
     final b = _bundled[c], p = _bundledPack[c];
     if (b == null || p == null) return null;
@@ -305,6 +320,7 @@ class ReferenceService implements RefTableLoader {
   }
 
   /// Removes an installed pack (its file and record).
+  @override
   Future<void> removePack(PoiCategory c, String packId) async {
     await _store.write(_packsKey(c), [
       for (final p in installedPacks(c))

@@ -426,6 +426,18 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             )
                         }
                     }
+                    "isOnline" -> {
+                        // One-shot check (no listener): is there a network with
+                        // internet capability? Enables "Find playgrounds online".
+                        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager?
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val caps = cm?.let { it.getNetworkCapabilities(it.activeNetwork) }
+                            result.success(caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
+                        } else {
+                            @Suppress("DEPRECATION")
+                            result.success(cm?.activeNetworkInfo?.isConnected == true)
+                        }
+                    }
                     "freeBytes" -> {
                         // Usable bytes on the volume holding `path` (offline-map downloads).
                         val p = call.argument<String>("path")

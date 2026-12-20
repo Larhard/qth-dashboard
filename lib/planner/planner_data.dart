@@ -19,6 +19,8 @@ abstract class PlannerData {
   DateTime? get referenceDate;
 
   /// Loads one category (once) and returns its map source; null if empty.
+  /// Called only for enabled categories — the big bundled tables (e.g. the
+  /// 18 MB Europe playground table) are fetched when their chip is switched on.
   Future<PoiSource?> load(PoiCategory c);
 
   /// Frees a category's data where possible.
@@ -32,7 +34,7 @@ class ServicePlannerData implements PlannerData {
   @override
   List<PoiCategory> get categories => [
         for (final c in PoiCategory.values)
-          if (!c.isReference || ReferenceService.instance.hasData(c)) c,
+          if (!c.hasRefTable || ReferenceService.instance.hasData(c)) c,
       ];
 
   @override
@@ -78,6 +80,6 @@ class ServicePlannerData implements PlannerData {
 
   @override
   void unload(PoiCategory c) {
-    if (c.isReference) ReferenceService.instance.unload(c);
+    if (c.hasRefTable) ReferenceService.instance.unload(c);
   }
 }

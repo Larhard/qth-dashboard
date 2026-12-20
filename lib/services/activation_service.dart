@@ -19,7 +19,7 @@ import '../models/poi_user_data.dart';
 /// maps and lists redo work only then.
 ///
 /// Storage keys (one family): [activationsKey], [filterKey],
-/// [favouritesKey], [notesKey], [favouritesOnlyKey].
+/// [favouritesKey], [notesKey], [favouritesOnlyKey], [showRestrictedKey].
 class ActivationService {
   ActivationService._();
   static final instance = ActivationService._();
@@ -37,10 +37,14 @@ class ActivationService {
   static const notesKey = 'poi_notes';
   static const favouritesOnlyKey = 'poi_favourites_only';
 
+  /// bool: show playgrounds with restricted access (private, customers…).
+  static const showRestrictedKey = 'poi_show_restricted_playgrounds';
+
   ActivationLog _log = ActivationLog();
   ActivationFilter _filter = ActivationFilter.all;
   PoiUserData _user = PoiUserData();
   bool _favouritesOnly = false;
+  bool _showRestricted = false;
 
   /// Bumps on any change (activation dates, favourites, notes or a filter).
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
@@ -63,6 +67,7 @@ class ActivationService {
       _store.write(notesKey, _user.notesToStorage());
     }
     _favouritesOnly = _store.read<bool>(favouritesOnlyKey) ?? false;
+    _showRestricted = _store.read<bool>(showRestrictedKey) ?? false;
     revision.value++;
   }
 
@@ -163,6 +168,18 @@ class ActivationService {
     _favouritesOnly = on;
     revision.value++;
     await _store.write(favouritesOnlyKey, on);
+  }
+
+  /// Show playgrounds with restricted access (`access=private`, customers
+  /// only, residents…). Hidden by default; persisted; shared by the map,
+  /// the Nearby list and the planner (per device / browser).
+  bool get showRestricted => _showRestricted;
+
+  Future<void> setShowRestricted(bool on) async {
+    if (on == _showRestricted) return;
+    _showRestricted = on;
+    revision.value++;
+    await _store.write(showRestrictedKey, on);
   }
 
   /// The JSON backup (format 2): activations, favourites and notes.

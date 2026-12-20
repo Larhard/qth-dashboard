@@ -2,8 +2,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Network: used ONLY when the user taps "Update" for reference data in Settings. -->
+    <!-- Network: used ONLY on an explicit user action (reference "Update", offline-map / POI-pack
+         downloads, online map layers the user picked, "Find playgrounds around me online"). -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- One-shot "is there a connection?" check that enables the online playground button. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Keeps CPU on while app is in foreground (compass + GPS need continuous updates) -->

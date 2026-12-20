@@ -100,3 +100,13 @@ double wrapDeltaX(double from, double to) {
   final d = (to - from + 0.5) % 1.0; // Dart % is non-negative for a positive divisor
   return d - 0.5;
 }
+
+/// Zoom at which a circle of [radiusM] around latitude [lat] spans about a
+/// third of [viewPx] screen pixels (e.g. "show the playgrounds within X m"),
+/// clamped to 12…17.
+double zoomToShowRadius(double lat, double radiusM, double viewPx) {
+  final cosLat = math.max(0.05, math.cos(lat * math.pi / 180));
+  final metresPerPx = (2 * radiusM) / (viewPx / 3);
+  final z = math.log(156543.03392 * cosLat / metresPerPx) / math.ln2;
+  return z.clamp(12.0, 17.0).toDouble();
+}

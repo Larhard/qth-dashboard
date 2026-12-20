@@ -335,4 +335,11 @@ abstract final class PlaygroundTuning {
   /// A cached lookup is reused for a new position within this distance (km)
   /// of its centre, when its radius still covers the requested one.
   static const double onlineCacheReuseKm = 0.5;
+
+  /// "Playgrounds within X m" on a program POI's detail sheet: X when the
+  /// program has no point-radius activation zone (then the zone's radius is used).
+  static const double nearRadiusM = 500;
+
+  /// Most playgrounds listed by "Playgrounds within X m" / an online lookup.
+  static const int nearListMax = 50;
 }

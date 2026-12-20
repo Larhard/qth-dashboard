@@ -23,6 +23,7 @@ import '../models/city.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/poi_user_data.dart';
+import '../refdata/playgrounds.dart' show restrictedPlaygroundRows;
 import '../refdata/poi_cluster.dart';
 import '../refdata/ref_table.dart';
 
@@ -101,7 +102,7 @@ class RefPoiSource extends PoiSource {
   @override
   Float64List get lons => table.lons;
   @override
-  String label(int index) => table.row(index).ref;
+  String label(int index) => refLabel(category, table, index);
   @override
   PoiHit hit(int index, double fromLat, double fromLon) =>
       PoiHit.ref(category, table.row(index), fromLat, fromLon);
@@ -119,6 +120,107 @@ class RefPoiSource extends PoiSource {
   // Ids are normalised (ASCII upper case) — the same fold as the table scan.
   Int32List rowsWithUserIds(Set<String> ids) => table.rowsWithRefsIgnoreCase(ids);
 }
+
+/// Map tag of a table row: the reference code for programs; for amenities
+/// (playgrounds, whose "code" is an OSM id) the name, usually empty.
+String refLabel(PoiCategory c, RefTable t, int row) =>
+    c.kind == PoiKind.amenity ? t.row(row).name : t.row(row).ref;
+
+/// Some rows of a [RefTable] as an independent source (its own root and
+/// cluster index) — the playgrounds without the restricted ones. Unlike a
+/// [FilteredPoiSource] (a temporary view the activation filter makes), it is
+/// a base the other filters can be applied to. Get it via [publicPlaygrounds]
+/// (cached per table, so equal across rebuilds).
+class RefSubsetPoiSource extends PoiSource {
+  final RefTable table;
+
+  /// Table rows kept, ascending.
+  final Int32List rows;
+  final Float64List _lats, _lons;
+
+  RefSubsetPoiSource._(super.category, this.table, this.rows, this._lats, this._lons);
+
+  factory RefSubsetPoiSource(PoiCategory c, RefTable t, Int32List rows) {
+    final la = Float64List(rows.length), lo = Float64List(rows.length);
+    for (var k = 0; k < rows.length; k++) {
+      la[k] = t.lats[rows[k]];
+      lo[k] = t.lons[rows[k]];
+    }
+    return RefSubsetPoiSource._(c, t, rows, la, lo);
+  }
+
+  @override
+  Object get data => this;
+  @override
+  Float64List get lats => _lats;
+  @override
+  Float64List get lons => _lons;
+  @override
+  String label(int index) => refLabel(category, table, rows[index]);
+  @override
+  PoiHit hit(int index, double fromLat, double fromLon) =>
+      PoiHit.ref(category, table.row(rows[index]), fromLat, fromLon);
+  @override
+  String? activationKey(int index) => table.row(rows[index]).ref;
+  @override
+  String userId(int index) => poiRefId(table.row(rows[index]).ref);
+  @override
+  Int32List activatedRows(Set<String> refs) => _map(table.rowsWithRefsIgnoreCase(refs));
+  @override
+  Int32List rowsWithUserIds(Set<String> ids) => _map(table.rowsWithRefsIgnoreCase(ids));
+
+  /// Index in this source of table row [tableRow], or null.
+  int? indexOfTableRow(int tableRow) {
+    var lo = 0, hi = rows.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final v = rows[mid];
+      if (v == tableRow) return mid;
+      v < tableRow ? lo = mid + 1 : hi = mid - 1;
+    }
+    return null;
+  }
+
+  Int32List _map(Int32List tableRows) {
+    final out = <int>[];
+    for (final r in tableRows) {
+      final i = indexOfTableRow(r);
+      if (i != null) out.add(i);
+    }
+    return Int32List.fromList(out);
+  }
+}
+
+final _publicPlaygrounds = Expando<PoiSource>('publicPlaygrounds');
+
+/// [source] (a playground table) without its restricted rows — computed once
+/// per table (one raw-byte scan) and cached, so it stays the same object (same
+/// cluster index) across rebuilds and filter toggles. Other sources are
+/// returned unchanged.
+PoiSource publicPlaygrounds(PoiSource source) {
+  if (source is! RefPoiSource || source.category != PoiCategory.playground) return source;
+  final t = source.table;
+  return _publicPlaygrounds[t] ??= () {
+    final drop = restrictedPlaygroundRows(t);
+    if (drop.isEmpty) return source;
+    final keep = Int32List(t.length - drop.length);
+    var d = 0, k = 0;
+    for (var i = 0; i < t.length; i++) {
+      if (d < drop.length && drop[d] == i) {
+        d++;
+        continue;
+      }
+      keep[k++] = i;
+    }
+    return RefSubsetPoiSource(source.category, t, keep);
+  }();
+}
+
+/// The map's POI sources after the playground access filter: without
+/// restricted playgrounds unless [showRestricted] ([publicPlaygrounds] is
+/// cached per table, so the list stays equal across rebuilds).
+List<PoiSource> applyRestrictedFilter(List<PoiSource> sources, {required bool showRestricted}) =>
+    showRestricted ? sources : [for (final s in sources) publicPlaygrounds(s)];
 
 /// Cities / ports. The coordinate arrays are derived once per list (cached).
 class CityPoiSource extends PoiSource {
@@ -284,6 +386,14 @@ Future<ClusterIndex> clusterIndexFor(PoiSource source, {bool? background}) {
   final data = source.data;
   final cached = _indexCache[data];
   if (cached != null) return cached;
+  if (source is RefSubsetPoiSource) {
+    // Derived from the whole table's index when that is ready (O(n), no sort).
+    final base = _ready[source.table];
+    if (base != null) {
+      final ix = _ready[data] = base.subset(source.rows, source.lats, source.lons);
+      return _indexCache[data] = Future.value(ix);
+    }
+  }
   if (source is FilteredPoiSource) {
     final base = _ready[source.root.data];
     if (base != null) {

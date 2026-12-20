@@ -486,7 +486,7 @@ void main() {
       http.files['https://x/m'] = Uint8List.fromList(data);
       final again = svc()..restore();
       expect(again.status.value.phase, DownloadPhase.paused);
-      expect((await again.resume())?.name, 'Test region');
+      expect((await again.resume() as OfflineMapInfo?)?.name, 'Test region');
       expect(installs.single.$1, 'MAPDATA');
     });
 
@@ -593,7 +593,7 @@ void main() {
       expect(have, inExclusiveRange(0, data.length));
       expect(installs, isEmpty);
 
-      expect((await s.resume())?.name, 'Test region');
+      expect((await s.resume() as OfflineMapInfo?)?.name, 'Test region');
       expect(http.requests.last, ('https://x/m', have));
       expect(installs.single, utf8.decode(data));
     });
@@ -657,7 +657,7 @@ void main() {
       final requests = http.requests.length;
 
       final again = svc()..restore(); // also across an app restart
-      expect((await again.resume())?.name, 'l.mbtiles');
+      expect((await again.resume() as OfflineMapInfo?)?.name, 'l.mbtiles');
       expect(installs.single, 'LINK-MAP-CONTENT'); // not truncated to 0
       expect(http.requests.length, requests); // nothing downloaded again
     });
@@ -669,7 +669,7 @@ void main() {
       expect(s.isRunning, isFalse);
       expect(s.status.value.phase, DownloadPhase.failed);
       expect(s.status.value.job?.name, 'Test region');
-      expect((await s.resume())?.name, 'Test region');
+      expect((await s.resume() as OfflineMapInfo?)?.name, 'Test region');
       expect(installs.single, utf8.decode(data));
     });
 
@@ -680,7 +680,7 @@ void main() {
       expect(installs, isEmpty);
       expect(s.status.value.phase, DownloadPhase.paused);
       final requests = http.requests.length;
-      expect((await s.resume())?.name, 'Test region');
+      expect((await s.resume() as OfflineMapInfo?)?.name, 'Test region');
       expect(installs.single, utf8.decode(data));
       expect(http.requests.length, requests); // the verified file was kept
     });

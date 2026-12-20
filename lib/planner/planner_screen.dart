@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
 import '../map/basemap_layer.dart';
+import '../map/map_projection.dart' show zoomToShowRadius;
 import '../map/map_tiles.dart' show attributionLinkFor;
 import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
@@ -134,6 +135,14 @@ class _PlannerScreenState extends State<PlannerScreen> {
     showPlannerPoiDetails(context, hit: hit, dayMode: c.dayMode, onAddWaypoint: () {
       c.addPoi(hit);
       _openPanel();
+    }, onShowPlaygrounds: (_, r) {
+      c.setEnabled(PoiCategory.playground, true);
+      double px = 600;
+      try {
+        final sz = _map.camera.nonRotatedSize;
+        px = sz.width < sz.height ? sz.width : sz.height;
+      } catch (_) {}
+      _flyTo(hit.lat, hit.lon, zoomToShowRadius(hit.lat, r, px));
     }).whenComplete(() {
       if (c.selectedPoi == hit) c.selectPoi(null);
     });
@@ -162,6 +171,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
           tables[s.category] = s.table;
         case CityPoiSource():
           cities[s.category] = s.cities;
+        case RefSubsetPoiSource():
+          tables[s.category] = s.table;
         case FilteredPoiSource():
           break; // the controller's sources are unfiltered
       }
@@ -252,9 +263,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
     final byDate = !cat.isReference || _act.filter == ActivationFilter.all
         ? const <String>{}
         : _act.hiddenRefs(cat);
-    if (!_act.favouritesOnly) return byDate.length;
-    final shown = _act.user.favouritesFor(cat).where((id) => !byDate.contains(id)).length;
     final total = c.pointCount(cat);
+    // Restricted playgrounds hidden by the "Private" toggle (cached per table).
+    final restricted = cat == PoiCategory.playground && !_act.showRestricted
+        ? total - (c.sourceOf(cat) == null ? total : publicPlaygrounds(c.sourceOf(cat)!).length)
+        : 0;
+    if (!_act.favouritesOnly) return byDate.length + restricted;
+    final shown = _act.user.favouritesFor(cat).where((id) => !byDate.contains(id)).length;
     return total > shown ? total - shown : 0;
   }
 
@@ -289,6 +304,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 builder: (_, __, ___) => Row(mainAxisSize: MainAxisSize.min, children: [
                   _ShowMenu(dayMode: c.dayMode, service: _act, compact: width < PlannerTuning.showLabelMinWidth),
                   _FavouritesToggle(dayMode: c.dayMode, service: _act),
+                  if (c.isEnabled(PoiCategory.playground)) _RestrictedToggle(dayMode: c.dayMode, service: _act),
                 ]),
               ),
               _TilesMenu(controller: c),
@@ -365,7 +381,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   tiles: c.tiles.tiles,
                   showBasemap: c.tiles.showBasemap,
                   basemapStore: widget.basemapStore,
-                  poiSources: c.sources,
+                  poiSources: applyRestrictedFilter(c.sources, showRestricted: _act.showRestricted),
                   onAttributionTap: _attributionTap(),
                   activation: PoiActivation(
                       log: _act.log,
@@ -540,6 +556,28 @@ class _FavouritesToggle extends StatelessWidget {
       isSelected: on,
       icon: Icon(on ? Icons.star : Icons.star_border, color: on ? p.textPrimary : p.textSecondary),
       onPressed: () => service.setFavouritesOnly(!on),
+    );
+  }
+}
+
+/// "Private playgrounds" toggle, shown while the Playgrounds layer is on:
+/// restricted ones (private, customers or residents only…) are hidden by
+/// default (persisted in [ActivationService], like the phone's chip).
+class _RestrictedToggle extends StatelessWidget {
+  final bool dayMode;
+  final ActivationService service;
+  const _RestrictedToggle({required this.dayMode, required this.service});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final on = service.showRestricted;
+    return IconButton(
+      key: const ValueKey('planner_show_restricted'),
+      tooltip: on ? 'Private playgrounds shown — click to hide' : 'Private playgrounds hidden — click to show',
+      isSelected: on,
+      icon: Icon(on ? Icons.lock_open : Icons.lock_outline, color: on ? p.textPrimary : p.textSecondary),
+      onPressed: () => service.setShowRestricted(!on),
     );
   }
 }

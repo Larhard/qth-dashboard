@@ -19,6 +19,7 @@ Future<void> showPlannerPoiDetails(
   required PoiHit hit,
   required bool dayMode,
   required VoidCallback onAddWaypoint,
+  void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds,
   double maxWidth = 600,
 }) {
   final p = Palette.of(dayMode);
@@ -35,6 +36,12 @@ Future<void> showPlannerPoiDetails(
         Navigator.pop(ctx);
         onAddWaypoint();
       },
+      onShowPlaygrounds: onShowPlaygrounds == null
+          ? null
+          : (hits, r) {
+              Navigator.pop(ctx);
+              onShowPlaygrounds(hits, r);
+            },
     ),
   );
 }
@@ -47,7 +54,9 @@ class PlannerPoiDetails extends StatelessWidget {
   final PoiHit hit;
   final bool dayMode;
   final VoidCallback onAddWaypoint;
-  const PlannerPoiDetails({super.key, required this.hit, required this.dayMode, required this.onAddWaypoint});
+  final void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds;
+  const PlannerPoiDetails(
+      {super.key, required this.hit, required this.dayMode, required this.onAddWaypoint, this.onShowPlaygrounds});
 
   @override
   Widget build(BuildContext context) {
@@ -60,7 +69,8 @@ class PlannerPoiDetails extends StatelessWidget {
             speedUnit: loadSpeedUnit(),
             coordFormat: loadCoordFormat(),
             locatorType: loadLocatorType(),
-            bottomInset: RefDetailSheet.floatingActionInset)
+            bottomInset: RefDetailSheet.floatingActionInset,
+            onShowPlaygrounds: onShowPlaygrounds)
         : CityDetailSheet(
             nc: (city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg),
             dayMode: dayMode,

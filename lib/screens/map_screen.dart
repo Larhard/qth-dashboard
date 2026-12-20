@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
 import '../map/basemap_layer.dart' show BasemapStore;
+import '../map/map_projection.dart' show zoomToShowRadius;
 import '../map/map_tiles.dart';
 import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
@@ -150,14 +151,14 @@ class ServicePoiData implements MapPoiData {
   @override
   Future<PoiSource?> load(PoiCategory c) async {
     final now = sourceNow(c);
-    if (now != null || !c.isReference) return now;
+    if (now != null || !c.hasRefTable) return now;
     final t = await ReferenceService.instance.load(c);
     return t == null ? null : RefPoiSource(c, t);
   }
 
   @override
   void unload(PoiCategory c) {
-    if (c.isReference && c != PoiService.instance.current) ReferenceService.instance.unload(c);
+    if (c.hasRefTable && c != PoiService.instance.current) ReferenceService.instance.unload(c);
   }
 
   /// Keep only the dashboard's table resident (a table costs about its file
@@ -178,7 +179,8 @@ class ServicePoiData implements MapPoiData {
 /// The "Show: …" chip filters POIs by last activation ([ActivationService]
 /// filter, persisted and shared with the Nearby list) and the "★ Favourites"
 /// chip shows only favourites (combinable); hidden POIs leave the clusters,
-/// shown activated ones get a ring, favourites a star. Tapping an
+/// shown activated ones get a ring, favourites a star. Playgrounds with
+/// restricted access are left out unless the "Private" chip is on. Tapping an
 /// OpenStreetMap-based attribution opens the OSM copyright page.
 ///
 /// Pops with `true` when a navigation target was picked, so the Waypoints
@@ -485,10 +487,28 @@ class _MapScreenState extends State<MapScreen> {
     }
   }
 
-  List<PoiSource> get _visibleSources => [
+  List<PoiSource> get _visibleSources => applyRestrictedFilter([
         for (final c in PoiCategory.values)
           if (_selected.contains(c) && _sources[c] != null) _sources[c]!,
-      ];
+      ], showRestricted: ActivationService.instance.showRestricted);
+
+  /// "Playgrounds within X m" tapped on a POI's sheet: the playground layer
+  /// on, the camera on the POI at a zoom that shows the circle.
+  void _showPlaygroundsAround(double lat, double lon, double radiusM) {
+    if (!_available.contains(PoiCategory.playground)) {
+      _snack('No playground data on this phone.');
+      return;
+    }
+    if (!_selected.contains(PoiCategory.playground)) _toggle(PoiCategory.playground, true);
+    setState(() => _follow = false);
+    double px = 360;
+    try {
+      px = math.min(_controller.camera.nonRotatedSize.width, _controller.camera.nonRotatedSize.height);
+    } catch (_) {}
+    try {
+      _controller.move(LatLng(lat, lon), zoomToShowRadius(lat, radiusM, px));
+    } catch (_) {}
+  }
 
   // ── Position / camera ─────────────────────────────────────────────────────
 
@@ -584,7 +604,11 @@ class _MapScreenState extends State<MapScreen> {
               ? RefDetailSheet(
                   hit: h, dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
                   coordFormat: widget.coordFormat, locatorType: widget.locatorType,
-                  bottomInset: RefDetailSheet.floatingActionInset)
+                  bottomInset: RefDetailSheet.floatingActionInset,
+                  onShowPlaygrounds: (hits, r) {
+                    Navigator.pop(sheetCtx, false);
+                    _showPlaygroundsAround(h.lat, h.lon, r);
+                  })
               : CityDetailSheet(
                   nc: (city: h.city!, distKm: h.distKm, bearingDeg: h.bearingDeg),
                   dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
@@ -695,13 +719,15 @@ class _MapScreenState extends State<MapScreen> {
 
   // ── UI ─────────────────────────────────────────────────────────────────────
 
-  /// "Show: …" activation filter and the "★ Favourites" toggle (persisted;
+  /// "Show: …" activation filter, the "★ Favourites" toggle and, with
+  /// playgrounds available, the "Private" playgrounds toggle (persisted;
   /// shared with the Nearby list).
   Widget _activationMenu() => ValueListenableBuilder<int>(
         valueListenable: ActivationService.instance.revision,
         builder: (context, rev, child) => Row(mainAxisSize: MainAxisSize.min, children: [
           ActivationFilterChip(dayMode: widget.dayMode),
           FavouritesFilterChip(dayMode: widget.dayMode),
+          if (_available.contains(PoiCategory.playground)) RestrictedPlaygroundsChip(dayMode: widget.dayMode),
         ]),
       );
 

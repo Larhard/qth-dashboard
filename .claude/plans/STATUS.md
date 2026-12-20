@@ -38,6 +38,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | F2 | Map core fixes | done, verified (full suite 480 pass, analyze clean) |
 | S11 | Favourites + notes, backup v2, normalised ids (+ O4 attribution link, P11 trim, case-insensitive lookups) | done, verified (full suite 572 per report). Note: commit 55b7858's message is misleading — it also captured S11/S12a WIP. |
 | S12a | Playground data: Europe bundled (560,030 rows, 18.3 MB raw / 7.6 MB gz, deterministic), POI pack format + catalogue kind poi, update model, plain-Dart cron-safe tool (streaming, gz cache, --min-free-disk, exit codes 0/1/2/75), relative part URLs, online Overpass service | done, verified (110 slice tests, full suite 580 per report, analyze clean). APK +7.7 MB |
+| S12b | Playground UI: POI packs in Offline maps (install/update/supersede bundled), map/Nearby/planner layer + private toggle, 'Playgrounds within X m' line, online lookup on Nearby, detail sheet; ACCESS_NETWORK_STATE permission | done, verified (92 slice tests; full suite 630 per report; web startup fetch unchanged 26.85 MB; APK +0.44 MB). Review pass next |
 | H1 | VPS hosting (small shared VPS: mixed hosting, capped refresh, disk guard, prune-maps, catalog-only deploy) | done, verified (nginx -t, systemd verify, sshd container). real refresh command set; catalogue race (catalog-only vs refresh) documented |
 | D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
 
