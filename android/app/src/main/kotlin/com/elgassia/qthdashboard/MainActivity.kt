@@ -337,13 +337,17 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         // Filter to GPX/XML MIME types — prevents .apk, images, etc.
                         // from cluttering the picker.  Content is still validated on
                         // the Dart side via XmlDocument.parse().
+                        // anyType = true (activation import: .adi / .json have no
+                        // reliable MIME type) shows every file; Dart validates it.
+                        val anyType = call.argument<Boolean>("anyType") == true
+                        filePickerResult?.success(null) // a stale request is cancelled
                         filePickerResult = result
                         @Suppress("DEPRECATION")
                         startActivityForResult(
                             Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                                 addCategory(Intent.CATEGORY_OPENABLE)
                                 type = "*/*"
-                                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
+                                if (!anyType) putExtra(Intent.EXTRA_MIME_TYPES, arrayOf(
                                     "application/gpx+xml",
                                     "application/xml",
                                     "text/xml",

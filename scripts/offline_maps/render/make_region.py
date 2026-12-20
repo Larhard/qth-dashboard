@@ -11,7 +11,7 @@ Pipeline (every step is cached and skipped when its output is up to date):
                [+ OSM water polygons for the sea, if the region has "sea": true]
   4. terrain   gdalwarp DEM → 3857, gdaldem hillshade, gdal_contour
   5. style     PyQGIS builds the topographic project (style.py) → project.qgz
-  6. render    N parallel workers run native:tilesxyzmbtiles on vertical strips
+  6. render    N parallel workers run native:tilesxyzmbtiles, one zoom x metatile-aligned strip per job
   7. package   merge strips into one MBTiles, write metadata, VACUUM, report
 
 Mounts expected: /repo (project root, read-only is fine except --out) and

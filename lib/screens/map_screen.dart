@@ -12,12 +12,15 @@ import '../config/tuning.dart';
 import '../map/basemap_layer.dart' show BasemapStore;
 import '../map/map_tiles.dart';
 import '../map/nav_layers.dart';
+import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
+import '../models/activation_log.dart';
 import '../models/map_catalog.dart' show MapBounds;
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
+import '../services/activation_service.dart';
 import '../services/anchor_service.dart';
 import '../services/city_service.dart';
 import '../services/gugik_tiles.dart';
@@ -153,6 +156,9 @@ class ServicePoiData implements MapPoiData {
 /// online only on explicit choice and only for the tiles in view, no
 /// prefetch), every selected POI category at once (clustered), saved
 /// waypoints, the active target, MOB points and the anchor circle when armed.
+/// The "Show: …" chip filters POIs by last activation ([ActivationService]
+/// filter, persisted and shared with the Nearby list); hidden POIs leave the
+/// clusters, shown activated ones get a ring.
 ///
 /// Pops with `true` when a navigation target was picked, so the Waypoints
 /// screen closes too and the dashboard refreshes.
@@ -630,12 +636,50 @@ class _MapScreenState extends State<MapScreen> {
 
   // ── UI ─────────────────────────────────────────────────────────────────────
 
+  /// "Show: …" activation filter (persisted; shared with the Nearby list).
+  Widget _activationMenu() => ValueListenableBuilder<int>(
+        valueListenable: ActivationService.instance.revision,
+        builder: (context, rev, child) {
+          final f = ActivationService.instance.filter;
+          final on = f != ActivationFilter.all;
+          return Padding(
+            padding: const EdgeInsets.only(right: 6),
+            child: PopupMenuButton<ActivationFilter>(
+              tooltip: 'Show POIs by activation',
+              initialValue: f,
+              color: _pal.sheetBg,
+              onSelected: ActivationService.instance.setFilter, // revision → map + chip rebuild
+              itemBuilder: (_) => [
+                for (final v in ActivationFilter.values)
+                  PopupMenuItem(
+                    value: v,
+                    child: Text(v.label,
+                        style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: v == f ? FontWeight.w700 : FontWeight.w400,
+                            color: _pal.textDim)),
+                  ),
+              ],
+              child: Chip(
+                avatar: Icon(Icons.filter_alt_outlined, size: 16, color: on ? _pal.textSecondary : _pal.textDim),
+                label: Text(on ? f.label : 'Show: All',
+                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+                        color: on ? _pal.textSecondary : _pal.textDim)),
+                backgroundColor: _pal.tileBg,
+                side: BorderSide(color: on ? _pal.textSecondary : _pal.divider),
+              ),
+            ),
+          );
+        },
+      );
+
   Widget _filters() => SizedBox(
         height: 44,
         child: ListView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12),
           children: [
+            _activationMenu(),
             for (final c in _available)
               Padding(
                 padding: const EdgeInsets.only(right: 6),
@@ -695,19 +739,27 @@ class _MapScreenState extends State<MapScreen> {
         ),
         Expanded(
           child: Stack(children: [
-            QthMap(
-              dayMode: widget.dayMode,
-              controller: _controller,
-              initialCenter: _initialCenter,
-              initialZoom: _initialZoom,
-              tiles: _tiles,
-              basemapStore: widget.basemapStore,
-              poiSources: _visibleSources,
-              nav: _nav(),
-              onTapPoi: _onTapPoi,
-              onTapWaypoint: _onTapWaypoint,
-              onLongPress: _onLongPress,
-              onPositionChanged: _onCamera,
+            ValueListenableBuilder<int>(
+              valueListenable: ActivationService.instance.revision,
+              builder: (context, rev, _) => QthMap(
+                dayMode: widget.dayMode,
+                controller: _controller,
+                initialCenter: _initialCenter,
+                initialZoom: _initialZoom,
+                tiles: _tiles,
+                basemapStore: widget.basemapStore,
+                poiSources: _visibleSources,
+                nav: _nav(),
+                onTapPoi: _onTapPoi,
+                onTapWaypoint: _onTapWaypoint,
+                onLongPress: _onLongPress,
+                onPositionChanged: _onCamera,
+                activation: PoiActivation(
+                  log: ActivationService.instance.log,
+                  filter: ActivationService.instance.filter,
+                  revision: rev,
+                ),
+              ),
             ),
             Positioned(
               right: 12,

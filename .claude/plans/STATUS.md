@@ -24,7 +24,8 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S4 | Phone map screen, MBTiles import, online tile sources, start at current location | done (implementer report; full-suite re-run pending) |
 | S8 | Per-reference program links + web-safe detail sheet (`lib/refdata/ref_links.dart`) | done (implementer report) |
 | S5 | Web planner (`lib/main_planner.dart`, `lib/planner/`, web/, reference_service web split, camera restore) | done, verified (36 planner tests; web + APK build per report) |
-| S7 | PC tooling for offline map files (`scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | **in progress** |
+| S7 | PC tooling for offline map files (QGIS-in-Docker; `scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | done, verified (12 tests; Kasprowy sample looked at) |
+| R1 | Render pl-mountains (`make_region.sh pl-mountains`, ~2–2.5 h, output dist/offline-maps/) | **running in background** — then pl-country, pl-baltic |
 | S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | done, verified (47 tests) |
 | S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density (36 px) / label halo | done, verified (58 tests); desktop cell size not tuned by eye yet |
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto; several maps, one active) | done, verified (51 tests; APK 81.2 MB per report) |

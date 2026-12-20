@@ -32,9 +32,9 @@ OSM water polygons ────┘                         └─ GeoPackage ┘
 
 ## 1. Prerequisites
 
-- **Docker** (Docker Desktop on Windows, or Docker Engine on Linux) and about
-  **4 GB of RAM per render worker**. With the default of one worker per CPU,
-  8 workers need about 16 GB, so pass `--threads` to use fewer.
+- **Docker** (Docker Desktop on Windows, or Docker Engine on Linux), with
+  about 16 GB of RAM for the default of one render worker per CPU. Lower
+  `--threads` on smaller machines.
 - **Disk space:** about 3 GB for the image, plus downloads (Poland about 2.1 GB,
   water polygons about 0.9 GB, DEM about 40 MB per 1°×1° tile), plus a work
   area of roughly 1–3× the OSM extract per region.
@@ -110,10 +110,12 @@ What it does:
    fifth contour is an index line.
 5. **Style.** `render/style.py` builds a QGIS project (`project.qgz` in the
    work dir; open it in QGIS desktop to tweak the style).
-6. **Render.** Runs `native:tilesxyzmbtiles` in N parallel processes, one per
-   vertical strip, with 4×4 metatiles so labels are placed consistently across
-   tiles.
-7. **Finish.** Merges the strips, writes the MBTiles `metadata` table (`name`,
+6. **Render.** Runs `native:tilesxyzmbtiles` in N parallel worker processes.
+   Each job renders one zoom level over a vertical strip whose edges lie on
+   that zoom's 4×4 metatile grid. Labels are placed per metatile, so they stay
+   consistent across tiles, and no metatile is cut, which would drop labels
+   near the cut.
+7. **Finish.** Merges the job outputs, writes the MBTiles `metadata` table (`name`,
    `format`, `bounds`, `center`, `minzoom`, `maxzoom`, `attribution`,
    `description`, `type=baselayer`, `version`=date, `scheme=tms`, `id`), runs
    `VACUUM`, and reports tiles and size per zoom.
@@ -250,30 +252,36 @@ mode, tiles are recoloured to pure red.
 ## 7. Sizes and times (measured)
 
 **Machine:** 8 vCPU, 20 GB RAM for Docker Desktop (WSL2) on Windows 11, with
-the cache in the Docker volume.
+the cache in the Docker volume. All runs are z10–15 JPEG q80 unless noted.
 
-| run | area | zoom | tiles | file | data prep | render |
+| run | area | zoom | tiles | file | data prep (cached downloads) | render (8 workers) |
 |---|---|---|---|---|---|---|
-| `sample-kasprowy` | 10×10 km (Kasprowy Wierch) | 10–15 | 287 | 5.3 MB | ~2 min first run (downloads), 0 s cached | 23 s (1 worker) / 52 s (8 workers: start-up dominates) |
-| `bench-tatras` | 36×33 km (Zakopane + Tatras) | 10–15 | 2 692 | 42.8 MB | 1 min 49 s (ogr2ogr of the two extracts) | 78 s with 8 workers = **34.5 tiles/s** |
+| `sample-kasprowy` | 10×10 km, Kasprowy Wierch | 10–15 | 287 | 5.5 MB | ~1.5 min (osmium + ogr2ogr + terrain) | 23 s (start-up dominates) |
+| `bench-tatras` | 36×33 km, Zakopane + Tatras | 10–15 | 2 692 | 43.9 MB | 1 min 55 s | 95 s = **28 tiles/s** (an earlier run: 34 tiles/s) |
+| `sample-hel` | 16×17 km, Hel peninsula, mostly sea | 9–14 | 229 | 0.9 MB | 5 min (mostly the 937 MB water-polygon download) | 13 s |
 
-Average tile size in the mountains: about 14 kB at z15, 18 kB at z14 and
-21–25 kB at z12–13 (JPEG q80). Sea tiles are a few kB.
+Downloads on this line ran at about 1.5–6 MB/s, so the first run also
+spends a few minutes downloading. Average tile sizes:
+- mountains: about 14 kB at z15, 19 kB at z14, 22–26 kB at z12–13;
+- sea or flat coast: about 3–4 kB.
 
 Rendering is **CPU-bound and scales with workers**. Data preparation is
 dominated by osmium on the large extracts and by `ogr2ogr`. The table below is
-**extrapolated** from the bench run. Tile counts come from `--estimate`; sizes
-use the average sizes above, with about 3 kB per sea tile.
+**extrapolated** from the bench run (about 30 tiles/s). Tile counts come from
+`--estimate`. Real runs of the full regions have not been done yet.
 
 | region | tiles | estimated file | estimated render (8 workers) | estimated data prep |
 |---|---|---|---|---|
-| `pl-mountains` z6–15 | 101 373 | **1.5–2 GB** (may need 2 parts) | **50–80 min** | 30–60 min (3 country extracts, 3.4 GB) |
-| `pl-country` z5–13 | 68 137 | **0.9–1.4 GB** | **1–2 h** (low-zoom tiles draw the whole country) | 45–90 min (all of Poland without buildings) |
-| `pl-baltic` z6–15 | 159 805 | **0.8–1.3 GB** (about 60% sea) | **1–1.5 h** | 30–60 min + 0.9 GB water polygons |
-| `pl-baltic` z6–14 (fallback) | 40 231 | 0.3–0.5 GB | 20–30 min | same |
+| `pl-mountains` z6–15 | 101 373 | **1.4–1.8 GB** (may cross 1.9 GiB → 2 parts) | **1–1.5 h** | 30–60 min (osmium over Poland + Slovakia + Czechia, 3.4 GB) |
+| `pl-country` z5–13 | 68 137 (51 k at z13) | **0.9–1.4 GB** | **1–2 h** (low-zoom tiles draw a whole country of features) | 45–90 min (all of Poland without buildings) |
+| `pl-baltic` z6–15 | 159 805 (≈60% sea) | **0.8–1.3 GB** | **1–1.5 h** | 30–60 min |
+| `pl-baltic` z6–14 (fallback) | 40 231 | 0.3–0.4 GB | 20–30 min | same |
 
 Run the full regions overnight. They are resumable at step level: if a render
-is interrupted, re-running redoes only the render step.
+is interrupted, re-running redoes only the render step. Memory use of the
+8-worker runs above stayed well within the 20 GB Docker limit, but it has not
+been measured for whole-country renders; lower `--threads` if workers are
+killed.
 
 ## 8. Licences and attribution
 
@@ -350,8 +358,8 @@ This was a time-boxed spike that compared three pipelines.
 
 Known trade-offs of the chosen route:
 - The image is about 2.6 GB.
-- Each worker re-reads the GeoPackage and pays about 5–10 s of start-up.
-- Tiny areas don't benefit from many workers.
+- Each worker pays about 5–10 s of QGIS start-up, so tiny areas don't benefit
+  from many workers.
 - Labels are consistent within 4×4 metatiles. At metatile edges, a label can
   be repeated or dropped (rarely visible).
 

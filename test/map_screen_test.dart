@@ -15,10 +15,12 @@ import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/map_tiles.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 import 'package:qth_dashboard/screens/map_screen.dart';
+import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
 import 'package:qth_dashboard/utils/formatting.dart';
@@ -127,6 +129,7 @@ void main() {
   setUpAll(() async {
     await GetStorage.init();
     WaypointService.instance.load();
+    ActivationService.instance.init();
     // Built up front: a background isolate never reports back in fake async.
     await clusterIndexFor(sota, background: false);
     await clusterIndexFor(pota, background: false);
@@ -406,5 +409,39 @@ void main() {
     await open(tester, data, loadTiles: () async => ProviderTiles(provider: probe));
     expect(map(tester).tiles, OnlineTiles.openTopoMap);
     expect(probe.disposed, 1);
+  });
+
+  testWidgets('Show chip: filter persisted and passed to the map with the activation log', (tester) async {
+    final act = ActivationService.instance;
+    await act.addActivation(PoiCategory.sota, 'SP/TA-001', DateTime.now());
+    addTearDown(() async {
+      await act.setFilter(ActivationFilter.all);
+      await act.clearAll();
+    });
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(summit.latitude, summit.longitude));
+
+    var a = map(tester).activation!;
+    expect(a.filter, ActivationFilter.all);
+    expect(identical(a.log, act.log), isTrue);
+    expect(a.log.isActivated(PoiCategory.sota, 'SP/TA-001'), isTrue);
+    final rev = a.revision;
+
+    await tester.tap(find.text('Show: All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(ActivationFilter.never.label).last);
+    await tester.pumpAndSettle();
+
+    a = map(tester).activation!;
+    expect(a.filter, ActivationFilter.never);
+    expect(a.revision, greaterThan(rev));
+    expect(GetStorage().read<String>(ActivationService.filterKey), ActivationFilter.never.id);
+    expect(find.text(ActivationFilter.never.label), findsOneWidget, reason: 'chip shows the active filter');
+
+    // A change elsewhere (e.g. the detail sheet) reaches the map too.
+    await act.clearAll();
+    await tester.pump();
+    expect(map(tester).activation!.log.isEmpty, isTrue);
+    expect(map(tester).activation!.revision, greaterThan(a.revision));
   });
 }

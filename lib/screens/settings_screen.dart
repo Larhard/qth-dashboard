@@ -8,6 +8,7 @@ import '../services/poi_service.dart';
 import '../services/ref_updater.dart';
 import '../services/reference_service.dart';
 import '../theme/palette.dart';
+import '../widgets/activation_transfer_section.dart';
 import 'offline_maps_screen.dart';
 
 /// App settings, reached from the Waypoints screen menu (deliberately NOT from
@@ -18,6 +19,8 @@ import 'offline_maps_screen.dart';
 /// • Reference data — re-download amateur-radio reference lists from the
 ///   programs' official sources (the app's only network access).
 /// • Offline maps — entry to [OfflineMapsScreen] (installed maps, downloads, import).
+/// • Activations — import (ADIF log / backup), export backup, clear
+///   ([ActivationTransferSection]).
 class SettingsScreen extends StatefulWidget {
   final bool dayMode;
   const SettingsScreen({super.key, required this.dayMode});
@@ -273,6 +276,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'catalogue, a link or the Polish aerial photo (network only when you tap Download), '
               'or import a file from the phone.'),
           _offlineMapTile(),
+          Divider(color: _pal.divider, height: 32),
+          _section('Activations',
+              'Dates you activated references (shown on the map and in the Nearby list). '
+              'Import your ADIF log — only your own references (MY_SOTA_REF, MY_POTA_REF, '
+              'MY_WWFF_REF, MY_IOTA, MY_SIG) are read — or a backup exported here or from the planner.'),
+          ActivationTransferSection(dayMode: widget.dayMode),
         ],
       ),
     );
