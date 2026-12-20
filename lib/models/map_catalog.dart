@@ -249,6 +249,9 @@ class MapCatalogPoiPack {
   final String format;
   /// Number of rows (POIs) in the pack.
   final int count;
+  /// Monotonic pack version (yyyymmdd of the build); also on the file's
+  /// `#pack` line. 0 = not given (then [updated] decides what is newer).
+  final int version;
   final String attribution;
   final String license;
   final String updated;
@@ -265,6 +268,7 @@ class MapCatalogPoiPack {
     required this.bounds,
     required this.format,
     required this.count,
+    this.version = 0,
     required this.attribution,
     this.license = '',
     this.updated = '',
@@ -305,6 +309,7 @@ class MapCatalogPoiPack {
       bounds: MapBounds.parse(j['bounds']),
       format: format,
       count: _int(j, 'count'),
+      version: j['version'] == null ? 0 : _int(j, 'version'),
       attribution: _str(j, 'attribution'),
       license: _optStr(j, 'license'),
       updated: _optStr(j, 'updated'),
@@ -327,6 +332,7 @@ class MapCatalogPoiPack {
         'bounds': bounds.toJson(),
         'format': format,
         'count': count,
+        'version': version,
         'attribution': attribution,
         'license': license,
         'updated': updated,

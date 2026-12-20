@@ -321,10 +321,16 @@ abstract final class PlaygroundTuning {
   static const int onlineServerTimeoutS = 25;
   static const int onlineClientTimeoutS = 35;
 
-  /// Online results kept on the device (most recent lookups) and how long a
-  /// cached lookup is reused instead of asking again.
+  /// Online results kept on the device (most recent lookups).
   static const int onlineCacheMaxEntries = 20;
-  static const Duration onlineCacheMaxAge = Duration(days: 30);
+
+  /// A cached lookup younger than this is reused instead of asking again.
+  static const Duration onlineCacheFreshAge = Duration(days: 30);
+
+  /// Older than this, a cached lookup is shown as expired (the UI may hide or
+  /// grey it). It is never deleted for its age: offline, or when the service
+  /// is busy, the newest cached answer is still offered.
+  static const Duration onlineCacheExpiredAge = Duration(days: 90);
 
   /// A cached lookup is reused for a new position within this distance (km)
   /// of its centre, when its radius still covers the requested one.

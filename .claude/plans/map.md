@@ -245,3 +245,7 @@ Hosted as a release asset under the fixed tag `offline-maps`:
   resumable, atomic replace; online-fallback cache shows age, expires for display after ~90 days; build tool does
   incremental per-country refresh (one command, suggested quarterly). Ham references keep their existing in-app
   "Update" (per-program sources, explicit tap).
+- **Refresh on VPS cron (user, 2026-12-20):** POI pack refresh = deterministic (byte-identical output for same data;
+  data date from source, no wall-clock), headless, idempotent, lock file, exit codes, plain Dart (no Flutter) or Docker;
+  atomic catalog.json publish, previous versions kept N days. deploy/: systemd timer + cron line (H1).
+  Offline map renders stay a PC job by default (heavy); optional VPS instructions if ≥ 8 GB RAM.

@@ -68,7 +68,7 @@ class ActivationFilterChip extends StatelessWidget {
   }
 }
 
-/// The phone's "★ Favourites" toggle chip, next to [ActivationFilterChip]
+/// The phone's "★" (favourites only) toggle chip, next to [ActivationFilterChip]
 /// (map screen and Nearby list): on = only favourites are shown (combined
 /// with the "Show" filter). Persisted and shared
 /// ([ActivationService.setFavouritesOnly]); callers rebuild on
@@ -90,11 +90,12 @@ class FavouritesFilterChip extends StatelessWidget {
       padding: const EdgeInsets.only(right: 6),
       child: Tooltip(
         message: on ? 'Showing favourites only' : 'Show favourites only',
+        // Icon only (the chip row scrolls sideways; keep it short).
         child: FilterChip(
           key: const ValueKey('favouritesOnlyChip'),
-          avatar: Icon(on ? Icons.star : Icons.star_border, size: 16, color: on ? p.textPrimary : p.textDim),
-          label: Text('Favourites',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: on ? p.textPrimary : p.textDim)),
+          label: Icon(on ? Icons.star : Icons.star_border,
+              size: 18, color: on ? p.textPrimary : p.textDim, semanticLabel: 'Favourites only'),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 2),
           selected: on,
           showCheckmark: false,
           onSelected: svc.setFavouritesOnly, // revision → callers rebuild

@@ -59,6 +59,9 @@ class ReferenceService implements RefTableLoader {
   static String _packsKey(PoiCategory c) => 'poipacks_${c.id}';
 
   final Map<PoiCategory, RefInfo> _bundled = {};
+  /// Bundled tables that are also published as a POI pack: pack id + version
+  /// (manifest keys `pack` / `version`).
+  final Map<PoiCategory, ({String id, int version})> _bundledPack = {};
   final Map<PoiCategory, RefTable> _tables = {};
   final Map<PoiCategory, Future<RefTable?>> _loading = {};
   RefStorage? _storage;
@@ -77,6 +80,10 @@ class ReferenceService implements RefTableLoader {
         final date = DateTime.tryParse('${e['date']}');
         final count = (e['count'] as num?)?.toInt() ?? 0;
         if (date != null && count > 0) _bundled[c] = RefInfo(RefOrigin.bundled, date, count);
+        final pack = e['pack'];
+        if (pack is String && pack.isNotEmpty) {
+          _bundledPack[c] = (id: pack, version: (e['version'] as num?)?.toInt() ?? 0);
+        }
       }
     } catch (_) {
       // No bundled references in this build (fetch_refs not run) — that's fine.
@@ -99,7 +106,7 @@ class ReferenceService implements RefTableLoader {
   /// bundled + installed rows (origin "downloaded" when only packs exist).
   RefInfo? info(PoiCategory c) {
     if (c.supportsPacks) {
-      final b = _bundled[c], p = _packsInfo(c);
+      final b = _bundledInUse(c) ? _bundled[c] : null, p = _packsInfo(c);
       if (p == null) return b;
       if (b == null) return p;
       return RefInfo(RefOrigin.bundled, b.date, b.count + p.count);
@@ -136,10 +143,10 @@ class ReferenceService implements RefTableLoader {
       // Raw bytes → table in ONE background isolate: no UTF-8 decode of the
       // whole file and no copy of a 14 MB String between isolates.
       final RefTable table;
-      final packs = installedPacks(c);
+      final packs = activePacks(c);
       if (c.supportsPacks && packs.isNotEmpty && _storage != null) {
         Uint8List? bundled;
-        if (_bundled[c] != null) {
+        if (_bundled[c] != null && _bundledInUse(c)) {
           final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
           bundled = bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
         }
@@ -214,8 +221,47 @@ class ReferenceService implements RefTableLoader {
 
   bool isPackInstalled(PoiCategory c, String packId) => installedPacks(c).any((p) => p.id == packId);
 
+  InstalledPoiPack? installedPack(PoiCategory c, String packId) {
+    for (final p in installedPacks(c)) {
+      if (p.id == packId) return p;
+    }
+    return null;
+  }
+
+  /// Date + version of the bundled table and the pack id it is published
+  /// under (e.g. "playground-europe"), or null — for [poiPackState].
+  ({String packId, PoiDataStamp stamp})? bundledPack(PoiCategory c) {
+    final b = _bundled[c], p = _bundledPack[c];
+    if (b == null || p == null) return null;
+    return (packId: p.id, stamp: (date: b.date, version: p.version));
+  }
+
+  /// The installed copy of the bundled table's pack, when it is NEWER than the
+  /// bundled table (then it replaces the bundled table — never both).
+  InstalledPoiPack? _bundledReplacement(PoiCategory c) {
+    final bp = bundledPack(c);
+    if (bp == null) return null;
+    final p = installedPack(c, bp.packId);
+    if (p == null) return null;
+    return isNewerStamp((date: p.date, version: p.version), bp.stamp) ? p : null;
+  }
+
+  bool _bundledInUse(PoiCategory c) => _bundledReplacement(c) == null;
+
+  /// Installed packs that are merged into [c]'s table: every installed pack
+  /// except an installed copy of the bundled pack that is not newer than the
+  /// bundled table (an app update brought fresher data; it is ignored).
+  List<InstalledPoiPack> activePacks(PoiCategory c) {
+    final bp = bundledPack(c);
+    final repl = _bundledReplacement(c);
+    return [
+      for (final p in installedPacks(c))
+        if (bp == null || p.id != bp.packId || repl != null) p,
+    ];
+  }
+
   RefInfo? _packsInfo(PoiCategory c) {
-    final packs = installedPacks(c);
+    final packs = activePacks(c);
     if (packs.isEmpty) return null;
     var newest = packs.first.date;
     var count = 0;
@@ -232,12 +278,23 @@ class ReferenceService implements RefTableLoader {
   /// copied into app storage; [sourcePath] can be deleted afterwards. The
   /// merged table is rebuilt on next use. Throws [FormatException] for a file
   /// that isn't a pack of [c], [StateError] where packs aren't supported.
-  Future<InstalledPoiPack> installPack(PoiCategory c, String packId, String sourcePath) async {
+  ///
+  /// Updating = installing the newer file under the same [packId]: the old
+  /// file stays in use until the new one has been verified (by the download
+  /// pipeline, [sha256] = the catalogue's checksum, recorded for update checks)
+  /// and validated here, then it is swapped atomically.
+  Future<InstalledPoiPack> installPack(PoiCategory c, String packId, String sourcePath, {String sha256 = ''}) async {
     if (!c.supportsPacks) throw StateError('${c.id} has no POI packs');
     final storage = _storage ?? (throw StateError('storage unavailable'));
-    final h = await storage.installPack(c.id, packId, sourcePath);
+    final (h, version) = await storage.installPack(c.id, packId, sourcePath);
     final pack = InstalledPoiPack(
-        id: packId, categoryId: c.id, date: h.date, count: h.count, bytes: await storage.packBytes(packId));
+        id: packId,
+        categoryId: c.id,
+        date: h.date,
+        count: h.count,
+        bytes: await storage.packBytes(packId),
+        version: version,
+        sha256: sha256.toLowerCase());
     await _store.write(_packsKey(c), [
       for (final p in installedPacks(c))
         if (p.id != packId) p.toJson(),

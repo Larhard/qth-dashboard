@@ -30,6 +30,7 @@ library;
 import 'dart:convert';
 
 import '../models/ham_ref.dart';
+import 'poi_pack.dart';
 
 /// OSM object types and their one-letter ref prefixes.
 enum OsmType {
@@ -274,8 +275,8 @@ const playgroundCategoryId = 'playground';
 
 /// Serializes [items] as a playground table: de-duplicated by ref (the last
 /// wins), sorted by ref type then id (stable diffs, good gzip ratio), with the
-/// `#qthrefs` header.
-String encodePlaygroundFile(DateTime date, Iterable<Playground> items) {
+/// `#qthrefs` header and, for a pack, the [PoiPackMeta] line.
+String encodePlaygroundFile(DateTime date, Iterable<Playground> items, {PoiPackMeta? meta}) {
   final byRef = <String, Playground>{};
   for (final p in items) {
     if (p.hasValidCoords) byRef[p.ref] = p;
@@ -286,6 +287,11 @@ String encodePlaygroundFile(DateTime date, Iterable<Playground> items) {
       return t != 0 ? t : a.osmId.compareTo(b.osmId);
     });
   final b = StringBuffer(RefFileHeader(playgroundCategoryId, date, list.length).encode());
+  if (meta != null) {
+    b
+      ..write('\n')
+      ..write(meta.encode());
+  }
   for (final p in list) {
     b
       ..write('\n')

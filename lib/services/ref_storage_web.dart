@@ -20,7 +20,7 @@ class RefStorage {
 
   Future<RefTable> loadMerged(Uint8List? bundled, List<String> packIds) =>
       throw UnsupportedError('no POI packs on web');
-  Future<RefFileHeader> installPack(String categoryId, String packId, String sourcePath) =>
+  Future<(RefFileHeader, int)> installPack(String categoryId, String packId, String sourcePath) =>
       throw UnsupportedError('no POI packs on web');
   Future<int> packBytes(String packId) async => 0;
   Future<void> deletePack(String packId) async {}

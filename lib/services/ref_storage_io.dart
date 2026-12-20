@@ -61,12 +61,15 @@ class RefStorage {
   /// decompressed and validated in a background isolate, then swapped in
   /// atomically. The source file is left alone. Throws [FormatException] for a
   /// file that isn't a pack of that category.
-  Future<RefFileHeader> installPack(String categoryId, String packId, String sourcePath) async {
+  /// Returns the header and the pack version from its `#pack` line (0 if none).
+  /// The previous file of the pack stays in place until the new one has been
+  /// validated and is renamed over it.
+  Future<(RefFileHeader, int)> installPack(String categoryId, String packId, String sourcePath) async {
     await Directory('$_path/packs').create(recursive: true);
     final dest = _packPath(packId);
     final r = await compute(_installPack, (categoryId, sourcePath, '$dest.part'));
     await File('$dest.part').rename(dest);
-    return RefFileHeader(r.$1, DateTime.parse(r.$2), r.$3);
+    return (RefFileHeader(r.$1, DateTime.parse(r.$2), r.$3), r.$4);
   }
 
   /// Size (bytes) of an installed pack file, or 0.
@@ -94,14 +97,14 @@ RefTable _mergedTable((Uint8List?, List<String>) a) {
 }
 
 /// Isolate entry: decompress + validate + write `<dest>.part`. Returns the
-/// header as plain values (category, yyyy-mm-dd, count).
-(String, String, int) _installPack((String, String, String) a) {
+/// header as plain values (category, yyyy-mm-dd, count) and the pack version.
+(String, String, int, int) _installPack((String, String, String) a) {
   final (categoryId, src, part) = a;
   var bytes = File(src).readAsBytesSync();
   if (isGzip(bytes)) bytes = Uint8List.fromList(gzip.decode(bytes));
   final h = validatePack(bytes, categoryId);
   File(part).writeAsBytesSync(bytes, flush: true);
-  return (h.categoryId, h.date.toIso8601String().substring(0, 10), h.count);
+  return (h.categoryId, h.date.toIso8601String().substring(0, 10), h.count, PoiPackMeta.of(bytes)?.version ?? 0);
 }
 
 /// Isolate entry: read a downloaded reference file and index it.

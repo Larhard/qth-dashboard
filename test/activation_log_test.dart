@@ -140,7 +140,7 @@ void main() {
       expect(log.hiddenRefs(PoiCategory.sota, ActivationFilter.all, today), isEmpty);
     });
 
-    test('storage and exchange JSON round-trip; refs kept verbatim', () {
+    test('storage and exchange JSON round-trip; refs normalised (trim, ASCII upper case)', () {
       final log = ActivationLog()
         ..add(PoiCategory.sota, 'SP/BT-001', DateTime(2025, 7, 14))
         ..add(PoiCategory.sota, 'a|b', DateTime(2025, 7, 15))
@@ -150,9 +150,11 @@ void main() {
       final back = ActivationLog.fromStorage(st);
       expect(back.toStorage(), st);
       expect(back.isActivated(PoiCategory.sota, 'a|b'), isTrue);
+      expect(st.containsKey('sota|A|B'), isTrue);
 
       final json = log.encode();
-      expect(json, contains('"format":1'));
+      expect(json, contains('"format":2'));
+      expect(json, isNot(contains('favourites')), reason: 'no user data passed');
       expect(json, contains('{"program":"sota","ref":"SP/BT-001","dates":["2025-07-14"]}'));
       expect(ActivationLog.decode(json).toStorage(), st);
     });
@@ -166,12 +168,36 @@ void main() {
       });
       expect(log.toStorage(), {'sota|X': ['2025-01-01']});
       expect(ActivationLog.fromStorage(null).isEmpty, isTrue);
-      expect(() => ActivationLog.decode('{"format":2,"activations":[]}'), throwsFormatException);
+      expect(() => ActivationLog.decode('{"format":3,"activations":[]}'), throwsFormatException);
+      expect(ActivationLog.decode('{"format":2,"activations":[]}').isEmpty, isTrue);
       expect(() => ActivationLog.decode('[]'), throwsFormatException);
       final j = ActivationLog.decode(
           '{"format":1,"activations":[{"program":"x","ref":"A","dates":["2025-01-01"]},'
           '{"program":"gma","ref":"DL/AB-001","dates":["2025-01-01","oops"]}]}');
       expect(j.toStorage(), {'gma|DL/AB-001': ['2025-01-01']});
+    });
+
+    test('lookups ignore letter case; old mixed-case storage keys migrate into one entry', () {
+      final raw = {
+        'llota|llro-0156': ['2025-01-01'],
+        'llota|LLRO-0156': ['2025-02-01', '2025-01-01'],
+        'sota|SP/BT-001': ['2025-03-01'],
+      };
+      final log = ActivationLog.fromStorage(raw);
+      expect(log.refCount, 2);
+      expect(log.datesFor(PoiCategory.llota, 'llro-0156'), [DateTime(2025, 1, 1), DateTime(2025, 2, 1)]);
+      expect(log.lastActivation(PoiCategory.llota, ' Llro-0156 '), DateTime(2025, 2, 1));
+      expect(log.isActivated(PoiCategory.sota, 'sp/bt-001'), isTrue);
+      expect(log.refsFor(PoiCategory.llota), {'LLRO-0156'});
+      expect(log.needsRewrite(raw), isTrue);
+      expect(log.needsRewrite(log.toStorage()), isFalse);
+      expect(log.needsRewrite(null), isFalse);
+      expect(log.remove(PoiCategory.llota, 'llro-0156', DateTime(2025, 1, 1)), isTrue);
+      expect(log.clear(PoiCategory.sota, 'sp/bt-001'), isTrue);
+      expect(log.toStorage(), {'llota|LLRO-0156': ['2025-02-01']});
+      // Unicode letters are not folded (same as the table scan).
+      final u = ActivationLog()..add(PoiCategory.sota, 'ŁÓ-1', DateTime(2025, 1, 1));
+      expect(u.isActivated(PoiCategory.sota, 'łó-1'), isFalse);
     });
 
     test('merge adds only new days', () {
