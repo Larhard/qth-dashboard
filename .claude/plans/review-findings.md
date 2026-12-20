@@ -49,3 +49,26 @@
 - C8 low: orphan map_*.mbtiles / import.tmp after kill → clean up in ensureLoaded.
 - C9 low: planner city load failure cached for session; bounded 4 s poll → reset on error, await completion.
 - C10 (perf): PoiScene.serves never true when view y0 < 0 at very low zoom on tall screens → scene rebuilt every frame.
+
+## performance (reviewer-performance) — measured on real assets
+- P1 high: universal APK carries 3 ABIs (~42 MB never loaded). → release scripts (overlord decides).
+- P2 high (web): POI layer issues thousands of draw calls per pan frame → record a ui.Picture per scene, drawPicture under translate/scale (like BasemapScene).
+- P3 med-high: count-text cache cap 300 cleared mid-frame → key by clusterCountLabel, cap 2048 / LRU.
+- P4 med: src.label(row) evaluated before label-cache lookup every frame → lazy.
+- P5 med: filter change rescans table + full ClusterIndex rebuild → cache activatedRows per log revision; derive filtered index from base index (drop rows from Morton perm, rebuild prefix sums).
+- P6 med (web): SOTA parse ~1 s → stopgap: time-sliced async RefTable parse (yield every ~8 ms); later binary sidecar.
+- P7 med (web): search keys ~3 s, 70 ms slices → time-sliced; build from raw columns (ASCII fast path).
+- P8 med (web): planner default cityLarge triggers parse of all 16 MB city/port lists → CityService.loadMode(mode).
+- P9 med: ClusterIndex duplicates lat/lon → reuse source coords.
+- P10 med: phone map keeps all selected tables; toggle-off frees nothing → drop source + unload (unless dashboard category).
+- P11 low-med: BasemapStore keeps 10m/50m forever (+ _yCache) → trim() on map close.
+- P12 low: scene padding 0.5 → 4× items (matters less after P2).
+- P13 low: label halo doubles paragraph draws → covered by P2 / skip on NoTiles.
+- P14 low: MBTiles writer on UI isolate, rollback journal → WAL + synchronous=NORMAL.
+
+# Fix slices (disjoint files) — launched 2026-12-20
+- F1 downloads: map_download_service, download_http, ortho_downloader, mbtiles_writer, offline_map_service (except buildTiles photo flag line), offline_maps_screen, MainActivity.kt → T1/C2, T2/C6, T3, C1, C5, C7, C8, U9, O1, C3, P14 + tests T5, T8, T9, T10.
+- F2 map core: lib/map/**, lib/refdata/poi_cluster.dart, lib/services/gugik_tiles.dart, basemap_layer, + buildTiles photo flag in offline_map_service → O6, O2, O3, O4, O5(comment), U2, C4, C10, P2, P3, P4, P5, P9, P11(store API), P12, P13, attribution bottom inset (U4 part), T7.
+- F3 phone screens + theme: main.dart theme, new lib/theme/material_theme.dart (shared full Palette ColorScheme), planner_app.dart theme only, home_screen.dart, map_screen.dart, nearby_poi_screen.dart, ref_detail_sheet.dart, planner/poi_details.dart → U1, U5, U6, U3, U4, U7, U8, B1, B2/P10, B3, P11 call, docs wording for O2 (docs/offline-maps.md, data_licences.dart, CONSTITUTION, README).
+- F4 web data perf: lib/refdata/ref_table.dart, reference_service.dart, city_service.dart, activation_transfer.dart, planner/planner_data.dart, planner_search.dart (+ tests incl. T6) → P6, P7, P8, C9, T4.
+- Overlord: P1 (release scripts, ABI split).
