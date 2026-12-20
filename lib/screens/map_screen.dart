@@ -670,6 +670,14 @@ class _MapScreenState extends State<MapScreen> {
                 onPressed: () => Navigator.pop(sheetCtx),
                 child: Text('Close', style: TextStyle(color: _pal.textDim)),
               ),
+              if (w.isEmergency)
+                OutlinedButton.icon(
+                  key: const ValueKey('mapMobDelete'),
+                  style: OutlinedButton.styleFrom(side: BorderSide(color: _pal.emergency)),
+                  onPressed: () => Navigator.pop(sheetCtx, 'delete'),
+                  icon: Icon(Icons.delete_outline, color: _pal.emergency),
+                  label: Text('Delete', style: TextStyle(color: _pal.emergency)),
+                ),
               if (isActive)
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(side: BorderSide(color: _pal.border)),
@@ -690,7 +698,9 @@ class _MapScreenState extends State<MapScreen> {
       ),
     );
     if (!mounted) return;
-    if (action == 'stop') {
+    if (action == 'delete') {
+      await _confirmDeleteMob(w);
+    } else if (action == 'stop') {
       ws.deactivate();
       setState(() {});
       _snack('Navigation stopped');
@@ -699,6 +709,37 @@ class _MapScreenState extends State<MapScreen> {
       ws.setActive(w.id);
       Navigator.pop(context, true);
     }
+  }
+
+  /// Deletes a MOB marker after a confirmation (a safety marker must not go
+  /// with one tap). Removing it also clears the MOB state and stops navigation
+  /// to it ([WaypointService.remove]).
+  Future<void> _confirmDeleteMob(Waypoint w) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        backgroundColor: _pal.sheetBg,
+        surfaceTintColor: Colors.transparent,
+        title: Text('Delete ${w.name}?', style: TextStyle(color: _pal.textPrimary)),
+        content: Text('The MOB marker is removed from the map and the waypoint list.',
+            style: TextStyle(color: _pal.textSecondary)),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(d, false),
+            child: Text('Cancel', style: TextStyle(color: _pal.textDim)),
+          ),
+          TextButton(
+            key: const ValueKey('mapMobDeleteConfirm'),
+            onPressed: () => Navigator.pop(d, true),
+            child: Text('Delete', style: TextStyle(color: _pal.emergency)),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    WaypointService.instance.remove(w.id);
+    setState(() {});
+    _snack('${w.name} deleted');
   }
 
   /// Long press → confirm dialog with a name (the dialog is the anti-misclick step).

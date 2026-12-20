@@ -153,7 +153,8 @@ void main() {
       ValueNotifier<Position?>? live,
       Future<MapTiles?> Function()? loadTiles,
       BasemapStore? store,
-      Future<bool> Function(Uri url)? openLink}) async {
+      Future<bool> Function(Uri url)? openLink,
+      bool dayMode = true}) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -169,7 +170,7 @@ void main() {
                     MaterialPageRoute(
                         builder: (_) => MapScreen(
                               position: position,
-                              dayMode: true,
+                              dayMode: dayMode,
                               speedUnit: SpeedUnit.metric,
                               coordFormat: CoordFormat.degDec,
                               locatorType: LocatorType.maidenhead,
@@ -353,6 +354,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(ws.activeId, isNull);
     expect(find.byType(MapScreen), findsOneWidget, reason: 'stopping keeps the map open');
+  });
+
+  testWidgets('MOB marker: Delete asks first; Cancel keeps it, Delete removes it and stops navigating', (tester) async {
+    final ws = WaypointService.instance;
+    final mob = ws.addEmergency(50, 15);
+    ws.setActive(mob.id);
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(50, 15), dayMode: false);
+
+    await tapMapCentre(tester);
+    expect(find.byKey(const ValueKey('mapMobDelete')), findsOneWidget);
+    // Night mode: the destructive button is pure red.
+    final label = tester.widget<Text>(find.descendant(of: find.byKey(const ValueKey('mapMobDelete')), matching: find.text('Delete')));
+    final c = label.style!.color!;
+    expect(((c.g * 255).round(), (c.b * 255).round()), (0, 0));
+
+    await tester.tap(find.byKey(const ValueKey('mapMobDelete')));
+    await tester.pumpAndSettle();
+    expect(find.text('Delete ${mob.name}?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(ws.waypoints.any((w) => w.id == mob.id), isTrue, reason: 'Cancel keeps the MOB');
+    expect(ws.emergencyId, mob.id);
+
+    await tapMapCentre(tester);
+    await tester.tap(find.byKey(const ValueKey('mapMobDelete')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('mapMobDeleteConfirm')));
+    await tester.pumpAndSettle();
+    expect(ws.waypoints.any((w) => w.id == mob.id), isFalse);
+    expect(ws.emergencyId, isNull);
+    expect(ws.activeId, isNull, reason: 'navigation to a deleted MOB stops');
+    expect(find.byType(MapScreen), findsOneWidget, reason: 'deleting keeps the map open');
+  });
+
+  testWidgets('ordinary waypoints have no Delete in the map sheet', (tester) async {
+    WaypointService.instance.addManual('Hut', 50, 15);
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(50, 15));
+    await tapMapCentre(tester);
+    expect(find.text('Hut'), findsWidgets);
+    expect(find.byKey(const ValueKey('mapMobDelete')), findsNothing);
   });
 
   testWidgets('follows live fixes until the user pans the map', (tester) async {
