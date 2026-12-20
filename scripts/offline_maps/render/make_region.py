@@ -219,10 +219,13 @@ def strips(bbox, zmax, k):
 
 # ── pipeline steps ───────────────────────────────────────────────────────────
 
-def clip_osm(extracts, bboxes, work, buffer_deg):
+def clip_osm(extracts, bboxes, work, buffer_deg, max_zoom):
     out = os.path.join(work, 'region.osm.pbf')
-    if up_to_date(out, *extracts) and os.path.exists(out + '.bbox') and \
-            open(out + '.bbox').read() == json.dumps([bboxes, buffer_deg]):
+    # Buildings are drawn from z14 only; dropping them for overview files
+    # (whole Poland ≈ 15 M buildings) saves most of the conversion time.
+    filters = [f for f in TAG_FILTERS if max_zoom >= 14 or f != 'nwr/building']
+    key = json.dumps([bboxes, buffer_deg, filters])
+    if up_to_date(out, *extracts) and os.path.exists(out + '.bbox') and open(out + '.bbox').read() == key:
         log('clip: up to date')
         return out
     log('clip: osmium extract + tags-filter')
@@ -234,7 +237,7 @@ def clip_osm(extracts, bboxes, work, buffer_deg):
             run(['osmium', 'extract', '--overwrite', '-s', 'smart', '-S', 'types=multipolygon,boundary', '-b', ','.join(f'{v:.5f}' for v in bb),
                  '-o', cut, src])
             filt = os.path.join(work, f'filt_{i}_{j}.osm.pbf')
-            run(['osmium', 'tags-filter', '--overwrite', '-o', filt, cut] + TAG_FILTERS)
+            run(['osmium', 'tags-filter', '--overwrite', '-o', filt, cut] + filters)
             os.remove(cut)
             parts.append(filt)
     if len(parts) == 1:
@@ -243,7 +246,7 @@ def clip_osm(extracts, bboxes, work, buffer_deg):
         run(['osmium', 'merge', '--overwrite', '-o', out] + parts)
         for p in parts:
             os.remove(p)
-    open(out + '.bbox', 'w').write(json.dumps([bboxes, buffer_deg]))
+    open(out + '.bbox', 'w').write(key)
     return out
 
 
@@ -522,7 +525,7 @@ def main():
     timings['download'] = time.time() - t
 
     t = time.time()
-    pbf = clip_osm(extracts, cfg['bboxes'], work, cfg['bufferDeg'])
+    pbf = clip_osm(extracts, cfg['bboxes'], work, cfg['bufferDeg'], cfg['maxZoom'])
     gpkg = osm_to_gpkg(pbf, work)
     sea = sea_to_gpkg(cfg['bboxes'], a.cache, work, cfg['bufferDeg'], a.refresh) if cfg.get('sea') else None
     timings['vectors'] = time.time() - t

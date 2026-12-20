@@ -422,7 +422,11 @@ def build_project(path, src, cfg):
     labels(wa, [(label('"name"', text(10, '#1d4f8c', italic=True, halo=1.2), Qgis.LabelPlacement.Horizontal,
                        priority=2), 13, None, 'name IS NOT NULL AND $area > 50000')])
     pl = vec('places', 'points', "place IN ('city','town','village','hamlet','suburb','locality','island')")
-    rules(pl, [])  # labels only (no marker; the default renderer would draw random dots)
+    # Labels only. QGIS labels only features its renderer draws, so draw an
+    # invisible marker (an empty renderer would drop the labels too).
+    hidden = marker(Qgis.MarkerShape.Circle, 1, '#000000')
+    hidden.setOpacity(0)
+    rules(pl, [(hidden, 5, None, None)])
     pop = 'coalesce(to_int("population"), 0)'
     labels(pl, [
         (label('"name"', text(14, bold=True, halo=2), Qgis.LabelPlacement.OverPoint, 10), 5, 8,

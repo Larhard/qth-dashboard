@@ -25,7 +25,8 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S8 | Per-reference program links + web-safe detail sheet (`lib/refdata/ref_links.dart`) | done (implementer report) |
 | S5 | Web planner (`lib/main_planner.dart`, `lib/planner/`, web/, reference_service web split, camera restore) | done, verified (36 planner tests; web + APK build per report) |
 | S7 | PC tooling for offline map files (`scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | **in progress** |
-| S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | **in progress** |
+| S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | done, verified (47 tests) |
+| S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density / label halo | **in progress** |
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto) | **in progress** |
 
 ## Next steps (in order)

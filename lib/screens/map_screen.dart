@@ -14,11 +14,13 @@ import '../map/map_tiles.dart';
 import '../map/nav_layers.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
+import '../models/map_catalog.dart' show MapBounds;
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
 import '../services/anchor_service.dart';
 import '../services/city_service.dart';
+import '../services/gugik_tiles.dart';
 import '../services/live_position.dart';
 import '../services/offline_map_service.dart';
 import '../services/poi_service.dart';
@@ -31,6 +33,7 @@ import '../utils/formatting.dart';
 import '../utils/geo_utils.dart';
 import '../widgets/city_detail_sheet.dart';
 import '../widgets/ref_detail_sheet.dart';
+import 'offline_maps_screen.dart';
 
 /// Raster layer under the overlays. The bundled vector basemap is always drawn
 /// underneath, so the map stays usable offline (and where online tiles fail).
@@ -38,13 +41,14 @@ enum MapSource {
   basemap('basemap', 'Offline basemap'),
   file('file', 'Offline map file'),
   osm('osm', 'OpenStreetMap (online)'),
-  openTopo('topo', 'OpenTopoMap (online)');
+  openTopo('topo', 'OpenTopoMap (online)'),
+  gugikOrtho('ortho', 'Poland – aerial photo (GUGiK, online)');
 
   final String id;
   final String label;
   const MapSource(this.id, this.label);
 
-  bool get isOnline => this == osm || this == openTopo;
+  bool get isOnline => this == osm || this == openTopo || this == gugikOrtho;
 }
 
 /// The source to show: the saved choice when still possible; with nothing
@@ -144,8 +148,8 @@ class ServicePoiData implements MapPoiData {
 /// never from the dashboard (anti-misclick, CONSTITUTION §5.8).
 ///
 /// Shows the bundled vector basemap, optionally under raster tiles chosen with
-/// the layers button ([MapSource]: the imported MBTiles file, or online
-/// OpenStreetMap / OpenTopoMap when the user picks them — usable offline,
+/// the layers button ([MapSource]: the active offline MBTiles file, or online
+/// OpenStreetMap / OpenTopoMap / the GUGiK aerial photo when the user picks them — usable offline,
 /// online only on explicit choice and only for the tiles in view, no
 /// prefetch), every selected POI category at once (clustered), saved
 /// waypoints, the active target, MOB points and the anchor circle when armed.
@@ -283,6 +287,7 @@ class _MapScreenState extends State<MapScreen> {
   static MapTiles _tilesFor(MapSource s) => switch (s) {
         MapSource.osm => OnlineTiles.osm,
         MapSource.openTopo => OnlineTiles.openTopoMap,
+        MapSource.gugikOrtho => GugikOrtho.tiles,
         _ => const NoTiles(),
       };
 
@@ -312,15 +317,46 @@ class _MapScreenState extends State<MapScreen> {
     });
   }
 
-  Widget _sourceMenu() => PopupMenuButton<MapSource>(
+  /// Offline maps (downloads / installed maps), with the visible area for the
+  /// aerial-photo download. On return the file layer is rebuilt: the active
+  /// map may have changed, been added or removed.
+  Future<void> _openOfflineMaps() async {
+    MapBounds? view;
+    try {
+      final b = _controller.camera.visibleBounds;
+      view = MapBounds(b.west, b.south, b.east, b.north);
+    } catch (_) {}
+    await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => OfflineMapsScreen(dayMode: widget.dayMode, viewBounds: view)));
+    if (!mounted) return;
+    final t = await _buildFileTiles();
+    if (!mounted) {
+      if (t is ProviderTiles) t.provider.dispose();
+      return;
+    }
+    if (_source == MapSource.file || (t != null && !_fileAvailable && _source == MapSource.basemap)) {
+      // Show the (new) active map file; none left → basemap.
+      setState(() {
+        _fileAvailable = t != null;
+        _source = t == null ? MapSource.basemap : MapSource.file;
+        _tiles = t ?? const NoTiles();
+      });
+      GetStorage().write(_sourceKey, _source.id);
+    } else {
+      if (t is ProviderTiles) t.provider.dispose();
+      setState(() => _fileAvailable = t != null);
+    }
+  }
+
+  Widget _sourceMenu() => PopupMenuButton<Object>(
         tooltip: 'Map layer',
         icon: Icon(_source.isOnline ? Icons.public : Icons.layers_outlined, color: _pal.textDim),
         color: _pal.sheetBg,
-        onSelected: _selectSource,
+        onSelected: (v) => v is MapSource ? _selectSource(v) : _openOfflineMaps(),
         itemBuilder: (_) => [
           for (final m in MapSource.values)
             if (m != MapSource.file || _fileAvailable)
-              PopupMenuItem<MapSource>(
+              PopupMenuItem<Object>(
                 value: m,
                 child: Row(children: [
                   Icon(m == _source ? Icons.radio_button_checked : Icons.radio_button_unchecked,
@@ -332,6 +368,15 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                 ]),
               ),
+          const PopupMenuDivider(),
+          PopupMenuItem<Object>(
+            value: 'offline',
+            child: Row(children: [
+              Icon(Icons.download_for_offline_outlined, size: 18, color: _pal.textDim),
+              const SizedBox(width: 12),
+              Text('Offline maps…', style: TextStyle(color: _pal.textSecondary)),
+            ]),
+          ),
         ],
       );
 
