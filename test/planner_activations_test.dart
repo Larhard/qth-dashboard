@@ -7,6 +7,7 @@ import 'package:qth_dashboard/map/qth_map.dart';
 import 'package:qth_dashboard/models/activation_import.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/planner/planner_activations.dart';
 import 'package:qth_dashboard/planner/planner_app.dart';
 import 'package:qth_dashboard/planner/planner_controller.dart';
@@ -164,6 +165,48 @@ void main() {
     expect(back.log.datesFor(PoiCategory.pota, 'PL-0001'), [DateTime(2025, 8, 2)]);
     expect(back.log.dateCount, 3);
     expect(ActivationLog.decode(saved.single.$2).refCount, 2);
+  });
+
+  testWidgets('backup v2: favourites + notes exported; import previews note changes and merges', (tester) async {
+    final saved = <String>[];
+    String? fileText;
+    final io = PlannerActivationIo(
+      save: (json, name) async {
+        saved.add(json);
+        return true;
+      },
+      pick: () async => (name: 'b.json', text: fileText!),
+      now: () => DateTime(2026, 12, 20),
+    );
+    addTearDown(() async {
+      await act.setFavourite(PoiCategory.sota, 'SP/BZ-005', false);
+      await act.setNote(PoiCategory.sota, 'SP/BZ-005', '');
+      await act.setNote(PoiCategory.sota, 'SP/BZ-001', '');
+    });
+    await act.setFavourite(PoiCategory.sota, 'SP/BZ-005', true);
+    await act.setNote(PoiCategory.sota, 'SP/BZ-005', 'Mine');
+    await pump(tester, io: io);
+    await openMore(tester, 'Export activations…');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 favourite, 1 note'), findsOneWidget, reason: 'exported without activations');
+    final back = parseActivationJson(saved.single);
+    expect(back.user!.isFavourite(PoiCategory.sota, 'SP/BZ-005'), isTrue);
+
+    final other = PoiUserData()
+      ..setFavourite(PoiCategory.sota, 'SP/BZ-001', true)
+      ..setNote(PoiCategory.sota, 'SP/BZ-005', 'Theirs')
+      ..setNote(PoiCategory.sota, 'SP/BZ-001', 'New');
+    fileText = ActivationLog().encode(user: other);
+    await openMore(tester, 'Import activations (ADIF / backup)…');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Favourites: 1 (1 new). Notes: 2 — 1 added, 1 note would change'), findsOneWidget);
+    expect(act.noteFor(PoiCategory.sota, 'SP/BZ-005'), 'Mine', reason: 'nothing stored before Import');
+    await tester.tap(find.byKey(const ValueKey('planner_activation_import')));
+    await tester.pumpAndSettle();
+    expect(act.isFavourite(PoiCategory.sota, 'SP/BZ-001'), isTrue);
+    expect(act.noteFor(PoiCategory.sota, 'SP/BZ-005'), 'Mine\n---\nTheirs');
+    expect(find.text('Added 1 favourite, 1 note; 1 note updated.'), findsOneWidget);
+    await act.setFavourite(PoiCategory.sota, 'SP/BZ-001', false);
   });
 
   testWidgets('menu opens the licences page (map / data credits)', (tester) async {

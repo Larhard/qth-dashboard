@@ -14,6 +14,8 @@
 //   so the app can say "update the app".
 // - A single-file region has one part whose url is the .mbtiles itself; parts
 //   are concatenated in order to reassemble the file.
+// - A part url may be relative: it is resolved against the catalogue's own URL
+//   ([resolveCatalogUrl]) when a download job is created.
 // - POI packs (downloadable point data such as playgrounds outside Europe) are
 //   listed under a separate top-level "poiPacks" key, entries of kind "poi"
 //   (see [MapCatalogPoiPack]). Apps that predate them ignore the key, so the
@@ -125,6 +127,21 @@ class MapCatalogPart {
       );
 
   Map<String, Object?> toJson() => {'url': url, 'bytes': bytes, 'sha256': sha256};
+
+  /// This part with its [url] resolved against the catalogue's own URL, so a
+  /// catalogue can list parts relative to itself ("v/2026-12-20/x.tsv.gz").
+  /// Absolute URLs are returned unchanged.
+  MapCatalogPart resolvedAgainst(String catalogUrl) =>
+      MapCatalogPart(url: resolveCatalogUrl(catalogUrl, url), bytes: bytes, sha256: sha256);
+}
+
+/// [url] (absolute, or relative to the catalogue) as an absolute URL.
+String resolveCatalogUrl(String catalogUrl, String url) {
+  final u = Uri.tryParse(url);
+  if (u != null && u.hasScheme) return url;
+  final base = Uri.tryParse(catalogUrl);
+  if (base == null || !base.hasScheme) return url;
+  return base.resolve(url).toString();
 }
 
 /// One region of the catalogue (a raster MBTiles file).

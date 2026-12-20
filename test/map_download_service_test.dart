@@ -444,6 +444,16 @@ void main() {
       expect(s.catalogUrl, MapDownloadTuning.catalogUrl);
     });
 
+    test('relative part URLs resolve against the catalogue URL (custom catalogue)', () async {
+      final s = svc();
+      await s.setCustomCatalogUrl('https://maps.example.org/maps/catalog.json');
+      final data = utf8.encode('MAPDATA-REL');
+      final region = MapCatalog.parse(catalogJson('v/2026-12-20/pl-test.mbtiles', data)).regions.single;
+      http.files['https://maps.example.org/maps/v/2026-12-20/pl-test.mbtiles'] = Uint8List.fromList(data);
+      expect(await s.startRegion(region), isNotNull);
+      expect(installs.single.$1, 'MAPDATA-REL');
+    });
+
     test('region download installs the verified file and clears the job', () async {
       final s = svc();
       final data = utf8.encode('MAPDATA-0123456789');

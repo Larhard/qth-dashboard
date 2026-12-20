@@ -33,7 +33,9 @@ class _Bundle extends CachingAssetBundle {
   Future<ByteData> load(String key) async => ByteData.sublistView(files[key]!);
 }
 
-BasemapStore _store() {
+BasemapStore _store() => BasemapStore(bundle: _bundle(), assetDir: 'bm/', decodeInBackground: false);
+
+_Bundle _bundle() {
   final bin = encodeBasemap([
     BasemapSourceLayer(kind: BasemapKind.land, minZoom: 0, maxZoom: 255, scale: 10000, features: [
       BasemapSourceFeature([
@@ -41,18 +43,14 @@ BasemapStore _store() {
       ]),
     ]),
   ]);
-  return BasemapStore(
-    bundle: _Bundle({
-      'bm/manifest.json': utf8.encode(jsonEncode({
-        'files': [
-          {'file': 'w.bin', 'minZoom': 0, 'maxZoom': 255}
-        ]
-      })),
-      'bm/w.bin': bin,
-    }),
-    assetDir: 'bm/',
-    decodeInBackground: false,
-  );
+  return _Bundle({
+    'bm/manifest.json': utf8.encode(jsonEncode({
+      'files': [
+        {'file': 'w.bin', 'minZoom': 0, 'maxZoom': 255}
+      ]
+    })),
+    'bm/w.bin': bin,
+  });
 }
 
 /// 1×1 transparent PNG.
@@ -151,7 +149,11 @@ void main() {
 
   /// Pushes the map from a host page; returns a getter for the popped result.
   Future<bool? Function()> open(WidgetTester tester, _FakeData data,
-      {Position? position, ValueNotifier<Position?>? live, Future<MapTiles?> Function()? loadTiles}) async {
+      {Position? position,
+      ValueNotifier<Position?>? live,
+      Future<MapTiles?> Function()? loadTiles,
+      BasemapStore? store,
+      Future<bool> Function(Uri url)? openLink}) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -173,8 +175,9 @@ void main() {
                               locatorType: LocatorType.maidenhead,
                               positionUpdates: live ?? ValueNotifier(null),
                               poiData: data,
-                              basemapStore: _store(),
+                              basemapStore: store ?? _store(),
                               loadTiles: loadTiles ?? () async => null,
+                              openLink: openLink,
                             )));
               },
               child: const Text('open'),
@@ -414,6 +417,67 @@ void main() {
     expect(map(tester).tiles, isA<NoTiles>());
   });
 
+  testWidgets('attribution: OSM-based sources open the OSM copyright page; others are not links', (tester) async {
+    final opened = <Uri>[];
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data,
+        position: _pos(50, 15),
+        loadTiles: () async => ProviderTiles(provider: _FakeTiles(), attribution: 'Test map'),
+        openLink: (u) async {
+          opened.add(u);
+          return true;
+        });
+    expect(map(tester).onAttributionTap, isNull, reason: 'a non-OSM file has no licence link');
+
+    await tester.tap(find.byTooltip('Map layer'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OpenStreetMap (online)').last);
+    await tester.pumpAndSettle();
+    expect(map(tester).onAttributionTap, isNotNull);
+    await tester.tap(find.text(OnlineTiles.osm.attribution));
+    await tester.pump();
+    expect(opened, [Uri.parse('https://www.openstreetmap.org/copyright')]);
+
+    expect(attributionLinkFor('© OpenStreetMap contributors, SRTM | style © OpenTopoMap (CC-BY-SA)'),
+        osmCopyrightUrl);
+    expect(attributionLinkFor('Map data (c) openstreetmap.org'), osmCopyrightUrl, reason: 'offline file metadata');
+    expect(attributionLinkFor('GUGiK'), isNull);
+  });
+
+  testWidgets('closing the map trims the basemap store (P11)', (tester) async {
+    final store = _TrimCountingStore();
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(50, 15), store: store);
+    expect(store.trims, 0);
+    tester.state<NavigatorState>(find.byType(Navigator)).pop();
+    await tester.pumpAndSettle();
+    expect(find.byType(MapScreen), findsNothing);
+    expect(store.trims, 1);
+  });
+
+  testWidgets('★ chip: favourites-only flag and favourites passed to the map, persisted', (tester) async {
+    final act = ActivationService.instance;
+    await act.setFavourite(PoiCategory.sota, 'sp/ta-001', true);
+    addTearDown(() async {
+      await act.setFavouritesOnly(false);
+      await act.setFavourite(PoiCategory.sota, 'SP/TA-001', false);
+    });
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(summit.latitude, summit.longitude));
+    var a = map(tester).activation!;
+    expect(a.favouritesOnly, isFalse);
+    expect(identical(a.user, act.user), isTrue);
+    expect(a.user.isFavourite(PoiCategory.sota, 'SP/TA-001'), isTrue);
+
+    await tester.tap(find.byKey(const ValueKey('favouritesOnlyChip')));
+    await tester.pumpAndSettle();
+    a = map(tester).activation!;
+    expect(a.favouritesOnly, isTrue);
+    expect(a.filter, ActivationFilter.all, reason: 'combines with the Show filter');
+    expect(GetStorage().read<bool>(ActivationService.favouritesOnlyKey), isTrue);
+    expect(find.text('Show: All'), findsOneWidget, reason: 'the Show chip stays');
+  });
+
   testWidgets('saved online choice is restored; an unused probe provider is disposed', (tester) async {
     await GetStorage().write('map_source', 'topo');
     final probe = _FakeTiles();
@@ -556,4 +620,14 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(tester.widget<AlertDialog>(find.byType(AlertDialog)).scrollable, isTrue);
   });
+}
+
+class _TrimCountingStore extends BasemapStore {
+  _TrimCountingStore() : super(bundle: _bundle(), assetDir: 'bm/', decodeInBackground: false);
+  int trims = 0;
+  @override
+  void trim() {
+    trims++;
+    super.trim();
+  }
 }

@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/planner/planner_search.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 
@@ -111,6 +112,39 @@ void main() {
       expect(run('kepa').single.hit!.ref!.ref, 'SOI/PK-001');
       expect(run('krakow').single.hit!.city!.name, 'Kraków');
       expect(run('gora').single.hit!.name, 'Babia Góra'); // substring
+    });
+
+    test('notes are searchable (accent-insensitive); results show a snippet; no duplicates', () {
+      final notes = PoiUserData()
+        ..setNote(PoiCategory.sota, 'sp/bz-001', 'Parking przy schronisku na Markowych Szczawinach, '
+            'then the yellow trail up')
+        ..setNote(PoiCategory.cityRegional, poiPlaceId('Kraków', 50.06, 19.94), 'Meet Ania at the Rynek')
+        ..setNote(PoiCategory.sota, 'SP/BZ-005', 'Turbacz hut — great soup')
+        ..setNote(PoiCategory.pota, 'PL-0001', 'parking (table not loaded)');
+      List<SearchResult> go(String q) => plannerSearch(q,
+          tables: {PoiCategory.sota: sota, PoiCategory.gia: gia},
+          cities: {PoiCategory.cityLarge: cities},
+          notes: notes);
+      final p = go('parking');
+      expect(p.single.hit!.ref!.ref, 'SP/BZ-001');
+      expect(p.single.subtitle, startsWith('SOTA · Note: Parking przy'));
+      expect(p.single.subtitle, endsWith('…'));
+      expect(go('szczawinach').single.subtitle, contains('…'));
+      expect(go('rynek').single.hit!.city!.name, 'Kraków', reason: 'city notes are shared by all tiers');
+      // Found by name already → not listed again for its note.
+      expect(go('turbacz').where((r) => r.hit?.ref?.ref == 'SP/BZ-005'), hasLength(1));
+      expect(go('soup').single.hit!.ref!.ref, 'SP/BZ-005');
+      expect(plannerSearch('parking', tables: {PoiCategory.sota: sota}), isEmpty, reason: 'no notes passed');
+    });
+
+    test('note snippet', () {
+      expect(noteSnippet('Short note', 'note'), 'Short note');
+      expect(noteSnippet('a\nb  c', 'b'), 'a b c');
+      final long = '${'x' * 40} needle ${'y' * 80}';
+      final s = noteSnippet(long, 'needle');
+      expect(s, startsWith('…'));
+      expect(s, endsWith('…'));
+      expect(s, contains('needle'));
     });
 
     test('coordinates and locators come first', () {

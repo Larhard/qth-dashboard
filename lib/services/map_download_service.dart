@@ -166,7 +166,9 @@ class MapDownloadService {
         kind: JobKind.region,
         key: 'region_${_safe(r.id)}',
         name: r.name,
-        parts: r.parts,
+        // Relative part URLs → absolute now, so the persisted job stays valid
+        // even if the catalogue address changes later.
+        parts: [for (final p in r.parts) p.resolvedAgainst(catalogUrl)],
         sha256: r.sha256,
         bytes: r.downloadBytes,
         attribution: r.attribution,

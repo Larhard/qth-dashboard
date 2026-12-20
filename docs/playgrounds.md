@@ -1,0 +1,218 @@
+# Playgrounds — data, packs, updates, publishing
+
+The **Playgrounds** POI category shows OpenStreetMap `leisure=playground`
+objects. Europe is built into the app; the rest of the world comes as
+downloadable **POI packs** listed in the offline-map catalogue; and a
+**"Find playgrounds around me online"** button asks OpenStreetMap's Overpass
+service directly (explicit tap only). Code:
+
+| piece | file |
+|---|---|
+| row model, file format, parsers (Overpass CSV/JSON, osmium GeoJSON) | `lib/refdata/playgrounds.dart` |
+| pack list (countries per pack) | `lib/refdata/playground_packs.dart` |
+| installed packs, merge, versions, update state | `lib/refdata/poi_pack.dart` |
+| catalogue entries of kind `poi` | `lib/models/map_catalog.dart` (`MapCatalogPoiPack`) |
+| loading bundled + packs into one table | `lib/services/reference_service.dart`, `ref_storage_io.dart` |
+| online lookup + cache | `lib/services/playground_online.dart` |
+| build / publish tool | `tool/fetch_playgrounds.dart` (+ `tool/src/digest.dart`) |
+| server refresh wrapper | `deploy/refresh/qth-refresh.sh` (see [hosting.md](hosting.md) §9) |
+
+## 1. Data and file format
+
+One row per playground, in the app's normalized reference format (header
+`#qthrefs 1 playground <data-date> <count>`, then a `#pack` line):
+
+```
+#qthrefs	1	playground	2026-12-19	5121
+#pack	id=playground-singapore	version=2026121921	coverage=singapore
+n1234567		1.30412	103.83172
+w98765	Tiong Bahru Park playground	1.28611	103.82602
+r4242		1.35	103.9				R,a3-12
+```
+
+- `ref` = OSM type + id (`n`/`w`/`r`): the detail sheet links to
+  `https://www.openstreetmap.org/node|way|relation/<id>`.
+- name only when tagged (about 3 % are); coordinates 5 decimals, trailing
+  zeros dropped; areas use their bounding-box centre (like Overpass `out center`).
+- flags (8th column, written only when present): `R` restricted access
+  (`access=private|no|customers|members|residents|permit|students|pupils`
+  — about 12 %; the app hides these by default, `Playground.isRestricted`),
+  `a<min>-<max>` ages, `F` fee, `W`/`Wl`/`Wn` wheelchair yes/limited/no.
+- No activation rules: playgrounds are not an award program
+  (`PoiKind.amenity`, not in `PoiCategory.references`, no "Update via network").
+
+Licence: the files are a Derived Database of OpenStreetMap, published under
+the **ODbL 1.0** ("Contains data © OpenStreetMap contributors"), see
+`lib/config/data_licences.dart`. Keep that line in release notes and on any
+server that hosts the packs.
+
+## 2. Packs
+
+| pack | countries | est. rows | est. `.tsv.gz` |
+|---|---|---|---|
+| `europe` (bundled + published) | EU 27, IS LI NO CH GB, AL BA ME MK RS XK, UA MD BY, AD MC SM VA FO GI IM JE GG AX | see §7 (measured) | see §7 |
+| `north-america` | US CA GL BM PM | ~120 k | ~1.6 MB |
+| `latin-america` | Mexico, Central America, Caribbean, South America | ~45 k | ~0.6 MB |
+| `russia-central-asia` | RU GE AM AZ KZ UZ KG TJ TM MN | ~110 k | ~1.4 MB |
+| `middle-east-south-asia` | TR, Middle East, AF PK IN NP BT BD LK MV | ~30 k | ~0.4 MB |
+| `east-asia` | CN JP KR KP TW HK MO | ~60 k | ~0.8 MB |
+| `southeast-asia` | VN LA KH TH MM MY SG ID PH BN TL | ~12 k | ~0.2 MB |
+| `africa` | all of Africa | ~15 k | ~0.2 MB |
+| `oceania` | AU NZ and the Pacific | ~35 k | ~0.5 MB |
+
+Estimates use the measured ~13 bytes per row gzip (~33 bytes raw); every pack
+is far below the 10–15 MB target. `dart tool/fetch_playgrounds.dart --list`
+prints the authoritative list. Each country is in exactly one pack (test).
+With the Geofabrik source a country's extract is not clipped to its border
+(e.g. Singapore comes from `malaysia-singapore-brunei`), so a pack can contain
+some rows of its neighbours; rows are de-duplicated inside a pack, and the
+few duplicates between packs are harmless (same point twice).
+
+## 3. Building
+
+Needs only the Dart SDK — no Flutter, no `pub get` (relative imports of the
+pure-Dart app code; SHA-256 and gzip in `tool/src/digest.dart`).
+
+```bash
+dart tool/fetch_playgrounds.dart                         # Europe → assets/refs/playground.tsv + manifest, dist/poi-packs/
+dart tool/fetch_playgrounds.dart --pack north-america    # → dist/poi-packs/playground-north-america.tsv.gz + .package.json
+dart tool/fetch_playgrounds.dart --pack all-downloadable # every pack except Europe (hours, polite pacing)
+dart tool/fetch_playgrounds.dart --countries SG --id singapore --name Singapore   # ad-hoc pack
+# Without a local Dart SDK:
+docker run --rm -v "$PWD:/src" -w /src dart:stable dart tool/fetch_playgrounds.dart --pack africa --source overpass
+```
+
+Options (`--help`): `--source auto|overpass|geofabrik`, `--cache DIR`
+(`.playgrounds_cache`, git-ignored), `--max-age-days N` (default 60),
+`--refresh`, `--out-dir`, `--assets/--no-assets`, `--publish-dir`,
+`--base-url`, `--keep-days`, `--endpoint` (repeatable), `--pause-s`,
+`--osmium auto|local|docker`, `--docker-image`, `--keep-pbf`, `--log FILE`,
+`--version`, `--list`.
+
+**Sources** (per country; each finished country is cached, so an interrupted
+run resumes and an incremental refresh only re-fetches countries older than
+`--max-age-days`):
+
+- *Overpass* — one `out center` CSV query per country (kilobytes to a few MB),
+  sequential with a pause and exponential back-off. Measured 2026-12-20: the
+  public instances were often at capacity (`overpass-api.de` HTTP 502 "the
+  request queue is full… for automated use run a local instance";
+  `overpass.private.coffee` returned a runtime error page with HTTP 200), so
+  it can't be the only source for a bulk build.
+- *Geofabrik + osmium* — the country `.osm.pbf` (never a file over 5 GB:
+  bigger countries such as France use their Geofabrik sub-regions), filtered
+  with `osmium tags-filter` + `osmium export` (local `osmium` or the
+  `qth-offline-maps:1` Docker image). Reliable, but heavy: Europe's extracts
+  total ≈ 36 GB, measured ≈ 2.2–2.7 MB/s (several hours).
+- `auto` (default) tries Overpass 3 times per country, then Geofabrik; without
+  osmium (e.g. the plain Dart Docker image) it uses Overpass only, 8 tries.
+
+**Deterministic output.** Rows are sorted by OSM type and id with a fixed
+number format; the header date and the pack `version` (`yyyymmddHH`) come from
+the *source* data time (Overpass `/api/timestamp`, the extract's replication
+timestamp), not the clock; gzip uses a fixed header (mtime 0, OS "unknown").
+If a rebuild produces the same rows as the previous output, the previous file
+is kept byte for byte — the sha256 and the catalogue entry change only when
+the data changes, so phones only see "Update available" for real changes.
+
+**Exit codes:** `0` every pack built (and published) · `1` partial: some packs
+failed, the others were written/published and the failed ones keep their
+previous files and catalogue entries · `2` failed: nothing built, publishing
+failed, or bad options · `75` another run holds the lock
+(`<cache>/fetch_playgrounds.lock`; a lock older than 2 days is taken over).
+
+## 4. The bundled Europe table and app releases
+
+`assets/refs/playground.tsv` is generated like the ham reference lists
+(git-ignored, `assets/refs/*.tsv`) and listed in `assets/refs/manifest.json`
+with its `pack` id (`playground-europe`) and `version`. To refresh it at
+release time add to the release scripts, after the `fetch_refs` step:
+
+```bash
+# scripts/release.sh
+dart tool/fetch_playgrounds.dart --pack europe --max-age-days 80 || echo "WARNING: playground data not refreshed — previous file kept." >&2
+```
+```powershell
+# scripts/release.ps1
+dart tool/fetch_playgrounds.dart --pack europe --max-age-days 80; if ($LASTEXITCODE -ne 0) { Write-Warning 'Playground data not refreshed - previous file kept.' }
+```
+
+Thanks to the per-country cache this is instant when the data is younger than
+80 days. Without the file the build still works (the category then has no
+bundled data).
+
+## 5. Publishing packs
+
+**Own server** (see [hosting.md](hosting.md) §9; unattended, from cron or a
+systemd timer):
+
+```bash
+dart tool/fetch_playgrounds.dart --pack all --publish-dir /var/www/qth/maps --max-age-days 80 --keep-days 14
+```
+
+For every pack it writes `v/<data-date>/playground-<id>-<version>.tsv.gz`
+(written as `.part`, sha256 verified, renamed), then MERGES the entries into
+`catalog.json` (map regions and other entries are kept; temp file + atomic
+rename; part URLs relative to `catalog.json`, or prefixed with `--base-url`).
+Files no longer referenced are deleted `--keep-days` after they were
+superseded (`.superseded.json`), so a phone in the middle of a download can
+finish. Only `v/*/playground-*.tsv.gz` files are ever deleted.
+
+**GitHub release** (needs the repository owner's OK before uploading):
+
+```bash
+dart tool/fetch_playgrounds.dart --pack all-downloadable
+dart tool/build_map_catalog.dart --poi-pack dist/poi-packs/playground-north-america.package.json \
+    --catalog dist/offline-maps/release/catalog.json     # once per pack; absolute GitHub URLs by default
+gh release upload offline-maps --repo Larhard/qth-dashboard --clobber dist/poi-packs/playground-*.tsv.gz   # packs first
+gh release upload offline-maps --repo Larhard/qth-dashboard --clobber dist/offline-maps/release/catalog.json  # catalogue last
+```
+
+`build_map_catalog.dart --base-url` also accepts a relative prefix (e.g.
+`v/2026-12-20`) and `--check` validates catalogues with relative URLs.
+On GitHub the file names are not versioned: re-uploading replaces the file,
+so prefer the server layout for frequent refreshes.
+
+**Catalogue entries** live under a top-level `"poiPacks"` list (catalogue
+format stays 1; older apps ignore the key; entries with an unknown `kind` or
+`format` are skipped):
+
+```json
+{"id": "playground-singapore", "kind": "poi", "category": "playground",
+ "name": "Playgrounds — Singapore", "format": "tsv.gz", "bounds": [100.1, 0.85, 119.27, 7.37],
+ "count": 5121, "version": 2026121921, "updated": "2026-12-19",
+ "attribution": "© OpenStreetMap contributors", "license": "ODbL 1.0 (…)",
+ "bytes": 65309, "sha256": "…", "parts": [{"url": "v/2026-12-19/playground-singapore-2026121921.tsv.gz", "bytes": 65309, "sha256": "…"}]}
+```
+
+The same mechanism serves future POI kinds: a new `category` with its own
+table and file format, same entry kind `poi`.
+
+## 6. Updates on the phone
+
+- **Bundled baseline:** Europe ships in the app; every app release refreshes
+  it (§4).
+- **Checking** happens only when the user opens / refreshes the catalogue
+  (explicit network; never in the background). For each pack entry
+  `poiPackState(...)` (`lib/refdata/poi_pack.dart`) compares the entry's
+  `version`/`updated`/`sha256` with the installed pack and, for Europe, the
+  bundled table: `notInstalled` · `upToDate` · `updateAvailable` (show
+  "Update available (<updated>)") · `builtIn`.
+- **Updating** re-downloads through the verified, resumable offline-map
+  pipeline and calls `ReferenceService.installPack(...)` with the same id: the
+  old file stays in use until the new one is verified and validated, then it
+  is replaced atomically and the merged table rebuilt.
+- **Europe:** an installed `playground-europe` newer than the bundled table
+  REPLACES it (never both); once an app update brings newer bundled data, the
+  old download is ignored.
+- **Online lookups** are cached on the device with their fetch time: reused
+  for 30 days, shown as expired after 90 days but still offered offline or when
+  the service is busy (`PlaygroundTuning`).
+- **Suggested cadence:** refresh the packs quarterly (`--max-age-days 80` on a
+  monthly timer re-fetches each country about every three months); OSM
+  playground data changes slowly.
+
+## 7. Measured (2026-12-20)
+
+See the implementation report / `.playgrounds_cache/report-<pack>.json`
+after a build for the current numbers (rows per country, raw and gzip size).

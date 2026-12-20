@@ -8,6 +8,7 @@ import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 import 'package:qth_dashboard/services/poi_service.dart';
 
@@ -28,6 +29,7 @@ Future<PoiScene> _scene(List<ResolvedPoiSource> rs, MapViewport v, int zoom) asy
       v,
       zoom.toDouble(),
       marks: [for (final r in rs) r.marks],
+      favourites: [for (final r in rs) r.favourites],
     );
 
 int _total(PoiScene s) => [for (var i = 0; i < s.length; i++) s.count[i]].fold(0, (a, b) => a + b);
@@ -234,6 +236,98 @@ void main() {
           exclude: {'R0', 'R1', 'R2', 'nope'});
       expect(hits.length, 7);
       expect(hits.first.ref!.ref, 'R3');
+    });
+  });
+
+  group('favourites', () {
+    // TA-001 recent, TA-002 old (log()); favourites: TA-001 (lower-case id), TA-003, and Gdynia.
+    PoiUserData favs() => PoiUserData()
+      ..setFavourite(PoiCategory.sota, 'sp/ta-001', true)
+      ..setFavourite(PoiCategory.sota, 'SP/TA-003', true)
+      ..setFavourite(PoiCategory.port, poiPlaceId('Gdynia', 54.53, 18.55), true);
+
+    List<String> labels(PoiSource s) => [for (var i = 0; i < s.length; i++) s.label(i)];
+
+    test('favourites only × every activation filter', () {
+      // Expected shown SOTA refs (favourites TA-001 recent, TA-003 never activated).
+      final expected = {
+        ActivationFilter.all: ['SP/TA-001', 'SP/TA-003'],
+        ActivationFilter.never: ['SP/TA-003'],
+        ActivationFilter.notThisCalendarYear: ['SP/TA-003'],
+        ActivationFilter.notLast3Months: ['SP/TA-003'],
+        ActivationFilter.notLast12Months: ['SP/TA-003'],
+        ActivationFilter.notLast24Months: ['SP/TA-003'],
+      };
+      final lg = log(), user = favs();
+      for (final f in ActivationFilter.values) {
+        final a = PoiActivation(log: lg, filter: f, user: user, favouritesOnly: true, revision: 1, today: today);
+        final rs = PoiActivationResolver().resolve([sota, ports], a);
+        expect(labels(rs[0].effective), expected[f], reason: '$f');
+        expect(labels(rs[1].effective), ['Gdynia'], reason: 'cities are filtered too ($f)');
+        expect(rs[0].favourites, {for (var i = 0; i < rs[0].effective.length; i++) i}, reason: '$f');
+        // Without "favourites only" the activation filter alone decides.
+        final b = PoiActivation(log: lg, filter: f, user: user, revision: 1, today: today);
+        final rb = PoiActivationResolver().resolve([sota], b).single;
+        expect(labels(rb.effective).length, switch (f) { ActivationFilter.all => 4, ActivationFilter.never => 2, _ => 3 },
+            reason: '$f');
+        expect([for (final i in rb.favourites ?? const <int>{}) rb.effective.label(i)],
+            containsAll(expected[f]!), reason: 'favourite stars on the shown favourites ($f)');
+      }
+    });
+
+    test('favourites only with no favourites in a category → nothing of it', () {
+      final a = PoiActivation(
+          log: ActivationLog(), filter: ActivationFilter.all, user: PoiUserData(), favouritesOnly: true, revision: 1);
+      final rs = PoiActivationResolver().resolve([sota, ports], a);
+      expect(rs[0].effective.length, 0);
+      expect(rs[1].effective.length, 0);
+    });
+
+    test('scene and hit test carry the favourite flag (singles only)', () async {
+      final a = PoiActivation(log: log(), filter: ActivationFilter.all, user: favs(), revision: 1, today: today);
+      final r = PoiActivationResolver().resolve([sota], a).single;
+      expect(identical(r.effective, sota), isTrue);
+      expect(r.favourites, {0, 2});
+      final s = await _scene([r], tatraHigh, 18);
+      final hits = {
+        for (var i = 0; i < s.length; i++)
+          sota.label(s.index[i]): s.hitTest(s.x[i], s.y[i], tatraHigh.worldWidth)!.favourite
+      };
+      expect(hits, {'SP/TA-001': true, 'SP/TA-002': false, 'SP/TA-003': true});
+      final low = await _scene([r], tatraLow, 9);
+      expect([for (var i = 0; i < low.length; i++) low.fav[i]], everyElement(0), reason: 'clusters unmarked');
+    });
+
+    test('favourite rows are scanned once per revision; toggling the flag reuses them', () {
+      final res = PoiActivationResolver();
+      final user = favs();
+      PoiActivation at(bool only, int rev) => PoiActivation(
+          log: ActivationLog(), filter: ActivationFilter.all, user: user, favouritesOnly: only, revision: rev);
+      res.resolve([sota], at(false, 1));
+      final scans = res.rowScanCount;
+      res.resolve([sota], at(true, 1));
+      res.resolve([sota], at(false, 1));
+      expect(res.rowScanCount, scans);
+      res.resolve([sota], at(true, 2));
+      expect(res.rowScanCount, scans + 1);
+    });
+
+    test('nearby: only favourites, nearest first, hidden refs excluded (any case)', () {
+      final t = _table([for (var i = 0; i < 10; i++) ('r$i', 50 + i * 0.01, 20.0)]);
+      final hits = PoiService.nearestRefs(PoiCategory.sota, t, 50, 20, 5,
+          only: {'R7', 'R2', 'R5', 'NOPE'}, exclude: {'R5'});
+      expect(hits.map((h) => h.ref!.ref), ['r2', 'r7']);
+      // Hidden refs are normalised ids: a lower-case table row is still excluded.
+      expect(PoiService.nearestRefs(PoiCategory.sota, t, 50, 20, 2, exclude: {'R0'}).map((h) => h.ref!.ref),
+          ['r1', 'r2']);
+      const cities = [
+        City(name: 'Far', country: 'PL', lat: 51, lon: 20),
+        City(name: 'Near', country: 'PL', lat: 50.1, lon: 20),
+        City(name: 'Other', country: 'PL', lat: 50.05, lon: 20),
+      ];
+      final c = PoiService.nearestOfIds(PoiCategory.cityLocal, cities,
+          {poiPlaceId('Far', 51, 20), poiPlaceId('Near', 50.1, 20)}, 50, 20, 5);
+      expect(c.map((h) => h.name), ['Near', 'Far']);
     });
   });
 }

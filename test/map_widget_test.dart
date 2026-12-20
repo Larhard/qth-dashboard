@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -17,9 +18,11 @@ import 'package:qth_dashboard/map/qth_map.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_hit.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/models/waypoint.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
+import 'package:qth_dashboard/theme/palette.dart';
 
 /// 1×1 transparent PNG.
 final _png = base64Decode(
@@ -194,6 +197,75 @@ void main() {
     expect(tester.takeException(), isNull);
     await tapCentre(tester);
     expect(hit?.ref?.ref, isNull, reason: 'SP/TA-001 is hidden; SP/TA-002 is ~40 px away');
+  });
+
+  testWidgets('favourites: star drawn day + night; favourites only hides the rest', (tester) async {
+    final user = PoiUserData()..setFavourite(PoiCategory.sota, 'sp/ta-002', true);
+    PoiHit? hit;
+    Widget map(bool only, bool day) => QthMap(
+          dayMode: day,
+          initialCenter: center,
+          initialZoom: 17,
+          showBasemap: false,
+          poiSources: [sota],
+          activation: PoiActivation(
+              log: ActivationLog()..add(PoiCategory.sota, 'SP/TA-002', DateTime(2026, 5, 1)),
+              filter: ActivationFilter.all,
+              user: user,
+              favouritesOnly: only,
+              revision: 1,
+              today: DateTime(2026, 6, 1)),
+          onTapPoi: (h) => hit = h,
+        );
+    for (final day in [true, false]) {
+      await pumpMap(tester, map(false, day)); // star + ring painter
+      expect(tester.takeException(), isNull);
+    }
+    await tapCentre(tester);
+    expect(hit?.ref?.ref, 'SP/TA-001', reason: 'non-favourites shown without the flag');
+
+    hit = null;
+    await pumpMap(tester, map(true, true));
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+    }
+    expect(tester.takeException(), isNull);
+    await tapCentre(tester);
+    expect(hit?.ref?.ref, isNull, reason: 'SP/TA-001 is not a favourite → hidden');
+  });
+
+  testWidgets('favourite star pixels: category colour by day, pure red (or black) at night', (tester) async {
+    for (final day in [true, false]) {
+      final pal = Palette(day);
+      final colour = pal.poi(PoiCategory.sota);
+      final rec = ui.PictureRecorder();
+      final canvas = Canvas(rec);
+      canvas.drawColor(pal.mapWater, BlendMode.src);
+      drawFavouriteStar(canvas, const Offset(16, 16), Paint()..color = colour,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1
+            ..color = pal.mapWater);
+      final pic = rec.endRecording();
+      final bytes = await tester.runAsync(() async {
+        final img = await pic.toImage(32, 32);
+        final b = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+        img.dispose();
+        return b!;
+      });
+      pic.dispose();
+      final centre = favouriteStarCentre(const Offset(16, 16));
+      final o = ((centre.dy.round()) * 32 + centre.dx.round()) * 4;
+      final px = (bytes!.getUint8(o), bytes.getUint8(o + 1), bytes.getUint8(o + 2));
+      final want = colour.toARGB32();
+      expect(px, (((want >> 16) & 0xFF), ((want >> 8) & 0xFF), (want & 0xFF)), reason: 'star centre (day=$day)');
+      if (!day) {
+        for (var i = 0; i < bytes.lengthInBytes; i += 4) {
+          expect((bytes.getUint8(i + 1), bytes.getUint8(i + 2)), (0, 0), reason: 'night: pure red only');
+        }
+      }
+    }
   });
 
   testWidgets('clusterCellPx is passed to the POI layer (coarser grid clusters more)', (tester) async {

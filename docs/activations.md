@@ -1,9 +1,10 @@
-# Activations — mark, filter, import, export
+# Activations, favourites and notes — mark, filter, import, export
 
 The app keeps a list of the program references (SOTA summits, POTA parks,
 WWFF areas, …) **you activated, with the dates**. It uses the list to show
 which POIs you already have and to hide them on the map and in the Nearby
-list.
+list. Any POI (references, cities, ports, playgrounds) can also be a
+**favourite** and carry a free-text **note**.
 
 The list is stored **locally**: in the app's storage on the phone, and in the
 browser's local storage for the web planner (per browser and per site
@@ -34,6 +35,38 @@ chooses which references are shown:
 
 Hidden references are left out of the clusters and counts too. The choice is
 remembered.
+
+## Favourites
+
+Tap the **☆ star** in the header of any detail sheet (references, cities,
+ports, …) to make the POI a favourite; tap it again to remove it (no
+confirmation; a note stays). Favourites have no date.
+
+- On the map a favourite gets a small **star** beside its dot, in the
+  category colour (pure red at night). It can carry the activation ring too.
+- In the Nearby list a favourite row shows a star.
+- The **★** chip next to **Show** (phone map, Nearby list) and the star
+  button next to **Show** in the web planner show **favourites only**. It
+  combines with the Show filter — e.g. ★ + "Not this calendar year" lists the
+  favourites you have not activated this year. With ★ on, the Nearby list
+  takes favourites however far away. The choice is remembered.
+
+## Notes
+
+Every detail sheet has a **Note** section: **Add note** / **Edit** opens a
+multi-line editor (up to 2000 characters), **Delete** asks first. Clearing
+the text and saving also asks before deleting. In the web planner the search
+box also finds text in your notes (the result shows a snippet).
+
+## How POIs are identified
+
+- References by their code, **ignoring letter case** (`llro-0156` in the
+  LLOTA list and an imported `LLRO-0156` are the same reference). Stored in
+  upper case; older entries in another case are merged on start-up.
+- Cities, ports and other places without a code by **name and position**:
+  `NAME@lat,lon`, the coordinates rounded to 4 decimals (about 11 m), e.g.
+  `GDANSK@54.3520,18.6466` (ASCII letters upper case). All city lists (large,
+  regional, local) share their favourites and notes (category `city`).
 
 ## Importing an ADIF log
 
@@ -71,18 +104,28 @@ are read:
 ## Backup (JSON)
 
 **Settings → Activations → Export backup…** shares a JSON file with every
-stored date. Import it on another phone with the same Import button, or in the
-web planner. Format (version 1):
+stored date, favourite and note. Import it on another phone with the same
+Import button, or in the web planner. Format (version 2):
 
 ```json
-{"format": 1,
- "activations": [{"program": "sota", "ref": "SP/BT-001", "dates": ["2025-07-14"]}]}
+{"format": 2,
+ "activations": [{"program": "sota", "ref": "SP/BT-001", "dates": ["2025-07-14"]}],
+ "favourites": [{"category": "sota", "id": "SP/BT-001"},
+                {"category": "port", "id": "HEL@54.6000,18.8000"}],
+ "notes": [{"category": "city", "id": "GDYNIA@54.5189,18.5305", "text": "Marina"}]}
 ```
 
-`program` is the app's category id, dates are `yyyy-mm-dd`. Unknown programs
-and invalid dates are skipped. A file with a newer `format` is refused
-("update the app").
+`program` / `category` is the app's category id (`city` for every city
+list), `ref` / `id` as described above, dates are `yyyy-mm-dd`. Unknown
+categories and invalid entries are skipped. Version 1 files (activations
+only) still import. A file with a newer `format` is refused ("update the
+app").
 
-**Importing never deletes anything.** It only adds dates that are not stored
-yet, so importing the same file twice changes nothing. To start over, use
+**Importing never deletes anything.** It only adds dates and favourites that
+are not stored yet, and notes for POIs without one, so importing the same
+file twice changes nothing. When a POI already has a **different** note, the
+two are kept together: the imported text is added below yours after a `---`
+line (if one text already contains the other, the longer one is kept). The
+preview says how many favourites are new and how many notes would be added or
+change. To start over, use
 **Clear all activations…** (export a backup first: it cannot be undone).

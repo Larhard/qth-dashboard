@@ -7,8 +7,10 @@
 # deploy/refresh/qth-refresh.env.example. Runs as an unprivileged user; it
 # only writes to the repo checkout (cache) and to the pack directory.
 #
-# Exit status: the refresh tool's own (0 = ok, 1 = failed, 2 = see the env
-# file / tool docs); 75 = another refresh is still running (skipped).
+# Exit status: the refresh tool's own — 0 = every pack built and published;
+# 1 = partial (some packs failed; they keep their previous published files);
+# 2 = failed (nothing built / publish failed / bad options); 75 = another
+# refresh is still running (skipped). See docs/playgrounds.md.
 set -euo pipefail
 umask 022
 
@@ -19,15 +21,14 @@ env_file="${QTH_REFRESH_ENV:-/etc/qth-refresh.env}"
 repo="${QTH_REPO:-/opt/qth/qth-dashboard}"          # a git checkout of the project
 maps="${QTH_MAPS_DIR:-/var/www/qth/maps}"           # served at https://…/maps/
 mode="${QTH_REFRESH_MODE:-docker}"                  # docker | local
-image="${QTH_REFRESH_IMAGE:-ghcr.io/cirruslabs/flutter:3.44.0}"
+image="${QTH_REFRESH_IMAGE:-dart:stable}"
 git_pull="${QTH_GIT_PULL:-1}"                       # 1 = git pull --ff-only first
 lock="${QTH_REFRESH_LOCK:-$repo/.qth-refresh.lock}"
 # The refresh command, run in the repo root. {MAPS} is replaced by the pack
-# directory (inside the container: /maps).
-# PLACEHOLDER until the POI pack refresh tool (slice S12a) is final — set the
-# exact command in the env file.
+# directory (inside the container: /maps). The tool needs only the Dart SDK
+# (no Flutter, no `pub get`); see docs/playgrounds.md for its options.
 cmd="${QTH_REFRESH_CMD:-}"
-[[ -n "$cmd" ]] || cmd='dart run tool/fetch_playgrounds.dart --pack all-downloadable --publish {MAPS}'
+[[ -n "$cmd" ]] || cmd='dart tool/fetch_playgrounds.dart --pack all --publish-dir {MAPS} --max-age-days 80 --keep-days 14'
 
 placeholder='{MAPS}'
 
@@ -54,23 +55,20 @@ start=$(date +%s)
 set +e
 case "$mode" in
   local)
-    # Needs the Flutter SDK on PATH for this user (the tool imports the app's
-    # pure-Dart code, and the project's pubspec depends on Flutter).
-    flutter pub get >/dev/null
+    # Needs the Dart SDK on PATH for this user; with `osmium` (osmium-tool)
+    # on PATH too, countries Overpass won't serve fall back to Geofabrik.
     ( eval "${cmd//"$placeholder"/$maps}" )
     rc=$?
     ;;
   docker)
     # The user must be in the `docker` group. The repo (incl. its download
-    # cache) is mounted read-write, the pack directory at /maps. The Flutter
-    # image runs as root (its SDK is root-owned), so everything it wrote is
-    # handed back to this user afterwards.
-    uid_gid="$(id -u):$(id -g)"
+    # cache) is mounted read-write, the pack directory at /maps. Runs as this
+    # user, so the files it writes stay theirs. The plain Dart image has no
+    # osmium: the playground data then comes from Overpass only.
     docker run --rm --pull missing \
-      -e PUB_CACHE=/repo/.pub-cache-docker \
+      --user "$(id -u):$(id -g)" -e HOME=/tmp \
       -v "$repo:/repo" -v "$maps:/maps" -w /repo \
-      "$image" sh -c "flutter pub get >/dev/null && ${cmd//"$placeholder"//maps}; rc=\$?;
-                      chown -R $uid_gid /repo /maps; exit \$rc"
+      "$image" sh -c "${cmd//"$placeholder"//maps}"
     rc=$?
     ;;
   *)

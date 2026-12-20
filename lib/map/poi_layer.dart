@@ -212,6 +212,19 @@ Path favouriteStarPath(double r) {
   return p..close();
 }
 
+/// Draws a favourite's star beside the single point at [dot]: [fill] (the
+/// category colour — night: pure red) with the [rim] outline (the map
+/// background colour), so it reads next to a dot or an activation ring.
+void drawFavouriteStar(Canvas canvas, Offset dot, Paint fill, Paint rim, [Path? star]) {
+  final path = star ?? favouriteStarPath(MapTuning.favouriteStarRadiusPx);
+  final at = favouriteStarCentre(dot);
+  canvas.save();
+  canvas.translate(at.dx, at.dy);
+  canvas.drawPath(path, fill);
+  canvas.drawPath(path, rim);
+  canvas.restore();
+}
+
 /// Text styles of a POI label: [halo] (an outline stroke in
 /// [Palette.mapLabelHalo], painted first) under [fill] ([Palette.mapLabel]),
 /// so tags stay readable on light online tiles as well as on the dark
@@ -316,16 +329,9 @@ class PoiScenePicture {
       final color = pal.poi(scene.sources[scene.sourceIx[i]].category);
       final mark = scene.mark[i];
       if (scene.fav[i] != 0) {
-        // Favourite: a small star in the category colour (night: pure red)
-        // with a dark rim, beside the dot or activation ring.
         star ??= favouriteStarPath(MapTuning.favouriteStarRadiusPx);
-        final at = favouriteStarCentre(c);
-        canvas.save();
-        canvas.translate(at.dx, at.dy);
         fill.color = color;
-        canvas.drawPath(star, fill);
-        canvas.drawPath(star, rim);
-        canvas.restore();
+        drawFavouriteStar(canvas, c, fill, rim, star);
       }
       if (mark != 0) {
         // Activated: a hollow ring in the category colour (night: the

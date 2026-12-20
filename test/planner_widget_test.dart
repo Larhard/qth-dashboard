@@ -239,6 +239,54 @@ void main() {
     expect(find.textContaining('Waypoints ('), findsOneWidget);
   });
 
+  testWidgets('★ favourites only: toggle persisted, combined with Show, legend counts the rest as hidden',
+      (tester) async {
+    final act = ActivationService.instance;
+    await act.setFavourite(PoiCategory.sota, 'sp/bz-005', true);
+    addTearDown(() async {
+      await act.setFavouritesOnly(false);
+      await act.setFavourite(PoiCategory.sota, 'SP/BZ-005', false);
+    });
+    await pumpPlanner(tester);
+    QthMap map() => tester.widget<QthMap>(find.byType(QthMap));
+    expect(map().activation?.favouritesOnly, isFalse);
+    expect(identical(map().activation?.user, act.user), isTrue);
+    expect(find.text('2'), findsOneWidget); // legend SOTA count
+
+    await tester.tap(find.byKey(const ValueKey('planner_favourites_only')));
+    await settle(tester);
+    expect(act.favouritesOnly, isTrue);
+    expect(GetStorage().read<bool>(ActivationService.favouritesOnlyKey), isTrue);
+    expect(map().activation?.favouritesOnly, isTrue);
+    expect(find.text('Show: All'), findsOneWidget, reason: 'the Show menu stays');
+    expect(find.text('1 (1 hidden)'), findsOneWidget);
+    expect(find.text('0 (1 hidden)'), findsWidgets, reason: 'GMA / Kraków: no favourites');
+  });
+
+  testWidgets('attribution: OSM tiles link to the OSM copyright page; basemap has none', (tester) async {
+    await pumpPlanner(tester);
+    QthMap map() => tester.widget<QthMap>(find.byType(QthMap));
+    expect(map().onAttributionTap, isNull);
+    controller.setTiles(PlannerTiles.osm);
+    await tester.pump();
+    expect(map().onAttributionTap, isNotNull);
+    controller.setTiles(PlannerTiles.basemap);
+    await tester.pump();
+  });
+
+  testWidgets('search finds a POI by its note (single hit → its details with the note)', (tester) async {
+    final act = ActivationService.instance;
+    await act.setNote(PoiCategory.sota, 'SP/BZ-001', 'Parking at Krowiarki pass');
+    addTearDown(() => act.setNote(PoiCategory.sota, 'SP/BZ-001', ''));
+    await pumpPlanner(tester);
+    await tester.enterText(find.byKey(const ValueKey('planner_search')), 'krowiarki');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await settle(tester);
+    expect(find.byType(RefDetailSheet), findsOneWidget);
+    expect(find.text('SP/BZ-001'), findsWidgets);
+    expect(find.text('Parking at Krowiarki pass'), findsOneWidget);
+  });
+
   testWidgets('Show filter: persisted, passed to the map, legend counts hidden POIs', (tester) async {
     final act = ActivationService.instance;
     await GetStorage().remove(ActivationService.filterKey);
