@@ -1,13 +1,16 @@
-# Only for the cron variant (systemd logs to the journal). Install:
-#   sudo mkdir -p /var/log/qth && sudo chown deploy:deploy /var/log/qth
+# Only for the cron variant (systemd logs to the journal). Paths / user = the
+# installation root and its owner (the repo's copy has the defaults; for
+# others render it with deploy/render-server-config.sh). Install:
+#   sudo -u qth mkdir -p /home/qth/log
 #   sudo cp deploy/refresh/qth-refresh.logrotate /etc/logrotate.d/qth-refresh
-/var/log/qth/refresh.log {
+# (`su qth qth`: logrotate rotates in a user-owned directory only as that user.)
+/home/qth/log/refresh.log {
     monthly
     rotate 6
     compress
     delaycompress
     missingok
     notifempty
-    su deploy deploy
-    create 0644 deploy deploy
+    su qth qth
+    create 0644 qth qth
 }

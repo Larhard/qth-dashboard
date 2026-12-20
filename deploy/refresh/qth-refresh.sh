@@ -4,8 +4,10 @@
 # (deploy/refresh/qth-refresh.cron); see docs/hosting.md §9 and §11.
 #
 # Reads its settings from /etc/qth-refresh.env (or $QTH_REFRESH_ENV), see
-# deploy/refresh/qth-refresh.env.example. Runs as an unprivileged user; it
-# only writes to the repo checkout (download cache) and the pack directory.
+# deploy/refresh/qth-refresh.env.example. Runs as the unprivileged owner of
+# the root (default user qth, root /home/qth); it only writes to the repo
+# checkout (download cache .playgrounds_cache inside it), the pack directory
+# and Dart's caches in $HOME.
 #
 # Exit status:
 #   0  every pack built and published
@@ -22,15 +24,17 @@ env_file="${QTH_REFRESH_ENV:-/etc/qth-refresh.env}"
 # shellcheck disable=SC1090
 if [[ -r "$env_file" ]]; then . "$env_file"; fi
 
-repo="${QTH_REPO:-/opt/qth/qth-dashboard}"          # a git checkout of the project
-maps="${QTH_MAPS_DIR:-/var/www/qth/maps}"           # served at https://…/maps/
+root="${QTH_ROOT:-/home/qth}"                       # the installation's one root
+user="${QTH_USER:-}"                                # expected user (checked if set)
+repo="${QTH_REPO:-$root/qth-dashboard}"             # a git checkout of the project
+maps="${QTH_MAPS_DIR:-$root/maps}"                  # served at https://…/maps/
 mode="${QTH_REFRESH_MODE:-local}"                   # local (Dart SDK) | docker (dart:stable)
 image="${QTH_REFRESH_IMAGE:-dart:stable}"
 git_pull="${QTH_GIT_PULL:-1}"                       # 1 = git pull --ff-only first
 lock="${QTH_REFRESH_LOCK:-$repo/.qth-refresh.lock}"
 min_free_mb="${QTH_MIN_FREE_MB:-1024}"              # refuse if less is free on the pack file system
 budget_mb="${QTH_BUDGET_MB:-8192}"                  # refuse if our trees use more than this
-budget_paths="${QTH_BUDGET_PATHS:-/var/www/qth $repo}"   # what counts against the budget
+budget_paths="${QTH_BUDGET_PATHS:-$root}"           # what counts against the budget (the whole root)
 dart_opts="${QTH_DART_OPTS:---old_gen_heap_size=512}"    # Dart VM heap cap (MB): GC harder instead of growing
 docker_limits="${QTH_DOCKER_LIMITS:---memory 768m --cpus 0.5}"   # docker mode only (systemd caps don't reach it)
 # The refresh command, run in the repo root with `dart` = the Dart SDK.
@@ -51,6 +55,9 @@ if ! flock -n 9; then
   exit 75
 fi
 
+if [[ -n "$user" && "$(id -un)" != "$user" ]]; then
+  log "running as $(id -un), but QTH_USER=$user owns $root — run it as $user"; exit 2
+fi
 [[ -d "$repo/.git" ]] || { log "no git checkout at $repo (QTH_REPO)"; exit 2; }
 [[ -d "$maps" && -w "$maps" ]] || { log "pack directory $maps missing or not writable by $(id -un)"; exit 2; }
 

@@ -8,7 +8,7 @@
 //
 //   dart tool/fetch_playgrounds.dart                        # europe → assets/refs/playground.tsv + dist/poi-packs
 //   dart tool/fetch_playgrounds.dart --pack north-america   # → dist/poi-packs/playground-north-america.tsv.gz
-//   dart tool/fetch_playgrounds.dart --pack all --publish-dir /var/www/qth/maps   # refresh + publish (cron)
+//   dart tool/fetch_playgrounds.dart --pack all --publish-dir /home/qth/maps   # refresh + publish (cron)
 //   dart tool/fetch_playgrounds.dart --countries SG --id singapore --name Singapore
 //   docker run --rm -v "$PWD:/src" -w /src dart:stable dart tool/fetch_playgrounds.dart --pack all --source overpass ...
 //

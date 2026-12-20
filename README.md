@@ -463,7 +463,9 @@ and rebuild to update them. For development: `flutter run -d chrome -t lib/main_
 
 **Host it on your own server** (nginx + Let's Encrypt, with the offline-map
 packs next to it): `deploy/nginx/qth.conf` and `deploy/deploy.ps1` / `.sh`,
-step by step in **[docs/hosting.md](docs/hosting.md)**.
+step by step in **[docs/hosting.md](docs/hosting.md)**. Everything on the server
+lives in one root owned by an unprivileged user, by default `/home/qth` (user
+`qth`); another root such as `/var/www/qth` is one setting (hosting.md §1.1).
 
 ---
 

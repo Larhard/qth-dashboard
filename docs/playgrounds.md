@@ -195,7 +195,7 @@ bundled data).
 systemd timer):
 
 ```bash
-dart tool/fetch_playgrounds.dart --pack all --publish-dir /var/www/qth/maps --max-age-days 80 --keep-days 14
+dart tool/fetch_playgrounds.dart --pack all --publish-dir /home/qth/maps --max-age-days 80 --keep-days 14
 ```
 
 For every pack it writes `v/<data-date>/playground-<id>-<version>.tsv.gz`

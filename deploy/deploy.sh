@@ -12,7 +12,7 @@
 #   --port N           ssh port (or env QTH_DEPLOY_PORT; default 22)
 #   --identity FILE    ssh private key file (or env QTH_DEPLOY_IDENTITY)
 #   --ssh-option OPT   extra `ssh -o OPT` (repeatable), e.g. StrictHostKeyChecking=accept-new
-#   --root DIR         remote root (or env QTH_DEPLOY_ROOT; default /var/www/qth)
+#   --root DIR         remote root (or env QTH_DEPLOY_ROOT; default /home/qth)
 #   --web              build the planner and switch <root>/web to it atomically
 #   --skip-build       with --web: deploy the existing build/web as it is
 #   --base-href PATH   with --web: base href (default /)
@@ -36,15 +36,15 @@
 #   --dry-run          print what would be done, change nothing
 #
 # Examples:
-#   deploy/deploy.sh --host deploy@qth.example.org --web
-#   deploy/deploy.sh --host deploy@qth.example.org --maps --subdir v/2026-12-20 --verify
-#   deploy/deploy.sh --host deploy@qth.example.org --maps --catalog-only   # maps on GitHub
+#   deploy/deploy.sh --host qth@qth.example.org --web
+#   deploy/deploy.sh --host qth@qth.example.org --maps --subdir v/2026-12-20 --verify
+#   deploy/deploy.sh --host qth@qth.example.org --maps --catalog-only   # maps on GitHub
 set -euo pipefail
 
 root_dir="$(cd "$(dirname "$0")/.." && pwd)"
 host="${QTH_DEPLOY_HOST:-}"
 port="${QTH_DEPLOY_PORT:-22}"
-remote_root="${QTH_DEPLOY_ROOT:-/var/www/qth}"
+remote_root="${QTH_DEPLOY_ROOT:-/home/qth}"
 identity="${QTH_DEPLOY_IDENTITY:-}"
 extra_opts=()
 do_web=0; do_maps=0; skip_build=0; verify=0; dry=0
@@ -113,7 +113,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 # The helper is copied with LF line endings (a Windows checkout may have CRLF).
 tr -d '\r' < "$root_dir/deploy/qth-remote.sh" > "$tmp/qth-remote.sh"
-run ssh "${ssh_opts[@]}" "$host" "mkdir -p '$remote_root/.deploy' '$remote_root/releases' '$remote_root/maps'"
+run ssh "${ssh_opts[@]}" "$host" "umask 022 && mkdir -p '$remote_root/.deploy' '$remote_root/releases' '$remote_root/maps'"
 run scp "${scp_opts[@]}" "$tmp/qth-remote.sh" "$host:$remote_root/.deploy/qth-remote.sh"
 
 # ── Web planner ──────────────────────────────────────────────────────────────

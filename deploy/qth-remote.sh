@@ -20,7 +20,8 @@
 #       prints "<sha256>  <path>" for files under <root>/maps.
 #   qth-remote.sh disk-free <root>
 #       prints the free bytes on the file system of <root>, then the bytes
-#       used by <root> itself.
+#       used by <root>/releases + <root>/maps (the deployed data; <root> may
+#       be a home directory with other things in it).
 #   qth-remote.sh prune-maps <root> [--dry-run]
 #       deletes offline-MAP files (*.mbtiles, *.mbtiles.partN) under
 #       <root>/maps/v/ that the live catalog.json no longer references, then
@@ -84,7 +85,7 @@ case "$cmd" in
   disk-free)
     root="$1"
     df -B1 --output=avail "$root" | tail -n 1 | tr -d ' '
-    du -sb "$root" | cut -f1
+    du -scb "$root/releases" "$root/maps" 2>/dev/null | tail -n 1 | cut -f1 || true
     ;;
   prune-maps)
     root="$1"; dry="${2:-}"

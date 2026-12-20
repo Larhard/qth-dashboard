@@ -11,7 +11,7 @@
 #   -Port N              ssh port (or env QTH_DEPLOY_PORT; default 22)
 #   -Identity FILE       ssh private key file (or env QTH_DEPLOY_IDENTITY)
 #   -SshOption OPT,...   extra `ssh -o OPT`, e.g. StrictHostKeyChecking=accept-new
-#   -Root DIR            remote root (or env QTH_DEPLOY_ROOT; default /var/www/qth)
+#   -Root DIR            remote root (or env QTH_DEPLOY_ROOT; default /home/qth)
 #   -Web                 build the planner and switch <root>/web to it atomically
 #   -SkipBuild           with -Web: deploy the existing build\web as it is
 #   -BaseHref PATH       with -Web: base href (default /)
@@ -35,15 +35,15 @@
 #   -DryRun              print what would be done, change nothing
 #
 # Examples:
-#   .\deploy\deploy.ps1 -HostName deploy@qth.example.org -Web
-#   .\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -Subdir v/2026-12-20 -Verify
-#   .\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -CatalogOnly   # maps on GitHub
+#   .\deploy\deploy.ps1 -HostName qth@qth.example.org -Web
+#   .\deploy\deploy.ps1 -HostName qth@qth.example.org -Maps -Subdir v/2026-12-20 -Verify
+#   .\deploy\deploy.ps1 -HostName qth@qth.example.org -Maps -CatalogOnly   # maps on GitHub
 param(
     [string]$HostName = $env:QTH_DEPLOY_HOST,
     [int]$Port = $(if ($env:QTH_DEPLOY_PORT) { [int]$env:QTH_DEPLOY_PORT } else { 22 }),
     [string]$Identity = $env:QTH_DEPLOY_IDENTITY,
     [string[]]$SshOption = @(),
-    [string]$Root = $(if ($env:QTH_DEPLOY_ROOT) { $env:QTH_DEPLOY_ROOT } else { '/var/www/qth' }),
+    [string]$Root = $(if ($env:QTH_DEPLOY_ROOT) { $env:QTH_DEPLOY_ROOT } else { '/home/qth' }),
     [switch]$Web,
     [switch]$SkipBuild,
     [string]$BaseHref = '/',
@@ -113,7 +113,7 @@ try {
     $helperText = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'qth-remote.sh')).Replace("`r`n", "`n")
     $helperLocal = Join-Path $tmp 'qth-remote.sh'
     [IO.File]::WriteAllText($helperLocal, $helperText, (New-Object Text.UTF8Encoding($false)))
-    Invoke-Step 'ssh' ($sshOpts + @($HostName, "mkdir -p '$Root/.deploy' '$Root/releases' '$Root/maps'"))
+    Invoke-Step 'ssh' ($sshOpts + @($HostName, "umask 022 && mkdir -p '$Root/.deploy' '$Root/releases' '$Root/maps'"))
     Invoke-Step 'scp' ($scpOpts + @($helperLocal, "${HostName}:$helper"))
 
     # -- Web planner ----------------------------------------------------------

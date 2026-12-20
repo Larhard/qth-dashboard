@@ -1,4 +1,7 @@
 # Cron alternative to qth-refresh.timer (docs/hosting.md §9, §11).
+# Paths / user = the installation root and its owner (the repo's copy has the
+# defaults); for others render it with deploy/render-server-config.sh
+# (docs/hosting.md §1.1).
 # Install as a system cron file (it names the user, and runs the job in a
 # resource-capped systemd scope, like the timer's caps):
 #   sudo cp deploy/refresh/qth-refresh.cron /etc/cron.d/qth-refresh
@@ -9,6 +12,8 @@
 # cap QTH_DART_OPTS in /etc/qth-refresh.env still applies; ulimit -v does not
 # work for the Dart VM, which reserves a lot of virtual address space).
 SHELL=/bin/bash
-PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/dart/bin
-30 3 * * 1  root  systemd-run --quiet --scope --uid=deploy --gid=deploy -p MemoryHigh=512M -p MemoryMax=768M -p CPUQuota=50\% -p IOWeight=10 -p TasksMax=64 nice -n 15 ionice -c 3 /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /var/log/qth/refresh.log 2>&1
-#30 3 * * 1  deploy  nice -n 15 ionice -c 3 /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /var/log/qth/refresh.log 2>&1
+# cron would give the job root's HOME; Dart keeps its caches in $HOME.
+HOME=/home/qth
+PATH=/home/qth/dart-sdk/bin:/usr/lib/dart/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 3 * * 1  root  systemd-run --quiet --scope --uid=qth --gid=qth -p MemoryHigh=512M -p MemoryMax=768M -p CPUQuota=50\% -p IOWeight=10 -p TasksMax=64 nice -n 15 ionice -c 3 /home/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /home/qth/log/refresh.log 2>&1
+#30 3 * * 1  qth  nice -n 15 ionice -c 3 /home/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /home/qth/log/refresh.log 2>&1

@@ -1,4 +1,8 @@
 # systemd service for the unattended POI pack refresh (docs/hosting.md §9, §11).
+# The paths and User= below are the installation root and its owner. The
+# repo's copy has the defaults; for another root or user, render it with
+# deploy/render-server-config.sh (docs/hosting.md §1.1) instead of editing
+# the paths by hand.
 # Install:
 #   sudo cp deploy/refresh/qth-refresh.service deploy/refresh/qth-refresh.timer /etc/systemd/system/
 #   sudo systemctl daemon-reload && sudo systemctl enable --now qth-refresh.timer
@@ -14,9 +18,15 @@ After=network-online.target
 
 [Service]
 Type=oneshot
-User=deploy
-Group=deploy
-ExecStart=/opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh
+User=qth
+Group=qth
+ExecStart=/home/qth/qth-dashboard/deploy/refresh/qth-refresh.sh
+# HOME = the root, so Dart's own caches (~/.dart-tool, ~/.pub-cache) land in
+# the one writable tree even when the root is not the user's home.
+Environment=HOME=/home/qth
+# The Dart SDK: apt package (/usr/lib/dart/bin) or unpacked into the root
+# (/home/qth/dart-sdk/bin, no root needed); see docs/hosting.md §9.1.
+Environment=PATH=/home/qth/dart-sdk/bin:/usr/lib/dart/bin:/usr/local/bin:/usr/bin:/bin
 # A full refresh can take hours (polite pauses between Overpass queries).
 TimeoutStartSec=12h
 # 75 = the previous run is still going: not an error.
@@ -41,9 +51,18 @@ CPUSchedulingPolicy=batch
 # these caps do not reach: the wrapper passes QTH_DOCKER_LIMITS to docker run,
 # and the unit then needs SupplementaryGroups=docker.)
 
-# Hardening.
+# Hardening. Everything of ours lives in one root, /home/qth (docs/hosting.md §1).
+# The rest of the system is read-only (ProtectSystem=strict). ProtectHome=tmpfs
+# hides every home directory (other users', /root) behind an empty tmpfs;
+# BindPaths= puts only the root back (needed when it is a home directory;
+# harmless otherwise) and ReadWritePaths= makes it writable: git pull, the
+# download cache in the checkout, the pack directory, Dart's caches.
+# Inside the root, what the refresh never writes stays read-only: the ssh
+# keys, the deploy helper and the planner releases ('-' = skip if missing).
 NoNewPrivileges=yes
 PrivateTmp=yes
-ProtectSystem=full
-ProtectHome=read-only
-ReadWritePaths=/opt/qth /var/www/qth/maps
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindPaths=/home/qth
+ReadWritePaths=/home/qth
+ReadOnlyPaths=-/home/qth/.ssh -/home/qth/.deploy -/home/qth/releases

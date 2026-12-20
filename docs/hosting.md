@@ -16,6 +16,7 @@ Everything here is in `deploy/`:
 | `deploy/nginx/qth.conf` | nginx site: HTTPS, the planner, `/maps/`, caching, CORS, CSP |
 | `deploy/deploy.ps1`, `deploy/deploy.sh` | build + upload from your PC over ssh (Windows / Linux) |
 | `deploy/qth-remote.sh` | small helper the deploy scripts copy to the server and run there |
+| `deploy/render-server-config.sh` | renders the nginx site, refresh unit / cron / logrotate / env file for another root, user or domain (§1.1) |
 | `deploy/refresh/` | unattended POI pack refresh on the server: systemd service + timer, cron line, logrotate, failure mail |
 
 `qth.example.org` stands for your domain throughout.
@@ -41,9 +42,13 @@ Everything here is in `deploy/`:
 
 ## 1. Server layout
 
+Everything lives in **one root directory** owned by one unprivileged user.
+The default is the home of a dedicated user `qth`, which keeps it apart from
+the server's other projects; §1.1 shows how to use another root.
+
 ```
-/var/www/qth/
-├── web -> releases/web-20261220-101500    symlink to the live planner (switched atomically)
+/home/qth/                                 the root (mode 711, see 2.2)
+├── web -> releases/web-20261220-101500    symlink to the live planner (switched atomically), served at /
 ├── releases/
 │   ├── web-20261220-101500/               one directory per deploy (newest 2 kept)
 │   └── web-20261218-090000/
@@ -52,9 +57,47 @@ Everything here is in `deploy/`:
 │   └── v/
 │       ├── 2026-12-18/pl-country.mbtiles             files of one publication:
 │       └── 2026-12-20/pl-mountains.mbtiles.part1     never changed, cached forever
-└── .deploy/qth-remote.sh                  deploy helper
-/var/www/letsencrypt/                      certbot webroot (optional, see 2.3)
+├── .deploy/qth-remote.sh                  deploy helper
+├── .ssh/authorized_keys                   your PC's key (deploy login)
+├── qth-dashboard/                         git checkout for the POI refresh (§9, optional)
+│   └── .playgrounds_cache/                its per-country download cache
+├── dart-sdk/                              Dart SDK, if not installed with apt (§9.1, optional)
+└── log/refresh.log                        only with the cron variant of the refresh (§9.1)
+/var/www/letsencrypt/                      certbot webroot, root-owned (optional, see 2.3)
 ```
+
+Only `web/` and `maps/` are reachable over HTTP: nginx's `root` points at
+`web/` and `/maps/` is an `alias` of `maps/`; nothing maps a URL to the root
+itself, so `.ssh`, `.deploy`, the checkout and caches can't be requested
+(and any path with a dot-segment is refused with 404 as well). Nothing in
+the root needs to be writable by nginx.
+
+The certbot webroot stays outside the root, owned by root: certbot writes
+there, and the `qth` user can't plant challenge files for the domain.
+
+### 1.1 Using a different root (e.g. `/var/www/qth`)
+
+The root is one setting everywhere; every other path (`web`, `releases`,
+`maps`, `.deploy`, the checkout, the disk budget) is derived from it:
+
+| where | setting |
+|---|---|
+| deploy scripts (PC) | `--root /var/www/qth` / `-Root /var/www/qth`, or `QTH_DEPLOY_ROOT=/var/www/qth` in the environment |
+| refresh (`/etc/qth-refresh.env`) | `QTH_ROOT=/var/www/qth` (and `QTH_USER=` if the user isn't `qth`) |
+| nginx site, systemd unit, cron line, logrotate | render them: `bash deploy/render-server-config.sh --root /var/www/qth [--user NAME] --domain YOUR.DOMAIN` |
+
+`render-server-config.sh` writes all server-side files (nginx `qth.conf`,
+`qth-refresh.service` / `.timer`, `qth-refresh.cron`, `qth-refresh.logrotate`,
+`qth-refresh.env`) into `./server-config/` for you to review and copy; it
+needs no root and changes nothing else. (systemd and nginx can't take the
+root from a variable in `User=`, `root`, `alias` etc., hence the rendering.)
+With the defaults it reproduces the repository's files unchanged.
+
+For a root outside `/home`: create it as root and hand it to the user
+(`sudo mkdir -p /var/www/qth && sudo chown qth:qth /var/www/qth`); the
+`chmod 711` step of 2.2 is only needed for a home directory (`/var/www` is
+already traversable). Everything else in this page is the same, with
+`/home/qth` read as your root.
 
 **Versioned pack names.** Pack files are cached by browsers and proxies for a
 year (`immutable`) when they are under `/maps/v/`. So never overwrite a file
@@ -76,21 +119,34 @@ sudo apt update
 sudo apt install nginx certbot python3-certbot-nginx
 ```
 
-### 2.2 A deploy user and the directories
-The deploy scripts log in as an ordinary user with an ssh key; they never
-need root and store no password.
+### 2.2 The `qth` user and its home
+The deploy scripts log in as the ordinary user `qth` with an ssh key; they
+never need root and store no password. After this setup, nothing needs root
+except installing the nginx site, certbot and the systemd units.
 ```bash
-sudo adduser --disabled-password --gecos "" deploy
-sudo mkdir -p /var/www/qth/maps /var/www/qth/releases /var/www/letsencrypt
-sudo chown -R deploy:deploy /var/www/qth
-sudo -u deploy mkdir -p ~deploy/.ssh
+sudo adduser --disabled-password --gecos "" qth
+sudo chmod 711 /home/qth                 # nginx may pass through, not list (see below)
+sudo -u qth mkdir -p /home/qth/releases /home/qth/maps /home/qth/.ssh
+sudo -u qth chmod 700 /home/qth/.ssh
 # paste your PC's public key (e.g. C:\Users\you\.ssh\id_ed25519.pub) into:
-sudo -u deploy nano ~deploy/.ssh/authorized_keys
+sudo -u qth nano /home/qth/.ssh/authorized_keys
+sudo mkdir -p /var/www/letsencrypt       # certbot webroot (2.3), root-owned
 ```
-nginx (`www-data`) only reads: the helper unpacks with `umask 022`, so files
-are world-readable. Nothing in `/var/www/qth` needs to be writable by nginx.
+(`/home/qth/web`, the release symlink, appears with the first web deploy.)
 
-On the PC, check `ssh deploy@qth.example.org true` works without a password
+**Why `chmod 711`.** nginx runs as `www-data`, which must pass *through*
+`/home/qth` to reach `web/` and `maps/`. Debian / Ubuntu create homes as
+`750` or `700`, and then every request fails (`404` / `403`, §8). `711` gives
+others only the search (`x`) bit: they can open a path they already know,
+but can't list the home. `.ssh` stays `700` (sshd insists), and the
+helper unpacks with `umask 022`, so the served files are world-readable
+while nothing in the home is writable by nginx. If you prefer not to touch
+the mode, an ACL does the same for nginx alone:
+`sudo setfacl -m u:www-data:x /home/qth` (package `acl`). Neither makes the
+rest of the home reachable over HTTP: nginx only maps URLs to `web/` and
+`maps/` (§1).
+
+On the PC, check `ssh qth@qth.example.org true` works without a password
 prompt (ssh-agent, or a `Host` entry in `~/.ssh/config` with `IdentityFile`).
 
 ### 2.3 Certificate (Let's Encrypt)
@@ -109,10 +165,15 @@ too: `qth.conf` serves `/.well-known/acme-challenge/` from
 `sudo certbot certonly --webroot -w /var/www/letsencrypt -d qth.example.org`.
 
 ### 2.4 Install the site
-From the repository (copy `deploy/nginx/qth.conf` to the server first, e.g.
-`scp deploy/nginx/qth.conf deploy@qth.example.org:`):
+Render the site for your domain (and root, §1.1) on the PC, from the
+repository (Git Bash on Windows), and copy it to the server:
 ```bash
-sed 's/qth\.example\.org/YOUR.DOMAIN/g' ~deploy/qth.conf | sudo tee /etc/nginx/sites-available/qth.conf >/dev/null
+bash deploy/render-server-config.sh --domain YOUR.DOMAIN      # [--root DIR] [--user NAME]
+scp -r server-config qth@YOUR.DOMAIN:
+```
+Then on the server:
+```bash
+sudo cp /home/qth/server-config/qth.conf /etc/nginx/sites-available/qth.conf
 sudo ln -s ../sites-available/qth.conf /etc/nginx/sites-enabled/qth.conf
 sudo rm /etc/nginx/sites-enabled/default        # it also listens on port 80
 sudo nginx -t && sudo systemctl reload nginx
@@ -132,19 +193,20 @@ Options in the file, commented out:
 
 **Planner on a sub-path** (e.g. `https://example.org/qth/` next to another
 site): build with `--base-href /qth/` and, in `qth.conf`, serve it with
-`location /qth/ { alias /var/www/qth/web/; }` instead of `root`. Adjust the
-`map $uri` patterns if `/maps/` moves too.
+`location /qth/ { alias /home/qth/web/; }` instead of `root` (your root's
+`web/`, with the trailing slash). Adjust the `map $uri` patterns if `/maps/`
+moves too.
 
 ## 3. Deploy the web planner
 
 ```powershell
 # Windows (PowerShell, from the repo root; uses the built-in OpenSSH client)
-.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Web
-.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Web -DryRun     # show the steps only
+.\deploy\deploy.ps1 -HostName qth@qth.example.org -Web
+.\deploy\deploy.ps1 -HostName qth@qth.example.org -Web -DryRun     # show the steps only
 ```
 ```bash
 # Linux / macOS / Git Bash
-./deploy/deploy.sh --host deploy@qth.example.org --web
+./deploy/deploy.sh --host qth@qth.example.org --web
 ```
 
 What it does:
@@ -166,12 +228,12 @@ What it does:
 
 **Roll back** to an older release on the server:
 ```bash
-cd /var/www/qth && ls releases/
+cd /home/qth && ls releases/
 ln -sfn releases/web-20261218-090000 web.next && mv -Tf web.next web
 ```
 
 Settings can also come from the environment: `QTH_DEPLOY_HOST`,
-`QTH_DEPLOY_PORT`, `QTH_DEPLOY_ROOT` (default `/var/www/qth`),
+`QTH_DEPLOY_PORT`, `QTH_DEPLOY_ROOT` (default `/home/qth`; §1.1),
 `QTH_DEPLOY_IDENTITY` (a key file).
 
 **Caching.** Flutter's web output has no content hashes in its file names
@@ -202,13 +264,13 @@ dart tool/build_map_catalog.dart --check dist/offline-maps/release/catalog.json
 
 ### 4.2 Upload
 ```powershell
-.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -Subdir v/2026-12-20 -Verify
+.\deploy\deploy.ps1 -HostName qth@qth.example.org -Maps -Subdir v/2026-12-20 -Verify
 ```
 ```bash
-./deploy/deploy.sh --host deploy@qth.example.org --maps --subdir v/2026-12-20 --verify
+./deploy/deploy.sh --host qth@qth.example.org --maps --subdir v/2026-12-20 --verify
 ```
 - Every file of the pack directory except `catalog.json` and
-  `*.package.json` goes to `/var/www/qth/maps/v/2026-12-20/`. Files already
+  `*.package.json` goes to `/home/qth/maps/v/2026-12-20/`. Files already
   on the server with the same size are skipped, so an interrupted upload is
   simply re-run.
 - `-Verify` / `--verify` compares the SHA-256 of every uploaded file on the
@@ -328,10 +390,11 @@ curl -sI https://qth.example.org/ | grep -i content-security-policy
 |---|---|
 | Planner stays on "Loading QTH Planner…" | Open the browser console. "Refused to … because it violates the Content Security Policy": a build that loads CanvasKit from `www.gstatic.com` (deploy with `--local-canvaskit`, the default of the deploy scripts), or an inline-script hash missing from `script-src` (the deploy script prints the hash to add; edit `web/index.html` → new hash). |
 | `canvaskit.wasm` served as `application/octet-stream` | Very old `mime.types`: add `application/wasm wasm;` to the `types` block in `qth.conf`. |
-| Phone: "No catalogue published at this address yet (HTTP 404)" | Wrong address, or `catalog.json` not uploaded (`ls /var/www/qth/maps`). |
+| Phone: "No catalogue published at this address yet (HTTP 404)" | Wrong address, or `catalog.json` not uploaded (`ls /home/qth/maps`). |
 | Phone: "checksum mismatch" for a part | The file on the server differs from the catalogue: re-run the upload with `--verify`; never overwrite files under `v/` (caches keep the old one), publish to a new `v/<date>/` instead. |
 | `206` missing, always `200` | Something in front (CDN / proxy) strips Range, or gzip was enabled for `/maps/`: keep `gzip off` there. |
-| `403 Forbidden` on files | Permissions: `chmod -R a+rX /var/www/qth/maps`. |
+| `404` (planner) or `403` on everything, although the files are there | nginx can't pass through the home directory: `sudo chmod 711 /home/qth` (or `sudo setfacl -m u:www-data:x /home/qth`); check with `sudo -u www-data stat /home/qth/web/index.html`. The nginx error log (`/var/log/nginx/error.log`) says `stat() "/home/qth/web/" failed (13: Permission denied)`. |
+| `403 Forbidden` on some files | Permissions: `chmod -R a+rX /home/qth/maps` (as `qth`). |
 | certbot fails | DNS not pointing at the VPS yet, or port 80 closed in the firewall (`sudo ufw allow 'Nginx Full'`). |
 | Upload asks for a password every step | Set up an ssh key + agent (or `-Identity` / `--identity`). |
 
@@ -357,46 +420,68 @@ Tool details: [playgrounds.md](playgrounds.md).
 > `QTH_REFRESH_CMD="$HOME/fetch_playgrounds --pack all ..."` (same options).
 
 ### 9.1 Install
-As root on the VPS (the refresh runs as the same unprivileged `deploy` user
-that owns `/var/www/qth`):
+The refresh runs as the same unprivileged `qth` user that owns the root,
+from a checkout inside it. As `qth`:
 ```bash
-sudo apt install dart            # Dart SDK, ≈ 0.5 GB (Google's apt repo: see dart.dev/get-dart)
-sudo mkdir -p /opt/qth && sudo chown deploy:deploy /opt/qth
-sudo -u deploy git clone --depth 1 https://github.com/Larhard/qth-dashboard.git /opt/qth/qth-dashboard
-sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.env.example /etc/qth-refresh.env
-sudo nano /etc/qth-refresh.env            # paths, disk budget, the refresh command
+sudo -u qth git clone --depth 1 https://github.com/Larhard/qth-dashboard.git /home/qth/qth-dashboard
+```
+The **Dart SDK** (≈ 0.5 GB), either way:
+- with apt, as root: `sudo apt install dart` after adding Google's apt
+  repository (dart.dev/get-dart); it lands in `/usr/lib/dart/bin`;
+- or without root, unpacked into the home (counts against the disk budget):
+  download the Linux x64 SDK zip from dart.dev/get-dart/archive and
+  `sudo -u qth unzip -q dartsdk-linux-x64-release.zip -d /home/qth`
+  (gives `/home/qth/dart-sdk/bin/dart`).
+
+The unit and the cron line put both `/home/qth/dart-sdk/bin` and
+`/usr/lib/dart/bin` on `PATH`.
+
+Then, as root, the settings file and the schedule. The files below are the
+repository's (written for root `/home/qth`, user `qth`); for another root or
+user use the rendered ones from `server-config/` instead (§1.1):
+```bash
+cd /home/qth/qth-dashboard/deploy/refresh
+sudo cp qth-refresh.env.example /etc/qth-refresh.env
+sudo nano /etc/qth-refresh.env            # QTH_ROOT, disk budget, the refresh command
 ```
 Runner (`QTH_REFRESH_MODE`):
-- **`local`** (default): the Dart SDK on the `deploy` user's `PATH`
-  (≈ 0.5 GB). No Docker needed.
+- **`local`** (default): the Dart SDK above. No Docker needed.
 - **`docker`**: the official `dart:stable` image (≈ 0.8 GB, pulled once).
-  Needs Docker, `sudo usermod -aG docker deploy` (root-equivalent!) and
+  Needs Docker, `sudo usermod -aG docker qth` (root-equivalent!) and
   `SupplementaryGroups=docker` in the unit. The unit's caps don't reach the
   container, so the wrapper passes `QTH_DOCKER_LIMITS` (`--memory 768m
   --cpus 0.5`) to `docker run`.
 
-Then schedule it, **systemd timer** (preferred):
+Schedule it, **systemd timer** (preferred):
 ```bash
-cd /opt/qth/qth-dashboard/deploy/refresh
 sudo cp qth-refresh.service qth-refresh.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now qth-refresh.timer
 ```
-or **cron** (a system cron file; the job still runs as `deploy`, inside a
-resource-capped `systemd-run` scope):
+or **cron** (a system cron file; the job still runs as `qth`, inside a
+resource-capped `systemd-run` scope; it logs to `/home/qth/log/refresh.log`):
 ```bash
-sudo mkdir -p /var/log/qth && sudo chown deploy:deploy /var/log/qth
-sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.logrotate /etc/logrotate.d/qth-refresh
-sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.cron /etc/cron.d/qth-refresh
+sudo -u qth mkdir -p /home/qth/log
+sudo cp qth-refresh.logrotate /etc/logrotate.d/qth-refresh
+sudo cp qth-refresh.cron /etc/cron.d/qth-refresh
 ```
+
+**Sandbox.** The unit runs with `ProtectSystem=strict` (the whole system
+read-only) and `ProtectHome=tmpfs` (every home directory hidden), then
+binds back only the root (`BindPaths=` + `ReadWritePaths=/home/qth`), with
+`.ssh`, `.deploy` and `releases/` inside it read-only: a misbehaving
+refresh can write its checkout, cache and packs, but not your ssh keys, the
+deploy helper or the planner. `HOME` is set to the root, so Dart's own
+caches stay inside it too.
 
 What a run does (`deploy/refresh/qth-refresh.sh`):
 1. Takes a lock: a second run while one is going exits with 75 (skipped,
    not an error).
 2. **Disk guard:** before writing anything, refuses with exit 3 if the pack
-   file system has less than `QTH_MIN_FREE_MB` (1 GB) free, or if
-   `/var/www/qth` + `/opt/qth` use more than `QTH_BUDGET_MB` (8 GB). The
-   published data stays as it is.
+   file system has less than `QTH_MIN_FREE_MB` (1 GB) free, or if the
+   whole root (`/home/qth`: planner releases, packs, checkout + cache, a Dart
+   SDK unpacked there, Dart's caches, logs; `QTH_BUDGET_PATHS`) uses more
+   than `QTH_BUDGET_MB` (8 GB). The published data stays as it is.
 3. `git pull --ff-only` (turn off with `QTH_GIT_PULL=0`).
 4. Runs the tool with a capped Dart heap (`QTH_DART_OPTS`,
    `--old_gen_heap_size=512`). The example command uses **Overpass only**
@@ -431,12 +516,12 @@ run it daily.
 sudo systemctl start qth-refresh.service      # first run: every country (hours); returns when done
 systemctl status qth-refresh.service          # last result
 systemctl list-timers qth-refresh.timer       # next run
-journalctl -u qth-refresh.service -n 100      # log (cron: /var/log/qth/refresh.log)
-ls -l /var/www/qth/maps/v/                    # pack files
+journalctl -u qth-refresh.service -n 100      # log (cron: /home/qth/log/refresh.log)
+ls -l /home/qth/maps/v/                       # pack files
 curl -s https://qth.example.org/maps/catalog.json | head -c 600
 ```
 The first run fetches every country and is the slow one. Its per-country
-cache lives in the checkout (`/opt/qth/qth-dashboard/.playgrounds_cache`),
+cache lives in the checkout (`/home/qth/qth-dashboard/.playgrounds_cache`),
 so an interrupted run resumes.
 
 **Failure notification (optional).** Install
@@ -490,16 +575,17 @@ cheap to serve, and let GitHub carry the big files.
 |---|---|
 | Planner: 2 releases × ≈ 120 MB | ≈ 0.25 GB |
 | POI packs incl. superseded versions in their grace period | ≈ 0.05 GB |
-| Refresh: Dart SDK (or `dart:stable` image) | ≈ 0.5 GB (0.8 GB) |
-| Refresh: repo checkout + Overpass cache | ≈ 0.3 GB |
-| Logs (journal share, or `refresh.log` rotated, 6 months) | < 0.05 GB |
+| Refresh: Dart SDK (`/usr/lib/dart` or `/home/qth/dart-sdk`; or the `dart:stable` image) | ≈ 0.5 GB (0.8 GB) |
+| Refresh: checkout + Overpass cache (`/home/qth/qth-dashboard`) | ≈ 0.3 GB |
+| Logs (journal share, or `/home/qth/log/refresh.log` rotated, 6 months) | < 0.05 GB |
 | **Total (recommended setup)** | **≈ 1.2 GB** |
 | *Optional: map files on the VPS, one version* | *+ 3.4 GB → ≈ 4.6 GB* |
 | *…while uploading a new map version (old + new)* | *+ 3.4 GB → ≈ 8 GB peak* |
 
-The refresh's disk guard refuses to run when `/var/www/qth` + `/opt/qth`
-exceed 8 GB or less than 1 GB is free; the deploy scripts refuse uploads
-that would leave less than 1 GB free.
+The refresh's disk guard refuses to run when the whole root (`/home/qth`,
+including a Dart SDK unpacked there) exceeds 8 GB or less than 1 GB is
+free; the deploy scripts refuse uploads that would leave less than 1 GB
+free.
 
 **Publishing a new map version in this setup** (on the PC):
 ```powershell
@@ -510,7 +596,7 @@ curl.exe -fo dist\offline-maps\release\catalog.json https://qth.example.org/maps
 # 3. Upload the map files (only) to the GitHub release.
 gh release upload offline-maps --repo Larhard/qth-dashboard --clobber dist\offline-maps\release\pl-mountains.mbtiles*
 # 4. Publish the catalogue on the VPS.
-.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -CatalogOnly
+.\deploy\deploy.ps1 -HostName qth@qth.example.org -Maps -CatalogOnly
 ```
 Don't publish the catalogue while the refresh is running
 (`systemctl is-active qth-refresh.service`), or one of the two updates is
