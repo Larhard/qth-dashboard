@@ -5,6 +5,7 @@ import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_hit.dart';
 import 'package:qth_dashboard/planner/planner_controller.dart';
 import 'package:qth_dashboard/planner/planner_gpx.dart';
+import 'package:qth_dashboard/services/gugik_tiles.dart';
 import 'package:qth_dashboard/utils/gpx_utils.dart';
 
 import 'planner_test_support.dart';
@@ -88,6 +89,21 @@ void main() {
       expect(PlannerController(data: data()).tiles, PlannerTiles.basemap);
       expect(PlannerTiles.basemap.showBasemap, isTrue);
       expect(PlannerTiles.topo.tiles.attribution, contains('OpenTopoMap'));
+    });
+
+    test('GUGiK aerial photo: persisted, attributed, basemap kept underneath', () {
+      final c = PlannerController(data: data());
+      c.setTiles(PlannerTiles.ortho);
+      expect(GetStorage().read<String>(PlannerController.tilesKey), 'ortho');
+      final again = PlannerController(data: data());
+      expect(again.tiles, PlannerTiles.ortho);
+      expect(again.tiles.tiles, GugikOrtho.tiles);
+      expect(again.tiles.tiles.attribution, GugikOrtho.attribution);
+      // Outside Poland the server sends no image → the basemap shows through.
+      expect(PlannerTiles.ortho.showBasemap, isTrue);
+      expect(PlannerTiles.ortho.label, 'Poland – aerial photo (GUGiK)');
+      expect(PlannerTiles.ortho.shortLabel.length, lessThan(PlannerTiles.ortho.label.length));
+      expect(PlannerTiles.osm.shortLabel, PlannerTiles.osm.label);
     });
   });
 

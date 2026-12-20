@@ -31,13 +31,19 @@ String gpxFileName(DateTime now) =>
 
 /// Saves [gpx]: a browser download on web, a save dialog on desktop.
 /// Returns false if the user cancelled the desktop dialog.
-Future<bool> saveGpxFile(String gpx, String name) async {
-  final file = XFile.fromData(Uint8List.fromList(utf8.encode(gpx)), mimeType: 'application/gpx+xml', name: name);
+Future<bool> saveGpxFile(String gpx, String name) =>
+    saveTextFile(gpx, name, mimeType: 'application/gpx+xml', typeGroups: _gpxTypes);
+
+/// Saves UTF-8 [text] as [name]: a browser download on web, a save dialog on
+/// desktop. Returns false if the user cancelled the desktop dialog.
+Future<bool> saveTextFile(String text, String name,
+    {required String mimeType, required List<XTypeGroup> typeGroups}) async {
+  final file = XFile.fromData(Uint8List.fromList(utf8.encode(text)), mimeType: mimeType, name: name);
   if (kIsWeb) {
     await file.saveTo(name); // anchor download with this file name
     return true;
   }
-  final loc = await getSaveLocation(suggestedName: name, acceptedTypeGroups: _gpxTypes);
+  final loc = await getSaveLocation(suggestedName: name, acceptedTypeGroups: typeGroups);
   if (loc == null) return false;
   await file.saveTo(loc.path);
   return true;

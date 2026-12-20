@@ -1,13 +1,16 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/planner/planner_data.dart';
+import 'package:qth_dashboard/refdata/basemap.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 
@@ -62,4 +65,34 @@ class FakePlannerData implements PlannerData {
 
   @override
   void unload(PoiCategory c) => unloads.add(c);
+}
+
+class _Bundle extends CachingAssetBundle {
+  final Map<String, Uint8List> files;
+  _Bundle(this.files);
+  @override
+  Future<ByteData> load(String key) async => ByteData.sublistView(files[key]!);
+}
+
+/// A one-square bundled basemap (no assets).
+BasemapStore fakeBasemapStore() {
+  final bin = encodeBasemap([
+    BasemapSourceLayer(kind: BasemapKind.land, minZoom: 0, maxZoom: 255, scale: 10000, features: [
+      BasemapSourceFeature([
+        [10, 45, 25, 45, 25, 55, 10, 55]
+      ]),
+    ]),
+  ]);
+  return BasemapStore(
+    bundle: _Bundle({
+      'bm/manifest.json': utf8.encode(jsonEncode({
+        'files': [
+          {'file': 'w.bin', 'minZoom': 0, 'maxZoom': 255}
+        ]
+      })),
+      'bm/w.bin': bin,
+    }),
+    assetDir: 'bm/',
+    decodeInBackground: false,
+  );
 }

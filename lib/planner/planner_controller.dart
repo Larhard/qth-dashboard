@@ -15,6 +15,7 @@ import '../map/poi_source.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
+import '../services/gugik_tiles.dart';
 import '../services/waypoint_service.dart';
 import '../utils/gpx_utils.dart';
 import 'planner_data.dart';
@@ -45,19 +46,29 @@ Map<String, double> encodePlannerView(PlannerView v) => {'lat': v.lat, 'lon': v.
 enum PlannerTiles {
   osm('OpenStreetMap'),
   topo('OpenTopoMap'),
+  ortho('Poland – aerial photo (GUGiK)', short: 'Aerial photo (PL)'),
   basemap('Basemap only (offline)');
 
+  /// Menu text.
   final String label;
-  const PlannerTiles(this.label);
+  final String? _short;
+  const PlannerTiles(this.label, {String? short}) : _short = short;
+
+  /// Toolbar text (long labels shortened so the toolbar fits).
+  String get shortLabel => _short ?? label;
 
   MapTiles get tiles => switch (this) {
         PlannerTiles.osm => OnlineTiles.osm,
         PlannerTiles.topo => OnlineTiles.openTopoMap,
+        PlannerTiles.ortho => GugikOrtho.tiles,
         PlannerTiles.basemap => const NoTiles(),
       };
 
-  /// The bundled vector basemap is drawn only without online tiles.
-  bool get showBasemap => this == PlannerTiles.basemap;
+  /// The bundled vector basemap is drawn without online tiles, and under the
+  /// GUGiK aerial photo: it covers Poland only — outside, the server answers
+  /// with an XML error page that flutter_map cannot decode; such tiles are
+  /// simply not drawn (no errorImage), so the basemap shows through.
+  bool get showBasemap => this == PlannerTiles.basemap || this == PlannerTiles.ortho;
 }
 
 class PlannerController extends ChangeNotifier {

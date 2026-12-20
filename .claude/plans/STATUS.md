@@ -30,7 +30,8 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density (36 px) / label halo | done, verified (58 tests); desktop cell size not tuned by eye yet |
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto; several maps, one active) | done, verified (51 tests; APK 81.2 MB per report) |
 | S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | done, verified |
-| P2 | Planner: GUGiK aerial layer + activation import/export buttons | **in progress** |
+| P2 | Planner: GUGiK aerial layer + activation import/export + licences page | done, verified |
+| T/R | Tester + 6 reviewers on master..feature/map | **in progress** |
 | D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
 
 ## Next steps (in order)

@@ -17,11 +17,13 @@ import 'planner/planner_app.dart';
 import 'planner/planner_controller.dart';
 import 'planner/planner_data.dart';
 import 'services/activation_service.dart';
+import 'services/data_licence_registry.dart';
 import 'services/reference_service.dart';
 import 'services/waypoint_service.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  registerDataLicences(); // map / data credits on the licences page (More menu)
   // Right-click on the map adds a waypoint instead of the browser menu.
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await GetStorage.init(); // localStorage on web

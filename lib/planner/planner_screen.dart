@@ -21,6 +21,7 @@ import '../models/poi_hit.dart';
 import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
 import '../theme/palette.dart';
+import 'planner_activations.dart';
 import 'planner_controller.dart';
 import 'planner_gpx.dart';
 import 'planner_search.dart';
@@ -30,7 +31,11 @@ import 'poi_details.dart';
 class PlannerScreen extends StatefulWidget {
   final PlannerController controller;
   final BasemapStore? basemapStore;
-  const PlannerScreen({super.key, required this.controller, this.basemapStore});
+
+  /// Activation import / export file access (tests inject fakes).
+  final PlannerActivationIo activationIo;
+  const PlannerScreen(
+      {super.key, required this.controller, this.basemapStore, this.activationIo = const PlannerActivationIo()});
 
   @override
   State<PlannerScreen> createState() => _PlannerScreenState();
@@ -202,6 +207,24 @@ class _PlannerScreenState extends State<PlannerScreen> {
     }
   }
 
+  // ── Activations ───────────────────────────────────────────────────────────
+
+  void _onMore(_More m) => switch (m) {
+        _More.importActivations =>
+          importActivations(context, dayMode: c.dayMode, io: widget.activationIo, snack: _safeSnack),
+        _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
+        _More.licences => showLicensePage(
+            context: context,
+            applicationName: 'QTH Planner',
+            applicationLegalese: 'Map and data credits (OpenStreetMap, OpenTopoMap, GUGiK, '
+                'Natural Earth, GeoNames, ham programs) are listed with the package licences.',
+          ),
+      };
+
+  void _safeSnack(String text) {
+    if (mounted) _snack(text);
+  }
+
   // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
@@ -248,6 +271,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 icon: const Icon(Icons.download_outlined),
                 onPressed: _saveGpx,
               ),
+              _MoreMenu(dayMode: c.dayMode, onSelected: _onMore),
               IconButton(
                 tooltip: c.dayMode ? 'Night mode (red)' : 'Day mode',
                 icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
@@ -395,6 +419,45 @@ class _ShowMenu extends StatelessWidget {
   }
 }
 
+enum _More {
+  importActivations('Import activations (ADIF / backup)…', Icons.upload_file_outlined),
+  exportActivations('Export activations…', Icons.save_alt_outlined),
+  licences('Licences & data credits', Icons.info_outline);
+
+  final String label;
+  final IconData icon;
+  const _More(this.label, this.icon);
+}
+
+/// Overflow menu: activation log import / export, licences + data credits.
+class _MoreMenu extends StatelessWidget {
+  final bool dayMode;
+  final ValueChanged<_More> onSelected;
+  const _MoreMenu({required this.dayMode, required this.onSelected});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    return PopupMenuButton<_More>(
+      key: const ValueKey('planner_more_menu'),
+      tooltip: 'Activations import / export, licences',
+      icon: Icon(Icons.more_vert, color: p.textSecondary),
+      onSelected: onSelected,
+      itemBuilder: (_) => [
+        for (final m in _More.values)
+          PopupMenuItem(
+            value: m,
+            child: Row(children: [
+              Icon(m.icon, color: p.textSecondary, size: 20),
+              const SizedBox(width: 12),
+              Flexible(child: Text(m.label, style: TextStyle(color: p.textPrimary))),
+            ]),
+          ),
+      ],
+    );
+  }
+}
+
 class _TilesMenu extends StatelessWidget {
   final PlannerController controller;
   const _TilesMenu({required this.controller});
@@ -416,7 +479,7 @@ class _TilesMenu extends StatelessWidget {
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.layers_outlined, color: p.textSecondary),
           const SizedBox(width: 6),
-          Text(controller.tiles.label, style: TextStyle(color: p.textSecondary, fontSize: 13)),
+          Text(controller.tiles.shortLabel, style: TextStyle(color: p.textSecondary, fontSize: 13)),
           Icon(Icons.arrow_drop_down, color: p.textSecondary),
         ]),
       ),

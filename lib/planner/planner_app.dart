@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../map/basemap_layer.dart';
 import '../theme/palette.dart';
+import 'planner_activations.dart';
 import 'planner_controller.dart';
 import 'planner_screen.dart';
 
@@ -15,7 +16,11 @@ class PlannerApp extends StatelessWidget {
   /// Test hook: basemap loader for "Basemap only" (defaults to the bundled one).
   final BasemapStore? basemapStore;
 
-  const PlannerApp({super.key, required this.controller, this.basemapStore});
+  /// Test hook: activation import / export file access.
+  final PlannerActivationIo activationIo;
+
+  const PlannerApp(
+      {super.key, required this.controller, this.basemapStore, this.activationIo = const PlannerActivationIo()});
 
   @override
   Widget build(BuildContext context) {
@@ -25,7 +30,7 @@ class PlannerApp extends StatelessWidget {
         title: 'QTH Planner',
         debugShowCheckedModeBanner: false,
         theme: plannerTheme(controller.dayMode),
-        home: PlannerScreen(controller: controller, basemapStore: basemapStore),
+        home: PlannerScreen(controller: controller, basemapStore: basemapStore, activationIo: activationIo),
       ),
     );
   }
