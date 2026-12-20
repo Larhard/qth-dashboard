@@ -6,20 +6,26 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/config/tuning.dart';
+import 'package:qth_dashboard/map/activation_zone.dart';
 import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/city.dart';
+import 'package:qth_dashboard/models/ham_ref.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_hit.dart';
 import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/planner/planner_app.dart';
 import 'package:qth_dashboard/planner/planner_controller.dart';
 import 'package:qth_dashboard/planner/poi_details.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
+import 'package:qth_dashboard/services/activation_zone_service.dart';
+import 'package:qth_dashboard/refdata/summit_zones.dart';
 import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
 
 import 'planner_test_support.dart';
+import 'zone_fixtures.dart';
 
 class _Bundle extends CachingAssetBundle {
   final Map<String, Uint8List> files;
@@ -56,7 +62,7 @@ void main() {
   late PlannerController controller;
   late FakePlannerData data;
 
-  Future<void> pumpPlanner(WidgetTester tester) async {
+  Future<void> pumpPlanner(WidgetTester tester, {ActivationZoneService? zoneService}) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -80,7 +86,10 @@ void main() {
       referenceDate: DateTime(2026, 11, 9),
     );
     controller = PlannerController(data: data);
-    await tester.pumpWidget(PlannerApp(controller: controller, basemapStore: _basemap()));
+    await tester.pumpWidget(PlannerApp(
+        controller: controller,
+        basemapStore: _basemap(),
+        zoneService: zoneService ?? ActivationZoneService(summits: SummitZones((_) async => null))));
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
@@ -126,6 +135,34 @@ void main() {
     expect(find.byType(PlannerPoiDetails), findsNothing); // sheet closed
     expect(find.text('Waypoints (1)'), findsOneWidget);
     expect(find.text('SP/BZ-005 Turbacz'), findsOneWidget);
+  });
+
+  testWidgets('selected summit: zone drawn while selected, removed when the selection clears', (tester) async {
+    final files = summitFixtureFiles();
+    await pumpPlanner(tester,
+        zoneService: ActivationZoneService(
+            summits: SummitZones((n) async => files[n]),
+            parks: ParkBoundaryOnline(isOnline: () async => false, cache: MemoryParkCache())));
+    QthMap map() => tester.widget<QthMap>(find.byType(QthMap));
+    expect(map().zone, isNull);
+    await tester.enterText(find.byKey(const ValueKey('planner_search')), 'sp/bz-005');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await settle(tester);
+    expect(find.byType(PlannerPoiDetails), findsOneWidget);
+    expect(controller.selectedPoi, isNotNull);
+    expect(map().zone, isNull, reason: 'SP/BZ-005 has no zone in the fixture: nothing drawn');
+    Navigator.of(tester.element(find.byType(PlannerPoiDetails))).pop();
+    await settle(tester);
+
+    controller.selectPoi(PoiHit.ref(
+        PoiCategory.sota, const HamRef(ref: 'SP/TA-001', name: 'T', lat: 49.2, lon: 19.9), 49.2, 19.9));
+    await settle(tester);
+    expect(map().zone?.source, ZoneSource.summit);
+    expect(find.byType(ActivationZoneLayer), findsOneWidget);
+    controller.selectPoi(null);
+    await settle(tester);
+    expect(map().zone, isNull);
+    expect(find.byType(ActivationZoneLayer), findsNothing);
   });
 
   testWidgets('search by name opens the details; no match shows a message', (tester) async {

@@ -24,6 +24,7 @@ import '../models/poi_hit.dart';
 import '../models/poi_user_data.dart';
 import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
+import '../services/activation_zone_service.dart';
 import '../theme/palette.dart';
 import '../widgets/activation_filter_chip.dart'
     show RatingFilterChip, ratingFilterIcon, ratingFilterMenuItems, ratingFilterTooltip;
@@ -50,7 +51,11 @@ class PlannerScreen extends StatefulWidget {
       required this.controller,
       this.basemapStore,
       this.activationIo = const PlannerActivationIo(),
-      this.openLink});
+      this.openLink,
+      this.zoneService});
+
+  /// Loads the selected POI's activation zone (default: the app's service).
+  final ActivationZoneService? zoneService;
 
   @override
   State<PlannerScreen> createState() => _PlannerScreenState();
@@ -73,14 +78,26 @@ class _PlannerScreenState extends State<PlannerScreen> {
   // Save the map view right away when the tab is hidden / closed.
   late final _lifecycle = AppLifecycleListener(onHide: c.flushView, onInactive: c.flushView);
 
+  /// The selected POI's estimated activation zone, following
+  /// [PlannerController.selectedPoi] (set while its details sheet is open).
+  late final ZoneSelection _zone = ZoneSelection(service: widget.zoneService);
+
   @override
   void initState() {
     super.initState();
     _lifecycle; // create the listener
+    c.addListener(_syncZone);
+  }
+
+  void _syncZone() {
+    final sel = c.selectedPoi;
+    if (!identical(sel, _zone.hit)) _zone.select(sel);
   }
 
   @override
   void dispose() {
+    c.removeListener(_syncZone);
+    _zone.dispose();
     _lifecycle.dispose();
     c.flushView();
     _map.dispose();
@@ -135,7 +152,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
   /// The phone's detail sheet (rules, points, reference link) + "Add as waypoint".
   void _showPoi(PoiHit hit) {
     c.selectPoi(hit);
-    showPlannerPoiDetails(context, hit: hit, dayMode: c.dayMode, onAddWaypoint: () {
+    showPlannerPoiDetails(context, hit: hit, dayMode: c.dayMode, zone: _zone, onAddWaypoint: () {
       c.addPoi(hit);
       _openPanel();
     }, onShowPlaygrounds: (_, r) {
@@ -382,7 +399,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
               onPointerUp: _onPointerUp,
               child: ValueListenableBuilder<int>(
                 valueListenable: _act.revision,
-                builder: (_, rev, __) => QthMap(
+                builder: (_, rev, __) => ValueListenableBuilder<ZoneState>(
+                  valueListenable: _zone,
+                  builder: (_, zone, __) => QthMap(
                   dayMode: c.dayMode,
                   controller: _map,
                   initialCenter: LatLng(_startView.lat, _startView.lon),
@@ -410,6 +429,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     _openPanel();
                   },
                   onLongPress: _addAt,
+                  zone: zone.shape,
+                ),
                 ),
               ),
             ),

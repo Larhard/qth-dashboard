@@ -10,6 +10,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
+import '../map/activation_zone.dart' show ZoneSource;
 import '../map/basemap_layer.dart' show BasemapStore;
 import '../map/map_projection.dart' show zoomToShowRadius;
 import '../map/map_tiles.dart';
@@ -21,6 +22,7 @@ import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
 import '../services/activation_service.dart';
+import '../services/activation_zone_service.dart';
 import '../services/anchor_service.dart';
 import '../services/city_service.dart';
 import '../services/gugik_tiles.dart';
@@ -216,6 +218,9 @@ class MapScreen extends StatefulWidget {
   /// browser via url_launcher.
   final Future<bool> Function(Uri url)? openLink;
 
+  /// Loads the selected POI's activation zone (default: the app's service).
+  final ActivationZoneService? zoneService;
+
   const MapScreen({
     super.key,
     required this.position,
@@ -228,6 +233,7 @@ class MapScreen extends StatefulWidget {
     this.basemapStore,
     this.loadTiles,
     this.openLink,
+    this.zoneService,
   });
 
   @override
@@ -251,6 +257,9 @@ class _MapScreenState extends State<MapScreen> {
   MapSource _source = MapSource.basemap;
   bool _fileAvailable = false;
   MapTiles _tiles = const NoTiles();
+
+  /// The selected POI's estimated activation zone (while its sheet is open).
+  late final ZoneSelection _zone = ZoneSelection(service: widget.zoneService);
 
   late final LatLng _initialCenter;
   late final double _initialZoom;
@@ -293,6 +302,7 @@ class _MapScreenState extends State<MapScreen> {
     // P11: free the detailed basemap levels (the overview level stays for the dashboard).
     (widget.basemapStore ?? BasemapStore.instance).trim();
     _controller.dispose();
+    _zone.dispose();
     super.dispose();
   }
 
@@ -592,6 +602,7 @@ class _MapScreenState extends State<MapScreen> {
       );
 
   Future<void> _onTapPoi(PoiHit h) async {
+    _zone.select(h);
     final go = await showModalBottomSheet<bool>(
       context: context,
       backgroundColor: Colors.transparent,
@@ -606,6 +617,7 @@ class _MapScreenState extends State<MapScreen> {
                   hit: h, dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
                   coordFormat: widget.coordFormat, locatorType: widget.locatorType,
                   bottomInset: RefDetailSheet.floatingActionInset,
+                  zone: _zone,
                   onShowPlaygrounds: (hits, r) {
                     Navigator.pop(sheetCtx, false);
                     _showPlaygroundsAround(h.lat, h.lon, r);
@@ -629,7 +641,9 @@ class _MapScreenState extends State<MapScreen> {
         ],
       ),
     );
-    if (go == true && mounted) _navigate(h.label, h.lat, h.lon);
+    if (!mounted) return;
+    if (identical(_zone.hit, h)) _zone.select(null);
+    if (go == true) _navigate(h.label, h.lat, h.lon);
   }
 
   void _navigate(String name, double lat, double lon) {
@@ -778,7 +792,8 @@ class _MapScreenState extends State<MapScreen> {
   /// OSM-derived POIs (playgrounds) shown.
   VoidCallback? _attributionTap() {
     final url = attributionLinkFor(mapAttributionText(_tiles.attribution,
-        osmPoi: _selected.any((c) => c.isOsmDerived && _sources[c] != null)));
+        osmPoi: _selected.any((c) => c.isOsmDerived && _sources[c] != null) ||
+            _zone.value.shape?.source == ZoneSource.park));
     if (url == null) return null;
     return () => (widget.openLink ?? _openExternal)(url);
   }
@@ -857,7 +872,9 @@ class _MapScreenState extends State<MapScreen> {
           child: Stack(children: [
             ValueListenableBuilder<int>(
               valueListenable: ActivationService.instance.revision,
-              builder: (context, rev, _) => QthMap(
+              builder: (context, rev, _) => ValueListenableBuilder<ZoneState>(
+                valueListenable: _zone,
+                builder: (context, zone, _) => QthMap(
                 dayMode: widget.dayMode,
                 controller: _controller,
                 initialCenter: _initialCenter,
@@ -880,6 +897,8 @@ class _MapScreenState extends State<MapScreen> {
                   logRevision: ActivationService.instance.logRevision,
                   favouritesRevision: ActivationService.instance.favouritesRevision,
                 ),
+                zone: zone.shape,
+              ),
               ),
             ),
             Positioned(

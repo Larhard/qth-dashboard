@@ -11,6 +11,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:qth_dashboard/config/tuning.dart';
+import 'package:qth_dashboard/map/activation_zone.dart';
 import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/map_tiles.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
@@ -20,12 +21,16 @@ import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
+import 'package:qth_dashboard/refdata/summit_zones.dart';
 import 'package:qth_dashboard/screens/map_screen.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
+import 'package:qth_dashboard/services/activation_zone_service.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
 import 'package:qth_dashboard/utils/formatting.dart';
 import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
+
+import 'zone_fixtures.dart';
 
 class _Bundle extends CachingAssetBundle {
   final Map<String, Uint8List> files;
@@ -155,6 +160,7 @@ void main() {
       Future<MapTiles?> Function()? loadTiles,
       BasemapStore? store,
       Future<bool> Function(Uri url)? openLink,
+      ActivationZoneService? zoneService,
       bool dayMode = true}) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
@@ -180,6 +186,7 @@ void main() {
                               basemapStore: store ?? _store(),
                               loadTiles: loadTiles ?? () async => null,
                               openLink: openLink,
+                              zoneService: zoneService,
                             )));
               },
               child: const Text('open'),
@@ -312,6 +319,51 @@ void main() {
     expect(active.lat, closeTo(summit.latitude, 1e-9));
     expect(result(), isTrue);
     expect(find.byType(MapScreen), findsNothing);
+  });
+
+  testWidgets('selecting a summit draws its zone (night: pure red); closing the sheet removes it', (tester) async {
+    final files = summitFixtureFiles();
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data,
+        position: _pos(summit.latitude, summit.longitude),
+        dayMode: false,
+        zoneService: ActivationZoneService(summits: SummitZones((n) async => files[n])));
+    expect(map(tester).zone, isNull);
+
+    await tapMapCentre(tester);
+    expect(find.text('Navigate here'), findsOneWidget);
+    final zone = map(tester).zone;
+    expect(zone, isNotNull);
+    expect(zone!.source, ZoneSource.summit);
+    expect(zone.capped, isTrue);
+    expect(find.byType(ActivationZoneLayer), findsOneWidget);
+    final c = ActivationZoneLayer.colors(PoiCategory.sota, false);
+    expect(c.border.g + c.border.b + c.fill.g + c.fill.b, 0);
+    final sheetList = find.descendant(of: find.byType(RefDetailSheet), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('zoneMapText')), 150, scrollable: sheetList);
+    expect(find.byKey(const ValueKey('zoneMapText')), findsOneWidget);
+    expect(find.textContaining('from elevation data'), findsOneWidget);
+    expect(find.textContaining('extends beyond the drawn area'), findsOneWidget);
+
+    await tester.tapAt(const Offset(200, 40)); // the sheet's barrier
+    await tester.pumpAndSettle();
+    expect(find.text('Navigate here'), findsNothing);
+    expect(map(tester).zone, isNull);
+    expect(find.byType(ActivationZoneLayer), findsNothing);
+  });
+
+  testWidgets('a summit without bundled zone draws nothing extra', (tester) async {
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data,
+        position: _pos(summit.latitude, summit.longitude),
+        zoneService: ActivationZoneService(summits: SummitZones((_) async => null)));
+    await tapMapCentre(tester);
+    expect(find.text('Navigate here'), findsOneWidget);
+    expect(map(tester).zone, isNull);
+    final sheetList = find.descendant(of: find.byType(RefDetailSheet), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(find.text('Within 25 m vertically of the summit'), 150, scrollable: sheetList);
+    expect(find.text('Within 25 m vertically of the summit'), findsOneWidget, reason: 'the text rule stays');
+    expect(find.byKey(const ValueKey('zoneMapText')), findsNothing);
   });
 
   testWidgets('long press adds a waypoint only after confirming', (tester) async {

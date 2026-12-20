@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../map/basemap_layer.dart';
+import '../services/activation_zone_service.dart' show ActivationZoneService;
 import '../theme/material_theme.dart';
 import '../theme/palette.dart';
 import 'planner_activations.dart';
@@ -20,8 +21,15 @@ class PlannerApp extends StatelessWidget {
   /// Test hook: activation import / export file access.
   final PlannerActivationIo activationIo;
 
+  /// Loads the selected POI's activation zone (tests inject one).
+  final ActivationZoneService? zoneService;
+
   const PlannerApp(
-      {super.key, required this.controller, this.basemapStore, this.activationIo = const PlannerActivationIo()});
+      {super.key,
+      required this.controller,
+      this.basemapStore,
+      this.activationIo = const PlannerActivationIo(),
+      this.zoneService});
 
   @override
   Widget build(BuildContext context) {
@@ -31,7 +39,8 @@ class PlannerApp extends StatelessWidget {
         title: 'QTH Planner',
         debugShowCheckedModeBanner: false,
         theme: plannerTheme(controller.dayMode),
-        home: PlannerScreen(controller: controller, basemapStore: basemapStore, activationIo: activationIo),
+        home: PlannerScreen(
+            controller: controller, basemapStore: basemapStore, activationIo: activationIo, zoneService: zoneService),
       ),
     );
   }

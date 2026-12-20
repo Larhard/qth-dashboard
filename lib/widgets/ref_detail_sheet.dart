@@ -1,15 +1,17 @@
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show ValueListenable, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart' show Position;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../config/ref_sources.dart';
+import '../map/activation_zone.dart' show ZoneSource;
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../refdata/activation_rules.dart';
 import '../refdata/playgrounds.dart' show playgroundSearchRadiusM;
 import '../refdata/ref_links.dart';
+import '../services/activation_zone_service.dart';
 import '../settings/display_settings.dart';
 import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart';
@@ -50,6 +52,10 @@ class RefDetailSheet extends StatelessWidget {
   /// Default: a list sheet.
   final void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds;
 
+  /// The map's zone of the selected POI: adds "On the map: Estimated
+  /// activation zone — <source>" next to the zone rule. Null: no map.
+  final ValueListenable<ZoneState>? zone;
+
   const RefDetailSheet({
     super.key,
     required this.hit,
@@ -60,7 +66,37 @@ class RefDetailSheet extends StatelessWidget {
     required this.locatorType,
     this.bottomInset = 0,
     this.onShowPlaygrounds,
+    this.zone,
   });
+
+  /// The "On the map" line for [s], or null when there is nothing to say
+  /// (no drawable zone; a summit without bundled zone keeps the text rule).
+  static String? zoneMapText(ZoneState s) {
+    final plan = s.plan;
+    if (plan == null) return null;
+    switch (s.status) {
+      case ZoneStatus.none:
+        return null;
+      case ZoneStatus.loading:
+        return plan.source == ZoneSource.park ? 'Looking up the park boundary…' : null;
+      case ZoneStatus.shown:
+        final shape = s.shape!;
+        return switch (shape.source) {
+          ZoneSource.circle => 'Estimated activation zone — ${plan.radiusM.round()} m around the point',
+          ZoneSource.summit => 'Estimated activation zone — from elevation data, approximate (±30 m)'
+              '${shape.capped ? '. The zone extends beyond the drawn area' : ''}'
+              '${shape.uncertainSummit ? '. The listed position may be off' : ''}',
+          ZoneSource.park => 'Estimated activation zone — OSM boundary${s.fromCache ? ' (saved)' : ''}',
+        };
+      case ZoneStatus.unavailable:
+        if (plan.source != ZoneSource.park) return null;
+        return switch (s.reason) {
+          ZoneUnavailable.offline => 'Boundary unavailable — offline',
+          ZoneUnavailable.busy => 'Boundary unavailable — lookup service busy',
+          _ => 'Boundary unavailable — not found in OpenStreetMap',
+        };
+    }
+  }
 
   void _copy(BuildContext ctx, String text) {
     Clipboard.setData(ClipboardData(text: text));
@@ -217,6 +253,17 @@ class RefDetailSheet extends StatelessWidget {
               row('Points', ref.bonus > 0 ? '${ref.points}  (+${ref.bonus} winter bonus)' : '${ref.points}'),
             if (rule != null) ...[
               row('Zone', zoneText(rule)),
+              if (zone != null)
+                ValueListenableBuilder<ZoneState>(
+                  valueListenable: zone!,
+                  builder: (_, s, __) {
+                    final same = s.hit?.ref?.ref == ref.ref && s.hit?.category == hit.category;
+                    final t = same ? zoneMapText(s) : null;
+                    return t == null
+                        ? const SizedBox.shrink()
+                        : KeyedSubtree(key: const ValueKey('zoneMapText'), child: row('On the map', t));
+                  },
+                ),
               row('QSOs needed', rule.minQsos == null
                   ? (rule.verified ? 'No fixed minimum' : 'Check the rules')
                   : '${rule.minQsos}${rule.cumulative ? ' (may be accumulated)' : ''}'),

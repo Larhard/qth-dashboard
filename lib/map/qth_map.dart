@@ -27,6 +27,7 @@ import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
 import '../theme/palette.dart';
+import 'activation_zone.dart';
 import 'basemap_layer.dart';
 import 'map_projection.dart';
 import 'map_tiles.dart';
@@ -82,6 +83,10 @@ class QthMap extends StatefulWidget {
   /// Position, heading, waypoints, active target, MOB, anchor circle.
   final NavOverlay nav;
 
+  /// Estimated activation zone of the selected POI (above the tiles, under
+  /// the POI markers); null = none.
+  final ActivationZoneShape? zone;
+
   /// A single POI was tapped. Distance / bearing are from [NavOverlay.position]
   /// (or from the POI itself — 0 km — when there is no position).
   final ValueChanged<PoiHit>? onTapPoi;
@@ -121,6 +126,7 @@ class QthMap extends StatefulWidget {
     this.activation,
     this.clusterCellPx = MapTuning.clusterCellPx,
     this.nav = const NavOverlay(),
+    this.zone,
     this.onTapPoi,
     this.onTapWaypoint,
     this.onLongPress,
@@ -239,8 +245,8 @@ class _QthMapState extends State<QthMap> {
   Widget build(BuildContext context) {
     final p = Palette.of(widget.dayMode);
     final tiles = _tileLayer();
-    final attribution =
-        mapAttributionText(widget.tiles.attribution, osmPoi: widget.poiSources.any((s) => s.category.isOsmDerived));
+    final attribution = mapAttributionText(widget.tiles.attribution,
+        osmPoi: widget.poiSources.any((s) => s.category.isOsmDerived) || widget.zone?.source == ZoneSource.park);
     // No categories shown → no stale scene may answer taps.
     if (widget.poiSources.isEmpty) _poiHolder.scene = null;
     return FlutterMap(
@@ -263,6 +269,7 @@ class _QthMapState extends State<QthMap> {
       children: [
         if (widget.showBasemap) BasemapVectorLayer(dayMode: widget.dayMode, store: widget.basemapStore),
         if (tiles != null) tiles,
+        if (widget.zone != null) ActivationZoneLayer(shape: widget.zone!, dayMode: widget.dayMode),
         if (widget.poiSources.isNotEmpty)
           PoiLayer(
               sources: widget.poiSources,

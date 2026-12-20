@@ -369,3 +369,51 @@ abstract final class PlaygroundTuning {
   /// Most playgrounds listed by "Playgrounds within X m" / an online lookup.
   static const int nearListMax = 50;
 }
+
+/// Estimated activation zone drawn when a program POI is selected
+/// (`map/activation_zone.dart`, `map/park_boundary.dart`,
+/// `services/activation_zone_service.dart`).
+abstract final class ZoneTuning {
+  /// Points of a radius-zone circle (one ring; 72 = a vertex every 5°).
+  static const int circleSegments = 72;
+
+  /// Fill opacity of the zone (the outline is drawn at full colour). Alpha
+  /// only, so night mode stays pure red.
+  static const double fillAlpha = 0.16;
+
+  /// Outline width (logical px).
+  static const double strokeWidth = 2;
+
+  /// Park boundary lookup (Overpass, only when a park POI is selected and the
+  /// device is connected): server-side `[timeout:]` and the client's total
+  /// wait per endpoint (s). Short — the user is looking at the sheet.
+  static const int parkServerTimeoutS = 15;
+  static const int parkClientTimeoutS = 20;
+
+  /// User-Agent of the park lookup (native; browsers send their own).
+  static const String userAgent = 'QTH-Dashboard park boundary lookup (+https://github.com/Larhard/qth-dashboard)';
+
+  /// Elements tagged with the reference code are searched within this
+  /// distance (m) of the reference point.
+  static const int parkTagSearchM = 30000;
+
+  /// A park found by NAME (no reference tag) must contain the reference point
+  /// or come within this distance (m) of it.
+  static const int parkNameNearM = 1000;
+
+  /// Douglas–Peucker tolerance (m) for drawing a park boundary; doubled until
+  /// the shape has at most [parkMaxPoints] points.
+  static const double parkSimplifyM = 10;
+  static const int parkMaxPoints = 3000;
+
+  /// Boundaries kept on the phone (most recent first) so a park looked up at
+  /// home still shows its outline offline in the field.
+  static const int parkCacheMaxEntries = 30;
+
+  /// A cached boundary older than this is looked up again when online (the
+  /// cached one is kept when that fails).
+  static const Duration parkCacheMaxAge = Duration(days: 180);
+
+  /// Chunk files of the summit-zone data kept parsed (LRU).
+  static const int summitChunkCache = 6;
+}

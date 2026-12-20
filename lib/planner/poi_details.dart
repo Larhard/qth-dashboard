@@ -3,9 +3,11 @@
 /// link — and [CityDetailSheet]) in a bottom sheet, plus "Add as waypoint".
 library;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../models/poi_hit.dart';
+import '../services/activation_zone_service.dart' show ZoneState;
 import '../settings/display_settings.dart';
 import '../theme/palette.dart';
 import '../utils/formatting.dart' show loadSpeedUnit;
@@ -20,6 +22,7 @@ Future<void> showPlannerPoiDetails(
   required bool dayMode,
   required VoidCallback onAddWaypoint,
   void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds,
+  ValueListenable<ZoneState>? zone,
   double maxWidth = 600,
 }) {
   final p = Palette.of(dayMode);
@@ -32,6 +35,7 @@ Future<void> showPlannerPoiDetails(
     builder: (ctx) => PlannerPoiDetails(
       hit: hit,
       dayMode: dayMode,
+      zone: zone,
       onAddWaypoint: () {
         Navigator.pop(ctx);
         onAddWaypoint();
@@ -55,8 +59,16 @@ class PlannerPoiDetails extends StatelessWidget {
   final bool dayMode;
   final VoidCallback onAddWaypoint;
   final void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds;
+
+  /// The map's zone of the selected POI (shown as "On the map: …").
+  final ValueListenable<ZoneState>? zone;
   const PlannerPoiDetails(
-      {super.key, required this.hit, required this.dayMode, required this.onAddWaypoint, this.onShowPlaygrounds});
+      {super.key,
+      required this.hit,
+      required this.dayMode,
+      required this.onAddWaypoint,
+      this.onShowPlaygrounds,
+      this.zone});
 
   @override
   Widget build(BuildContext context) {
@@ -70,7 +82,8 @@ class PlannerPoiDetails extends StatelessWidget {
             coordFormat: loadCoordFormat(),
             locatorType: loadLocatorType(),
             bottomInset: RefDetailSheet.floatingActionInset,
-            onShowPlaygrounds: onShowPlaygrounds)
+            onShowPlaygrounds: onShowPlaygrounds,
+            zone: zone)
         : CityDetailSheet(
             nc: (city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg),
             dayMode: dayMode,
