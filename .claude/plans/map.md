@@ -200,3 +200,17 @@ Hosted as a release asset under the fixed tag `offline-maps`:
   (UTC, YYYYMMDD, stated in preview); drop future dates; never use SIG/SIG_INFO/SOTA_REF/POTA_REF (other station).
   Tolerant header-sniffing CSV readers for SOTA activator log and POTA stats CSV ONLY after a real sample file
   is provided (POTA stats may have counts but no dates → "activated, date unknown" or user picks a date).
+
+## New requests (user, 2026-12-20) — after fix slices F2/F4 land
+### Favourites (slice S11)
+- Mark any program POI as favourite (no date). Filter: a separate "★ Favourites only" toggle next to the
+  "Show: …" activation filter (they combine: e.g. favourites not activated this year). Phone map, Nearby, planner.
+- Map: favourites drawn with a star/marker distinct from the activation ring; hidden POIs excluded from clusters (reuse the activation filtering path).
+- Stored with activations (same per-device store), included in the JSON backup/export (format bump, backward compatible).
+### Notes (slice S11)
+- Free-text note per POI (program refs + cities/ports + playgrounds), edited in the detail sheet; shown in sheet;
+  notes indicator on the map optional; searchable in the planner search; included in backup JSON.
+### Playgrounds (research first, then slice S12)
+- New POI category "Playgrounds" (OSM leisure=playground) to find one near you, ideally inside an activation zone.
+- Detail sheet of a program POI: "Playgrounds within the activation zone / nearby: n (nearest X m)".
+- Open: data size/coverage/delivery (bundled vs downloadable pack vs on-demand) — researcher.
