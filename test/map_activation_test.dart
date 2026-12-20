@@ -8,7 +8,6 @@ import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
-import 'package:qth_dashboard/refdata/poi_cluster.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 import 'package:qth_dashboard/services/poi_service.dart';
 

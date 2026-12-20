@@ -257,10 +257,10 @@ def build_project(path, src, cfg):
         r = QgsSingleBandGrayRenderer(hs.dataProvider(), 1)
         ce = QgsContrastEnhancement(Qgis.DataType.Byte)
         ce.setContrastEnhancementAlgorithm(QgsContrastEnhancement.ContrastEnhancementAlgorithm.StretchAndClipToMinimumMaximum)
-        ce.setMinimumValue(35)
-        ce.setMaximumValue(185)
+        ce.setMinimumValue(25)
+        ce.setMaximumValue(190)
         r.setContrastEnhancement(ce)
-        r.setOpacity(0.6)
+        r.setOpacity(0.45)
         hs.setRenderer(r)
         hs.resampleFilter().setZoomedInResampler(QgsBilinearRasterResampler())
         hs.resampleFilter().setZoomedOutResampler(QgsBilinearRasterResampler())
@@ -422,6 +422,7 @@ def build_project(path, src, cfg):
     labels(wa, [(label('"name"', text(10, '#1d4f8c', italic=True, halo=1.2), Qgis.LabelPlacement.Horizontal,
                        priority=2), 13, None, 'name IS NOT NULL AND $area > 50000')])
     pl = vec('places', 'points', "place IN ('city','town','village','hamlet','suburb','locality','island')")
+    rules(pl, [])  # labels only (no marker; the default renderer would draw random dots)
     pop = 'coalesce(to_int("population"), 0)'
     labels(pl, [
         (label('"name"', text(14, bold=True, halo=2), Qgis.LabelPlacement.OverPoint, 10), 5, 8,

@@ -23,7 +23,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S3 | Shared map widget `lib/map/` (QthMap, basemap/POI/nav layers, night red) | done, verified |
 | S4 | Phone map screen, MBTiles import, online tile sources, start at current location | done (implementer report; full-suite re-run pending) |
 | S8 | Per-reference program links + web-safe detail sheet (`lib/refdata/ref_links.dart`) | done (implementer report) |
-| S5 | Web planner (`lib/main_planner.dart`, `lib/planner/`, web/, reference_service web split, camera restore) | **in progress** |
+| S5 | Web planner (`lib/main_planner.dart`, `lib/planner/`, web/, reference_service web split, camera restore) | done, verified (36 planner tests; web + APK build per report) |
 | S7 | PC tooling for offline map files (`scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | **in progress** |
 | S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | **in progress** |
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto) | **in progress** |
@@ -40,6 +40,12 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 8. Bump version (feature → minor: 1.5.0), build, report. Generate the three map regions (long, background);
    publishing to GitHub Releases needs the user's explicit OK.
 9. Retro agent → proposals to the user.
+
+## Known issues to fix (from slice reports)
+- Planner: SOTA parse blocks the page ~0.9–1.0 s once (options: chunked assets; raw-row accessor on RefTable for search keys).
+- Clustering too dense on desktop (clusterCellPx 20): make cell size per platform/DPR (~32–40 px on web); ~100 ms/frame pans at z5.
+- POI labels low contrast on light OSM tiles (mapLabel near-white) → halo/outline.
+- map_download_service.dart:127 deprecated BytesBuilder export (S6).
 
 ## Open items needing the user
 - Real SOTA/POTA activation export files (for CSV importers), personal data stripped.

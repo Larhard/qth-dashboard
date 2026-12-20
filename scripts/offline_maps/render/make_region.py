@@ -40,6 +40,7 @@ COP_DEM = ('https://copernicus-dem-30m.s3.amazonaws.com/'
 WATER_POLYGONS = 'https://osmdata.openstreetmap.de/download/water-polygons-split-3857.zip'
 USER_AGENT = 'qth-dashboard-offline-maps/1 (map tile renderer; open data)'
 EARTH_HALF = 20037508.342789244
+TERRAIN_VERSION = 2  # bump when the terrain processing changes (invalidates the cache)
 
 # OSM objects the style uses (osmium tags-filter expressions). Everything else
 # is dropped before the slow GDAL conversion.
@@ -296,7 +297,7 @@ def terrain(dem_files, bboxes, work, res_m, interval, buffer_deg):
     """Per-bbox DEM in 3857 → hillshade + contours. Returns (hillshade_vrt, contours_gpkg)."""
     if not dem_files:
         return None, None
-    key = json.dumps([bboxes, res_m, interval, buffer_deg, sorted(dem_files)])
+    key = json.dumps([bboxes, res_m, interval, buffer_deg, sorted(dem_files), TERRAIN_VERSION])
     stamp = os.path.join(work, 'terrain.key')
     hs_vrt = os.path.join(work, 'hillshade.vrt')
     contours = os.path.join(work, 'contours.gpkg')
@@ -321,9 +322,16 @@ def terrain(dem_files, bboxes, work, res_m, interval, buffer_deg):
              '-tr', str(tr), str(tr), '-r', 'cubicspline', '-multi', '-wo', 'NUM_THREADS=ALL_CPUS',
              '-co', 'COMPRESS=DEFLATE', '-co', 'TILED=YES', '-co', 'PREDICTOR=3', src_vrt, dem])
         hs = os.path.join(work, f'hillshade_{i}.tif')
-        # z compensates the Mercator stretch so slopes keep their real steepness.
+        # Shade a 2x cubic-spline upsampled DEM: with the raw ~30 m grid the
+        # z14–15 tiles show blocky pixels. z compensates the Mercator stretch
+        # so slopes keep their real steepness.
+        fine = os.path.join(work, f'dem_fine_{i}.tif')
+        run(['gdalwarp', '-overwrite', '-q', '-tr', str(tr / 2), str(tr / 2), '-r', 'cubicspline',
+             '-multi', '-wo', 'NUM_THREADS=ALL_CPUS', '-co', 'COMPRESS=DEFLATE', '-co', 'TILED=YES',
+             '-co', 'PREDICTOR=3', '-co', 'BIGTIFF=IF_SAFER', dem, fine])
         run(['gdaldem', 'hillshade', '-q', '-multidirectional', '-compute_edges', '-z', f'{stretch * 1.3:.3f}',
-             '-co', 'COMPRESS=DEFLATE', '-co', 'TILED=YES', dem, hs])
+             '-co', 'COMPRESS=DEFLATE', '-co', 'TILED=YES', '-co', 'BIGTIFF=IF_SAFER', fine, hs])
+        os.remove(fine)
         run(['gdaladdo', '-q', '-r', 'average', hs, '2', '4', '8', '16', '32'])
         hillshades.append(hs)
         # Contours from a lightly smoothed DEM (Copernicus is a surface model:

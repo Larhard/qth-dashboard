@@ -22,6 +22,7 @@ dependencies:
   latlong2: ^0.10.1         # LatLng type used by flutter_map
   flutter_map_mbtiles: ^1.1.0  # offline raster MBTiles — import ONLY from phone code (pulls sqlite; not web-safe)
   sqlite3: ^3.5.2  # read MBTiles metadata (offline_map_service) — phone code only, like flutter_map_mbtiles
+  crypto: ^3.0.6           # SHA-256 of downloaded offline maps (map_download_service)
   file_selector: ^1.1.0     # web planner: open/save GPX via the browser
 
 dev_dependencies:

@@ -371,6 +371,17 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             )
                         }
                     }
+                    "freeBytes" -> {
+                        // Usable bytes on the volume holding `path` (offline-map downloads).
+                        val p = call.argument<String>("path")
+                        if (p == null) {
+                            result.error("BAD_ARGS", "path missing", null)
+                        } else {
+                            var f: java.io.File? = java.io.File(p)
+                            while (f != null && !f.exists()) f = f.parentFile
+                            result.success(f?.usableSpace)
+                        }
+                    }
                     "getPendingGpx" -> {
                         // Return content from an ACTION_VIEW intent (or null).
                         // Consumed once so repeated calls return null.

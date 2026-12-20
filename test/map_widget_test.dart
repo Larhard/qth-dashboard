@@ -9,8 +9,10 @@ import 'package:latlong2/latlong.dart';
 import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/map_tiles.dart';
 import 'package:qth_dashboard/map/nav_layers.dart';
+import 'package:qth_dashboard/map/poi_activation.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_hit.dart';
 import 'package:qth_dashboard/models/waypoint.dart';
@@ -159,6 +161,37 @@ void main() {
     expect(hit, isNotNull);
     expect(hit!.ref!.ref, 'SP/TA-001');
     expect(hit!.distKm, closeTo(6.9, 0.5));
+  });
+
+  testWidgets('activation: All draws + taps activated POIs; Never-activated hides them', (tester) async {
+    final log = ActivationLog()..add(PoiCategory.sota, 'SP/TA-001', DateTime(2026, 5, 1));
+    PoiHit? hit;
+    Widget map(ActivationFilter f, bool day) => QthMap(
+          dayMode: day,
+          initialCenter: center,
+          initialZoom: 17,
+          showBasemap: false,
+          poiSources: [sota],
+          activation: PoiActivation(log: log, filter: f, revision: 1, today: DateTime(2026, 6, 1)),
+          onTapPoi: (h) => hit = h,
+        );
+    for (final day in [true, false]) {
+      await pumpMap(tester, map(ActivationFilter.all, day)); // ring painter, day + night
+      expect(tester.takeException(), isNull);
+    }
+    await tapCentre(tester);
+    expect(hit?.ref?.ref, 'SP/TA-001', reason: 'activated POIs stay tappable');
+
+    hit = null;
+    await pumpMap(tester, map(ActivationFilter.never, true));
+    // The filtered view's cluster index builds in an isolate: let it finish.
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+    }
+    expect(tester.takeException(), isNull);
+    await tapCentre(tester);
+    expect(hit?.ref?.ref, isNull, reason: 'SP/TA-001 is hidden; SP/TA-002 is ~40 px away');
   });
 
   testWidgets('tap on a cluster zooms in by default, or calls onTapCluster', (tester) async {
