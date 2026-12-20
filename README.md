@@ -168,7 +168,7 @@ planning across many POIs at once.
 - **Layers** (top-right button): offline basemap · installed **offline map
   file** · **OpenStreetMap**, **OpenTopoMap** and **Poland – aerial photo
   (GUGiK)** as online layers when connected. Online tiles are loaded only for
-  the view on screen and never stored. The basemap stays underneath, so a lost
+  the view on screen, cached briefly per HTTP headers (capped), never prefetched or downloaded in bulk. The basemap stays underneath, so a lost
   connection never leaves an empty map. Attribution is always visible.
 - **Several POI categories at once** (cities, ports, every ham program),
   clustered only where dense; one painter draws them all, so 100 000+ POIs
@@ -424,9 +424,14 @@ flutter run -d DEVICE_ID   # target a specific device
 ### Build release APK
 
 ```bash
-flutter build apk --release
+flutter build apk --release --target-platform android-arm,android-arm64
 # Output: build/app/outputs/flutter-apk/app-release.apk
 ```
+
+ARM only (what phones run): leaving out the x86_64 emulator libraries makes
+the APK ~23 MB smaller. The release scripts (`scripts/release.ps1`,
+`scripts/release.sh`, below) build it this way; for an emulator use
+`flutter run` or a plain `flutter build apk --release`.
 
 ```bash
 flutter install   # transfer and install directly over USB
@@ -592,7 +597,7 @@ The core navigation features work with only the first three permissions. The
 anchor alarm and floating overlay request the additional ones when enabled.
 The app is fully usable **offline**. It uses the network only when connected
 and only for what you choose: the online map layers you select (tiles for the
-view on screen, never stored), the reference-list *Update*, and offline-map
+view on screen, cached briefly per HTTP headers (capped), never prefetched or downloaded in bulk), the reference-list *Update*, and offline-map
 catalogue and downloads you tap. Nothing is fetched in the background and no
 data is sent anywhere. Waypoints and activations stay on the device.
 
@@ -627,7 +632,7 @@ data is sent anywhere. Waypoints and activations stay on the device.
 | `assets/ports.tsv` | No (gitignored) | PD + CC BY 4.0 + ODbL* | NGA WPI + GeoNames + OSM via `fetch_ports.py` |
 | `assets/refs/*.tsv` | No (gitignored) | Program terms — see below | 17 programs via `fetch_refs` (sources in `lib/config/ref_sources.dart`) |
 | `assets/basemap/*.bin` | Yes | Public domain | Natural Earth via `tool/fetch_basemap.dart` |
-| Online map tiles (shown, not stored) | — | © OpenStreetMap contributors (ODbL); OpenTopoMap CC BY-SA (SRTM) | tile.openstreetmap.org, tile.opentopomap.org |
+| Online map tiles (shown; brief capped HTTP cache, no bulk download) | — | © OpenStreetMap contributors (ODbL); OpenTopoMap CC BY-SA (SRTM) | tile.openstreetmap.org, tile.opentopomap.org |
 | Polish aerial photo (online / small-area download) | — | "Źródło: Geoportal.gov.pl (GUGiK)", no access restrictions | GUGiK orthophoto WMTS |
 | Offline map files (catalogue) | Release assets | ODbL produced work + Copernicus DEM notice | Rendered by `scripts/offline_maps/` — see [docs/offline-maps.md](docs/offline-maps.md#8-licences-and-attribution) |
 | Source code | Yes | MIT | This project |

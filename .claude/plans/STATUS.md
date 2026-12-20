@@ -32,7 +32,9 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | done, verified |
 | P2 | Planner: GUGiK aerial layer + activation import/export + licences page | done, verified |
 | T/R | Tester + 6 reviewers on master..feature/map | done — findings in .claude/plans/review-findings.md |
-| F1–F4 | Fix slices (see review-findings.md 'Fix slices') | **in progress** — interrupted by usage limit 2026-12-20, partial work committed (f4b41af); agents resumed |
+| F1 | Download fixes | done, verified (73 tests) |
+| F3 | Screens/theme/battery fixes | done (waits on F2 for O4 onAttributionTap + P11 BasemapStore.trim call; map_screen MapBounds import to recheck after F2) |
+| F2, F4 | Map core / web data fixes | **in progress** |
 | D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
 
 ## Next steps (in order)

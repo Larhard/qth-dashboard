@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart' show TileCoordinates, TileLayer, TileProvider;
+import 'package:flutter_map/flutter_map.dart' show Epsg3857, MapCamera, TileCoordinates, TileLayer, TileProvider;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
@@ -24,6 +24,7 @@ import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
 import 'package:qth_dashboard/utils/formatting.dart';
+import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
 
 class _Bundle extends CachingAssetBundle {
   final Map<String, Uint8List> files;
@@ -465,5 +466,94 @@ void main() {
     await tester.pump();
     expect(map(tester).activation!.log.isEmpty, isTrue);
     expect(map(tester).activation!.revision, greaterThan(a.revision));
+  });
+
+  testWidgets('category switched off while loading is freed when it lands, not shown', (tester) async {
+    final data = _FakeData(sota, pota);
+    await open(tester, data);
+    expect(data.loadCalls, [PoiCategory.pota]);
+    await tester.tap(find.text('POTA'));
+    await tester.pump();
+    expect(data.unloaded, isEmpty, reason: 'nothing loaded yet');
+    data.potaLoad.complete(pota);
+    await tester.pump();
+    await tester.pump();
+    expect(map(tester).poiSources, [sota]);
+    expect(data.unloaded, [PoiCategory.pota]);
+  });
+
+  test('followMoveNeeded: skips sub-2-px jitter, moves on real motion or zoom-in', () {
+    final cam = MapCamera(
+      crs: const Epsg3857(),
+      center: const LatLng(50, 15),
+      zoom: 13,
+      rotation: 0,
+      nonRotatedSize: const Size(400, 800),
+    );
+    // At z13 one pixel is ~12 m at 50°N.
+    expect(followMoveNeeded(cam, const LatLng(50.00001, 15)), isFalse, reason: '~1 m');
+    expect(followMoveNeeded(cam, const LatLng(50.001, 15)), isTrue, reason: '~110 m');
+    expect(followMoveNeeded(cam, const LatLng(50.00001, 15), minZoom: 14), isTrue, reason: 'zoom-in requested');
+    expect(followMoveNeeded(cam, const LatLng(50.00001, 15), minZoom: 10), isFalse);
+  });
+
+  testWidgets('follow-me ignores GPS jitter (no camera move)', (tester) async {
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    final live = ValueNotifier<Position?>(_pos(50, 15));
+    await open(tester, data, live: live);
+    final before = map(tester).controller!.camera.center;
+    live.value = _pos(50.000001, 15.000001);
+    await tester.pump();
+    expect(map(tester).controller!.camera.center, before);
+    live.value = _pos(50.01, 15);
+    await tester.pump();
+    expect(map(tester).controller!.camera.center.latitude, closeTo(50.01, 1e-6));
+  });
+
+  testWidgets('edge-to-edge: map buttons and Navigate here stay above the nav bar; sheet ends with room',
+      (tester) async {
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(summit.latitude, summit.longitude));
+    tester.view.padding = const FakeViewPadding(bottom: 48);
+    addTearDown(tester.view.resetPadding);
+    await tester.pumpAndSettle();
+
+    final recentre = tester.getRect(find.byTooltip('Re-centre on my position'));
+    expect(recentre.bottom, lessThanOrEqualTo(800 - 48));
+
+    await tapMapCentre(tester);
+    final sheet = tester.widget<RefDetailSheet>(find.byType(RefDetailSheet));
+    expect(sheet.bottomInset, RefDetailSheet.floatingActionInset);
+    final go = tester.getRect(find.byKey(const ValueKey('mapNavigateHere')));
+    expect(go.bottom, lessThanOrEqualTo(800 - 48 - 16 + 0.5));
+
+    // Scrolled to the end, the sheet's last button sits above the floating one.
+    await tester.drag(find.byType(ListView).last, const Offset(0, -2000));
+    await tester.pumpAndSettle();
+    final lastButton = tester.getRect(find.byType(OutlinedButton).last);
+    expect(lastButton.bottom, lessThanOrEqualTo(go.top), reason: 'floating action covers no content');
+  });
+
+  testWidgets('landscape: waypoint sheet and add dialog scroll instead of overflowing', (tester) async {
+    final ws = WaypointService.instance;
+    ws.addManual('A very long waypoint name that wraps over several lines on a phone held sideways', 50, 15);
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data, position: _pos(50, 15));
+    tester.view.physicalSize = const Size(800, 260);
+    await tester.pumpAndSettle();
+
+    await tapMapCentre(tester);
+    expect(tester.takeException(), isNull);
+    expect(find.byType(SingleChildScrollView), findsWidgets);
+    await tester.ensureVisible(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    expect(find.text('Close'), findsNothing);
+
+    await tester.longPressAt(mapCentre(tester));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.widget<AlertDialog>(find.byType(AlertDialog)).scrollable, isTrue);
   });
 }

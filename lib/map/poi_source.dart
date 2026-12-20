@@ -208,11 +208,26 @@ final _indexCache = Expando<Future<ClusterIndex>>('clusterIndex');
 
 /// The cluster index of [source], built once per data object. Built in a
 /// background isolate on native platforms (SOTA ≈ 50 ms); on web [compute]
-/// runs inline. Note: the isolate returns its own copy of the coordinate
-/// arrays inside the index (≈ 16 bytes per point).
+/// runs inline. The index shares [source]'s coordinate arrays (the isolate
+/// sends back only the sort order and prefix sums).
+///
+/// A [FilteredPoiSource]'s index is derived from its root's index in O(n)
+/// ([ClusterIndex.subset], no re-sort) — synchronously when the root's index
+/// is ready, so a filter change shows in the same frame.
 Future<ClusterIndex> clusterIndexFor(PoiSource source, {bool? background}) {
   final data = source.data;
-  return _indexCache[data] ??=
+  final cached = _indexCache[data];
+  if (cached != null) return cached;
+  if (source is FilteredPoiSource) {
+    final base = _ready[source.root.data];
+    if (base != null) {
+      final ix = _ready[data] = base.subset(source.keep, source.lats, source.lons);
+      return _indexCache[data] = Future.value(ix);
+    }
+    return _indexCache[data] = clusterIndexFor(source.root, background: background)
+        .then((b) => _ready[data] = b.subset(source.keep, source.lats, source.lons));
+  }
+  return _indexCache[data] =
       _buildIndex(source.lats, source.lons, background ?? !kIsWeb).then((ix) => _ready[data] = ix);
 }
 
@@ -221,10 +236,9 @@ ClusterIndex? readyClusterIndex(PoiSource source) => _ready[source.data];
 final _ready = Expando<ClusterIndex>('clusterIndexReady');
 
 Future<ClusterIndex> _buildIndex(Float64List lats, Float64List lons, bool background) async {
-  final ix = background
-      ? await compute(_buildIndexIsolate, (lats, lons))
-      : ClusterIndex(lats, lons);
-  return ix;
+  if (!background) return ClusterIndex(lats, lons);
+  final ix = await compute(_buildIndexIsolate, (lats, lons));
+  return ix.withCoords(lats, lons);
 }
 
-ClusterIndex _buildIndexIsolate((Float64List, Float64List) a) => ClusterIndex(a.$1, a.$2);
+ClusterIndex _buildIndexIsolate((Float64List, Float64List) a) => ClusterIndex(a.$1, a.$2).withoutCoords();

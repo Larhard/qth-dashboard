@@ -9,9 +9,14 @@
 ///
 /// Battery: no timers and no animations (tiles appear without fade). Layers
 /// rebuild only on camera change (gesture / controller move) or new data.
+///
+/// Online tiles: one [TileProvider] (one HTTP client) per online source for
+/// the life of the map ([onlineTileProvider]); tiles go through flutter_map's
+/// built-in disk cache capped at [MapTuning.onlineTileCacheBytes].
 library;
 
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -99,6 +104,10 @@ class QthMap extends StatefulWidget {
   /// so they can use `MapCamera.of(context)`.
   final List<Widget> children;
 
+  /// The attribution line was tapped (e.g. open the OSM copyright page or the
+  /// licences screen). Null: the line is not tappable.
+  final VoidCallback? onAttributionTap;
+
   const QthMap({
     super.key,
     required this.dayMode,
@@ -118,6 +127,7 @@ class QthMap extends StatefulWidget {
     this.onTapCluster,
     this.onPositionChanged,
     this.children = const [],
+    this.onAttributionTap,
   });
 
   @override
@@ -129,12 +139,21 @@ class _QthMapState extends State<QthMap> {
   final _poiHolder = PoiSceneHolder();
   GlobalKey _tileKey = GlobalKey();
 
+  /// Provider of the current online source; owned by the [TileLayer] under
+  /// [_tileKey] (flutter_map disposes it with that layer), so a new one is
+  /// made exactly when the key changes.
+  TileProvider? _online;
+
   MapController get _controller => widget.controller ?? (_own ??= MapController());
 
   @override
   void didUpdateWidget(QthMap old) {
     super.didUpdateWidget(old);
-    if (!_sameTiles(old.tiles, widget.tiles)) _tileKey = GlobalKey();
+    if (!_sameTiles(old.tiles, widget.tiles)) {
+      // The old TileLayer goes away with its key and disposes its provider.
+      _tileKey = GlobalKey();
+      _online = null;
+    }
     if (widget.controller != null && _own != null) {
       _own!.dispose();
       _own = null;
@@ -149,7 +168,7 @@ class _QthMapState extends State<QthMap> {
 
   static bool _sameTiles(MapTiles a, MapTiles b) => switch ((a, b)) {
         (NoTiles(), NoTiles()) => true,
-        (OnlineTiles(), OnlineTiles()) => a == b,
+        (OnlineTiles(), OnlineTiles()) => (a as OnlineTiles).sameSource(b as OnlineTiles),
         (ProviderTiles(provider: final pa), ProviderTiles(provider: final pb)) => identical(pa, pb),
         _ => false,
       };
@@ -161,8 +180,10 @@ class _QthMapState extends State<QthMap> {
       OnlineTiles() => TileLayer(
           key: _tileKey,
           urlTemplate: t.urlTemplate,
+          tileProvider: _online ??= onlineTileProvider(),
           userAgentPackageName: t.userAgentPackageName,
           maxNativeZoom: t.maxNativeZoom,
+          tileBounds: _latLngBounds(t.bounds),
           tileDisplay: const TileDisplay.instantaneous(),
         ),
       ProviderTiles() => TileLayer(
@@ -170,14 +191,18 @@ class _QthMapState extends State<QthMap> {
           tileProvider: t.provider,
           maxNativeZoom: t.maxNativeZoom,
           minNativeZoom: t.minNativeZoom,
+          tileBounds: _latLngBounds(t.bounds),
           tileDisplay: const TileDisplay.instantaneous(),
         ),
     };
     if (layer == null) return null;
     // GlobalKey: toggling night re-parents the same TileLayer state instead of
-    // disposing it (which would dispose the injected provider).
-    return widget.dayMode ? layer : ColorFiltered(colorFilter: nightTileFilter(), child: layer);
+    // disposing it (which would dispose the provider).
+    return widget.dayMode ? layer : ColorFiltered(colorFilter: nightTileFilter(photo: t.photo), child: layer);
   }
+
+  static LatLngBounds? _latLngBounds(MapBounds? b) =>
+      b == null ? null : LatLngBounds(LatLng(b.south, b.west), LatLng(b.north, b.east));
 
   void _onTap(TapPosition _, LatLng point) {
     final camera = _controller.camera;
@@ -215,6 +240,8 @@ class _QthMapState extends State<QthMap> {
     final p = Palette.of(widget.dayMode);
     final tiles = _tileLayer();
     final attribution = widget.tiles.attribution;
+    // No categories shown → no stale scene may answer taps.
+    if (widget.poiSources.isEmpty) _poiHolder.scene = null;
     return FlutterMap(
       mapController: _controller,
       options: MapOptions(
@@ -241,35 +268,75 @@ class _QthMapState extends State<QthMap> {
               dayMode: widget.dayMode,
               holder: _poiHolder,
               activation: widget.activation,
-              clusterCellPx: widget.clusterCellPx),
+              clusterCellPx: widget.clusterCellPx,
+              labelHalo: widget.tiles is! NoTiles),
         NavLayer(nav: widget.nav, dayMode: widget.dayMode),
         ...widget.children,
-        if (attribution.isNotEmpty) MapAttribution(text: attribution, dayMode: widget.dayMode),
+        if (attribution.isNotEmpty)
+          MapAttribution(text: attribution, dayMode: widget.dayMode, onTap: widget.onAttributionTap),
       ],
     );
   }
 }
 
-/// Always-visible attribution line (bottom-right), Palette-coloured so night
-/// mode stays pure red.
+/// A network tile provider for online sources: tiles go through flutter_map's
+/// built-in disk cache capped at [MapTuning.onlineTileCacheBytes] (native;
+/// no-op on web). Create one per source and keep it (QthMap does).
+TileProvider onlineTileProvider() => NetworkTileProvider(cachingProvider: const _CappedTileCache());
+
+/// flutter_map's shared [BuiltInMapCachingProvider], created on first use (the
+/// first online tile) with our size cap. Lazy so that merely building a map
+/// with an online layer touches no files (and tests need no path provider).
+/// The cap is applied when the cache opens; it may grow past it during a run.
+class _CappedTileCache implements MapCachingProvider {
+  const _CappedTileCache();
+
+  static MapCachingProvider get _cache =>
+      BuiltInMapCachingProvider.getOrCreateInstance(maxCacheSize: MapTuning.onlineTileCacheBytes);
+
+  @override
+  bool get isSupported => _cache.isSupported;
+  @override
+  Future<CachedMapTile?> getTile(String url) => _cache.getTile(url);
+  @override
+  Future<void> putTile({required String url, required CachedMapTileMetadata metadata, Uint8List? bytes}) =>
+      _cache.putTile(url: url, metadata: metadata, bytes: bytes);
+}
+
+/// Always-visible attribution line (bottom-right, above the system navigation
+/// bar on edge-to-edge screens), Palette-coloured so night mode stays pure
+/// red. Tappable when [onTap] is given (e.g. to open the licence page).
 class MapAttribution extends StatelessWidget {
   final String text;
   final bool dayMode;
-  const MapAttribution({super.key, required this.text, required this.dayMode});
+  final VoidCallback? onTap;
+  const MapAttribution({super.key, required this.text, required this.dayMode, this.onTap});
 
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(dayMode);
+    final label = Container(
+      color: p.mapAttributionBg.withValues(alpha: 0.75),
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+      child: Text(text,
+          style: TextStyle(
+            color: p.mapAttributionText,
+            fontSize: 10,
+            decoration: onTap == null ? null : TextDecoration.underline,
+            decorationColor: p.mapAttributionText,
+          ),
+          textDirection: TextDirection.ltr),
+    );
     return Align(
       alignment: Alignment.bottomRight,
-      child: IgnorePointer(
-        child: Container(
-          color: p.mapAttributionBg.withValues(alpha: 0.75),
-          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-          child: Text(text,
-              style: TextStyle(color: p.mapAttributionText, fontSize: 10),
-              textDirection: TextDirection.ltr),
-        ),
+      child: Padding(
+        padding: EdgeInsets.only(bottom: MediaQuery.maybePaddingOf(context)?.bottom ?? 0),
+        child: onTap == null
+            ? IgnorePointer(child: label)
+            : Semantics(
+                link: true,
+                child: GestureDetector(behavior: HitTestBehavior.opaque, onTap: onTap, child: label),
+              ),
       ),
     );
   }

@@ -19,7 +19,6 @@
 library;
 
 import '../map/map_tiles.dart';
-import '../models/map_catalog.dart' show MapBounds;
 
 abstract final class GugikOrtho {
   static const String base = 'https://mapy.geoportal.gov.pl/wss/service/PZGIK/ORTO/WMTS/StandardResolution';

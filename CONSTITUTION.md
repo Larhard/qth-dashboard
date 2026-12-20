@@ -337,7 +337,8 @@ should fit one of these rather than invent a new structure:
   only for:
   - **online map layers the user picked** (OpenStreetMap, OpenTopoMap, GUGiK
     aerial photo), loaded only for the tiles in view while the map is shown —
-    never prefetched or stored (tile usage policies forbid bulk download);
+    cached briefly per HTTP headers (capped), never prefetched or downloaded
+    in bulk (tile usage policies forbid bulk download);
   - **explicit user actions**: reference-list *Update* (`RefUpdater`),
     offline-map catalogue fetch, region / link / aerial-photo download
     (`MapDownloadService`, resumable, one at a time).

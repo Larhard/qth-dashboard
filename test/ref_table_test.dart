@@ -135,4 +135,64 @@ void main() {
       expect(PoiService.nextActive([], a), isNull);
     });
   });
+
+  group('RefTable time-sliced parse (web)', () {
+    void expectSame(RefTable a, RefTable b) {
+      expect(a.length, b.length);
+      expect(a.header?.count, b.header?.count);
+      for (var i = 0; i < a.length; i++) {
+        expect(a.lats[i], b.lats[i]);
+        expect(a.lons[i], b.lons[i]);
+        expect(a.rowStart(i), b.rowStart(i));
+        expect(a.rowEnd(i), b.rowEnd(i));
+      }
+      expect(a.indicesInBounds(-90, -180, 90, 180, limit: 1 << 30),
+          b.indicesInBounds(-90, -180, 90, 180, limit: 1 << 30));
+      expect(a.nearestK(50, 20, 7).map((h) => h.index), b.nearestK(50, 20, 7).map((h) => h.index));
+    }
+
+    test('fromBytesAsync with tiny slices equals fromBytes (comments, CRLF, bad rows)', () async {
+      final b = StringBuffer('#qthrefs\t1\tsota\t2026-01-01\t2000\r\n');
+      final rnd = Random(7);
+      for (var i = 0; i < 2000; i++) {
+        if (i % 97 == 0) b.write('BAD\tno coords\tx\ty\n');
+        if (i % 131 == 0) b.write('\n');
+        b.write('R/$i\tName $i\t${(-80 + rnd.nextDouble() * 160).toStringAsFixed(5)}\t'
+            '${(-180 + rnd.nextDouble() * 360).toStringAsFixed(5)}\t0\t0\t0\t${i.isEven ? '\r' : ''}\n');
+      }
+      final bytes = Uint8List.fromList(b.toString().codeUnits);
+      final sync = RefTable.fromBytes(bytes);
+      expect(sync.length, 2000);
+      expectSame(await RefTable.fromBytesAsync(bytes, sliceMs: 0), sync);
+      expect((await RefTable.fromBytesAsync(Uint8List(0), sliceMs: 0)).isEmpty, isTrue);
+    });
+
+    test('real SOTA file: sliced parse equals one-shot parse', () async {
+      final f = File('assets/refs/sota.tsv');
+      if (!f.existsSync()) return markTestSkipped('no bundled reference data');
+      final bytes = f.readAsBytesSync();
+      expectSame(await RefTable.fromBytesAsync(bytes, sliceMs: 2), RefTable.fromBytes(bytes));
+    });
+  });
+
+  group('RefTable.rowsWithRefsIgnoreCase', () {
+    final t = RefTable.fromColumns(
+      ['llro-0156\tLacul\t45\t25', 'LLRO-0001\tMorii\t44\t26', 'Ab/Cd-1\tX\t1\t1', 'ŁÓ-1\tY\t2\t2'],
+      Float64List.fromList([45, 44, 1, 2]),
+      Float64List.fromList([25, 26, 1, 2]),
+    );
+
+    test('matches regardless of ASCII case; exact variant stays exact', () {
+      expect(t.rowsWithRefsIgnoreCase({'LLRO-0156', 'llro-0001', 'AB/CD-1'}), [0, 1, 2]);
+      expect(t.rowsWithRefs({'LLRO-0156', 'llro-0001'}), isEmpty);
+      expect(t.rowsWithRefs({'llro-0156'}), [0]);
+    });
+
+    test('no partial / prefix matches; non-ASCII must match exactly', () {
+      expect(t.rowsWithRefsIgnoreCase({'LLRO-015', 'LLRO-01566', 'LLRO'}), isEmpty);
+      expect(t.rowsWithRefsIgnoreCase({'ŁÓ-1'}), [3]);
+      expect(t.rowsWithRefsIgnoreCase({'łó-1'}), isEmpty);
+      expect(t.rowsWithRefsIgnoreCase(const {}), isEmpty);
+    });
+  });
 }

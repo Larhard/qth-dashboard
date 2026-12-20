@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -126,15 +127,49 @@ void main() {
     });
   });
 
-  test('prepareSearchKeys builds the same keys in chunks, once', () async {
-    final rows = [for (var i = 0; i < 25; i++) ('X/${i.toString().padLeft(3, '0')}', 'Ńame $i', 1.0 * i, 2.0)];
+  test('prepareSearchKeys builds the same keys in time slices, once', () async {
+    final rows = [for (var i = 0; i < 300; i++) ('X/${i.toString().padLeft(3, '0')}', 'Ńame $i', 1.0 * i, 2.0)];
     final t = fakeTableFor(rows);
-    final f1 = prepareSearchKeys(t, chunk: 4);
-    final f2 = prepareSearchKeys(t, chunk: 4);
+    // sliceMs 0: yields at every check (every 64 rows) — several slices.
+    final f1 = prepareSearchKeys(t, sliceMs: 0);
+    final f2 = prepareSearchKeys(t, sliceMs: 0);
     expect(identical(f1, f2), isTrue);
     await f1;
-    expect(searchKeys(t), hasLength(25));
+    expect(searchKeys(t), hasLength(300));
     expect(searchKeys(t)[3], 'x/003\tname 3');
     expect(plannerSearch('x/024', tables: {PoiCategory.sota: t}).single.hit!.ref!.ref, 'X/024');
+  });
+
+  test('keys from raw bytes match the HamRef-based definition (ASCII and accented rows)', () {
+    final rows = [
+      ('SP/BZ-005', 'Turbacz', 49.5, 20.1),
+      ('ll-0001', 'Lacul Herăstrău', 44.4, 26.0),
+      ('OK/JC-001', 'Kępa Śląska Großglockner', 50.0, 15.0),
+      ('ÄÖ/1', 'ÆØÅ œ', 60.0, 10.0),
+      ('X-1', '', 1.0, 2.0),
+      ('Y-2', 'MiXeD CaSe 123 !@#', 3.0, 4.0),
+    ];
+    final t = fakeTableFor(rows);
+    final expected = [
+      for (var i = 0; i < t.length; i++) '${t.row(i).ref.toLowerCase()}\t${foldText(t.row(i).name)}',
+    ];
+    expect(searchKeys(t), expected);
+    expect(plannerSearch('herastrau', tables: {PoiCategory.sota: t}).single.hit!.ref!.ref, 'll-0001');
+    expect(plannerSearch('LL-0001', tables: {PoiCategory.sota: t}).single.hit!.ref!.ref, 'll-0001');
+  });
+
+  test('sliced and one-shot key builds agree on a real table', () async {
+    final f = File('assets/refs/sota.tsv');
+    if (!f.existsSync()) return markTestSkipped('no bundled reference data');
+    final bytes = f.readAsBytesSync();
+    final a = RefTable.fromBytes(bytes), b = RefTable.fromBytes(bytes);
+    await prepareSearchKeys(a, sliceMs: 1);
+    final ka = searchKeys(a), kb = searchKeys(b);
+    expect(ka.length, a.length);
+    expect(ka, kb);
+    // Spot-check against the HamRef-based definition.
+    for (var i = 0; i < a.length; i += 997) {
+      expect(ka[i], '${a.row(i).ref.toLowerCase()}\t${foldText(a.row(i).name)}');
+    }
   });
 }

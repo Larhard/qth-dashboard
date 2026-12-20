@@ -39,8 +39,8 @@ void main() {
   late Directory dir;
   setUpAll(() async {
     dir = Directory.systemTemp.createTempSync('qth_mbtiles_test');
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
-        const MethodChannel('plugins.flutter.io/path_provider'), (_) async => dir.path);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => dir.path);
     await GetStorage.init();
   });
   tearDownAll(() {
@@ -51,14 +51,18 @@ void main() {
 
   group('readMbtilesMetadata + validateMbtiles (real sqlite files)', () {
     test('raster PNG file with full metadata', () {
-      final p = _mbtiles(dir, 'a.mbtiles', {
-        'name': 'Tatry',
-        'format': 'png',
-        'bounds': '19.5,49.1,20.4,49.4',
-        'minzoom': '8',
-        'maxzoom': '15',
-        'attribution': '<a href="https://osm.org">&copy; OpenStreetMap</a> contributors',
-      }, tile: _pngHead);
+      final p = _mbtiles(
+          dir,
+          'a.mbtiles',
+          {
+            'name': 'Tatry',
+            'format': 'png',
+            'bounds': '19.5,49.1,20.4,49.4',
+            'minzoom': '8',
+            'maxzoom': '15',
+            'attribution': '<a href="https://osm.org">&copy; OpenStreetMap</a> contributors',
+          },
+          tile: _pngHead);
       final info = _validate(readMbtilesMetadata(p));
       expect(info.name, 'Tatry');
       expect(info.format, 'png');
@@ -71,10 +75,8 @@ void main() {
 
     test('vector pbf file is rejected with a clear message', () {
       final p = _mbtiles(dir, 'v.mbtiles', {'name': 'OMT', 'format': 'pbf'}, tile: _gzHead);
-      expect(
-          () => _validate(readMbtilesMetadata(p)),
-          throwsA(isA<FormatException>()
-              .having((e) => e.message, 'message', contains('vector'))));
+      expect(() => _validate(readMbtilesMetadata(p)),
+          throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('vector'))));
     });
 
     test('missing format / zooms / name are derived from the tiles and the file name', () {
@@ -91,6 +93,13 @@ void main() {
     test('a database without tiles is rejected', () {
       final p = _mbtiles(dir, 't.mbtiles', {'name': 'x', 'format': 'png'}, tiles: false);
       expect(() => _validate(readMbtilesMetadata(p)), throwsFormatException);
+    });
+
+    test('C1: a tiles table with no rows is rejected (empty map)', () {
+      final p = _mbtiles(dir, 'e.mbtiles', {'name': 'x', 'format': 'jpg'});
+      expect(readMbtilesMetadata(p)['_anyTile'], '0');
+      expect(() => _validate(readMbtilesMetadata(p)),
+          throwsA(isA<FormatException>().having((e) => e.message, 'message', contains('no tiles'))));
     });
 
     test('a non-sqlite file throws on read', () {
@@ -123,7 +132,8 @@ void main() {
     });
 
     test('bad bounds and zooms are ignored, not fatal', () {
-      final i = _validate({'_hasTiles': '1', 'format': 'png', 'bounds': '1,2,x,4', 'minzoom': 'low', 'maxzoom': '14.0'});
+      final i =
+          _validate({'_hasTiles': '1', 'format': 'png', 'bounds': '1,2,x,4', 'minzoom': 'low', 'maxzoom': '14.0'});
       expect(i.bounds, isNull);
       expect(i.minZoom, isNull);
       expect(i.maxZoom, 14);
@@ -148,28 +158,104 @@ void main() {
     });
   });
 
-  test('service: persisted map is restored and builds an MBTiles provider; remove deletes it', () async {
-    final mapDir = Directory('${dir.path}/offline_map')..createSync(recursive: true);
-    _mbtiles(mapDir, 'map_1.mbtiles', {'name': 'T', 'format': 'png', 'minzoom': '3', 'maxzoom': '12'},
-        tile: _pngHead);
-    final info = OfflineMapInfo(
-        fileName: 'map_1.mbtiles', name: 'T', format: 'png', sizeBytes: 1, attribution: '© Test',
-        minZoom: 3, maxZoom: 12);
-    await GetStorage().write('offline_map', info.toJson());
+  group('service', () {
+    late Directory mapDir;
+    setUp(() async {
+      // Every test starts from empty storage and an unloaded service (no order dependence).
+      await GetStorage().erase();
+      OfflineMapService.instance.resetForTest();
+      mapDir = Directory('${dir.path}/offline_map');
+      if (mapDir.existsSync()) mapDir.deleteSync(recursive: true);
+      mapDir.createSync(recursive: true);
+    });
 
-    final svc = OfflineMapService.instance;
-    expect((await svc.ensureLoaded())?.name, 'T');
-    final tiles = svc.buildTiles()!;
-    expect(tiles, isA<ProviderTiles>());
-    expect(tiles.attribution, '© Test');
-    expect(tiles.minNativeZoom, 3);
-    expect(tiles.maxNativeZoom, 12);
-    tiles.provider.dispose(); // closes the database so the file can be deleted
+    test('persisted map is restored and builds an MBTiles provider; remove deletes it', () async {
+      _mbtiles(mapDir, 'map_1.mbtiles', {'name': 'T', 'format': 'png', 'minzoom': '3', 'maxzoom': '12'},
+          tile: _pngHead);
+      final info = OfflineMapInfo(
+          fileName: 'map_1.mbtiles',
+          name: 'T',
+          format: 'png',
+          sizeBytes: 1,
+          attribution: '© Test',
+          minZoom: 3,
+          maxZoom: 12);
+      await GetStorage().write('offline_map', info.toJson());
 
-    await svc.remove();
-    expect(svc.info, isNull);
-    expect(svc.buildTiles(), isNull);
-    expect(File('${mapDir.path}/map_1.mbtiles').existsSync(), isFalse);
-    expect(GetStorage().read('offline_map'), isNull);
+      final svc = OfflineMapService.instance;
+      expect((await svc.ensureLoaded())?.name, 'T');
+      final tiles = svc.buildTiles()!;
+      expect(tiles, isA<ProviderTiles>());
+      expect(tiles.attribution, '© Test');
+      expect(tiles.minNativeZoom, 3);
+      expect(tiles.maxNativeZoom, 12);
+      tiles.provider.dispose(); // closes the database so the file can be deleted
+
+      await svc.remove();
+      expect(svc.info, isNull);
+      expect(svc.buildTiles(), isNull);
+      expect(File('${mapDir.path}/map_1.mbtiles').existsSync(), isFalse);
+      expect(GetStorage().read('offline_map'), isNull);
+    });
+
+    test('a listed map whose file is gone is pruned and the list re-saved', () async {
+      _mbtiles(mapDir, 'map_1.mbtiles', {'name': 'Here', 'format': 'png'}, tile: _pngHead);
+      OfflineMapInfo info(String f, String n) =>
+          OfflineMapInfo(fileName: f, name: n, format: 'png', sizeBytes: 1, attribution: 'a');
+      await GetStorage()
+          .write('offline_maps', [info('map_1.mbtiles', 'Here').toJson(), info('map_2.mbtiles', 'Gone').toJson()]);
+      await GetStorage().write('offline_map_active', 'map_2.mbtiles');
+
+      final svc = OfflineMapService.instance;
+      expect((await svc.ensureLoaded())?.name, 'Here'); // active one missing → falls back
+      expect(svc.maps.map((m) => m.name), ['Here']);
+      expect((GetStorage().read<List>('offline_maps'))!.length, 1);
+    });
+
+    test('C8: orphan map files and a stale import.tmp are deleted on load; listed and foreign files stay', () async {
+      _mbtiles(mapDir, 'map_1.mbtiles', {'name': 'Kept', 'format': 'png'}, tile: _pngHead);
+      await GetStorage().write('offline_maps', [
+        const OfflineMapInfo(fileName: 'map_1.mbtiles', name: 'Kept', format: 'png', sizeBytes: 1, attribution: 'a')
+            .toJson()
+      ]);
+      // A kill between the move into the directory and saving the list:
+      _mbtiles(mapDir, 'map_999.mbtiles', {'name': 'Orphan', 'format': 'png'}, tile: _pngHead);
+      File('${mapDir.path}/map_999.mbtiles-wal').writeAsStringSync('w');
+      File('${mapDir.path}/import.tmp').writeAsStringSync('half a copy');
+      File('${mapDir.path}/notes.txt').writeAsStringSync('not ours to delete');
+
+      await OfflineMapService.instance.ensureLoaded();
+      final names = mapDir.listSync().map((e) => e.uri.pathSegments.last).toSet();
+      expect(names, {'map_1.mbtiles', 'notes.txt'});
+    });
+
+    test('concurrent loads share one pass', () async {
+      _mbtiles(mapDir, 'map_1.mbtiles', {'name': 'One', 'format': 'png'}, tile: _pngHead);
+      await GetStorage().write('offline_maps', [
+        const OfflineMapInfo(fileName: 'map_1.mbtiles', name: 'One', format: 'png', sizeBytes: 1, attribution: 'a')
+            .toJson()
+      ]);
+      final svc = OfflineMapService.instance;
+      final r = await Future.wait([svc.ensureLoaded(), svc.ensureLoaded()]);
+      expect(r.map((i) => i?.name), ['One', 'One']);
+      expect(svc.maps, hasLength(1));
+    });
+
+    test('T8: import reports NO_SPACE from the picker and leaves no temp file', () async {
+      const ch = MethodChannel('qth_helper/file_picker');
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(ch, (call) async {
+        expect(call.method, 'pickFileToPath');
+        File(call.arguments['dest'] as String).writeAsStringSync('partial');
+        throw PlatformException(code: 'NO_SPACE', message: 'Not enough free storage');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(ch, null));
+      await expectLater(OfflineMapService.instance.import(),
+          throwsA(isA<OfflineMapException>().having((e) => e.message, 'm', contains('Not enough free storage'))));
+      expect(File('${mapDir.path}/import.tmp').existsSync(), isFalse);
+
+      messenger.setMockMethodCallHandler(ch, (call) async => null); // user cancelled
+      expect(await OfflineMapService.instance.import(), isNull);
+    });
   });
 }

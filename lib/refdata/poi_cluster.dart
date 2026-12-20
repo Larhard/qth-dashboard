@@ -116,6 +116,53 @@ class ClusterIndex {
     return ClusterIndex._(lats, lons, perm, codes, latSum, lonSum);
   }
 
+  /// The same index over other coordinate arrays holding the same values —
+  /// used to drop the copies an isolate sends back ([withoutCoords]) and share
+  /// the caller's arrays instead (P9: no duplicate lat/lon per table).
+  ClusterIndex withCoords(Float64List lats, Float64List lons) =>
+      ClusterIndex._(lats, lons, _perm, _codes, _latSum, _lonSum);
+
+  /// This index without its coordinate arrays (cheap to send between
+  /// isolates); call [withCoords] before querying it.
+  ClusterIndex withoutCoords() => ClusterIndex._(_empty, _empty, _perm, _codes, _latSum, _lonSum);
+  static final _empty = Float64List(0);
+
+  /// The index of only the rows in [keep] (ascending, in-range, as row numbers
+  /// of this index's arrays), renumbered 0..keep.length-1 in that order, over
+  /// [lats] / [lons] — the kept coordinates in the same order. O(n): reuses
+  /// this index's Morton order (no re-sort) and only rebuilds the prefix sums.
+  /// Same clusters as `ClusterIndex(lats, lons)`.
+  ClusterIndex subset(Int32List keep, Float64List lats, Float64List lons) {
+    var rows = 0;
+    for (var i = 0; i < _perm.length; i++) {
+      if (_perm[i] >= rows) rows = _perm[i] + 1;
+    }
+    for (var j = 0; j < keep.length; j++) {
+      if (keep[j] >= rows) rows = keep[j] + 1;
+    }
+    final newRow = Int32List(rows)..fillRange(0, rows, -1);
+    for (var j = 0; j < keep.length; j++) {
+      newRow[keep[j]] = j;
+    }
+    var n = 0;
+    for (var i = 0; i < _perm.length; i++) {
+      if (newRow[_perm[i]] >= 0) n++;
+    }
+    final perm = Int32List(n), codes = Float64List(n);
+    final latSum = Float64List(n + 1), lonSum = Float64List(n + 1);
+    var sLat = 0.0, sLon = 0.0, k = 0;
+    for (var i = 0; i < _perm.length; i++) {
+      final r = newRow[_perm[i]];
+      if (r < 0) continue;
+      perm[k] = r;
+      codes[k] = _codes[i];
+      latSum[k + 1] = sLat += lats[r];
+      lonSum[k + 1] = sLon += lons[r];
+      k++;
+    }
+    return ClusterIndex._(lats, lons, perm, codes, latSum, lonSum);
+  }
+
   /// Number of indexed (finite) points.
   int get length => _perm.length;
   bool get isEmpty => _perm.isEmpty;

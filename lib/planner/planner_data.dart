@@ -58,8 +58,8 @@ class ServicePlannerData implements PlannerData {
     }
     final tLoad = sw.elapsedMilliseconds;
     if (src != null) await clusterIndexFor(src);
-    // Console timing (web: compute() runs on the main thread, so this is the
-    // time the page is blocked).
+    // Console timing (web: wall time of the time-sliced parse — the page
+    // stays responsive meanwhile; the cluster index is still one task).
     debugPrint('[planner] ${c.id}: ${src?.length ?? 0} points, '
         'load ${tLoad}ms + cluster index ${sw.elapsedMilliseconds - tLoad}ms');
     return src;

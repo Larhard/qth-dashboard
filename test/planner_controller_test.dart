@@ -1,5 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_hit.dart';
@@ -185,15 +186,28 @@ void main() {
       expect(PlannerController(data: data()).initialView, defaultPlannerView);
     });
 
-    test('camera changes are saved once, after the camera settles', () async {
-      final c = PlannerController(data: data());
+    // testWidgets runs in a fake-async zone: tester.pump advances a fake
+    // clock, so the debounce timer is exercised exactly, without real waits.
+    testWidgets('camera changes are saved once, after the camera settles (no write during the pan)',
+        (tester) async {
+      final store = _CountingStore();
+      final c = PlannerController(data: data(), store: store);
       for (var i = 0; i < 10; i++) {
-        c.viewChanged(49 + i / 100, 20, 9); // a pan: many frames
-        await Future<void>.delayed(const Duration(milliseconds: 16));
+        c.viewChanged(49 + i / 100, 20, 9); // a pan: one call per frame
+        await tester.pump(const Duration(milliseconds: 16));
       }
-      expect(GetStorage().read(PlannerController.viewKey), isNull); // still moving
-      await Future<void>.delayed(const Duration(milliseconds: 800));
-      expect(PlannerController(data: data()).initialView, (lat: 49.09, lon: 20.0, zoom: 9.0));
+      expect(store.viewWrites, 0); // still moving
+      // The last move was 16 ms ago; the write is due cameraSaveDelayMs after it.
+      await tester.pump(const Duration(milliseconds: PlannerTuning.cameraSaveDelayMs - 16 - 1));
+      expect(store.viewWrites, 0);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(store.viewWrites, 1);
+      await tester.pump(const Duration(seconds: 10));
+      expect(store.viewWrites, 1); // exactly one, no repeats
+      expect(PlannerController(data: data(), store: store).initialView, (lat: 49.09, lon: 20.0, zoom: 9.0));
+      c.dispose(); // nothing pending → no extra write
+      expect(store.viewWrites, 1);
+      await tester.pump(const Duration(seconds: 1)); // let queued category loads finish
     });
 
     test('dispose flushes a pending view; invalid views are not saved', () {
@@ -207,4 +221,23 @@ void main() {
       expect(PlannerController(data: data()).initialView.zoom, 12.0);
     });
   });
+}
+
+/// In-memory GetStorage that records writes.
+class _CountingStore implements GetStorage {
+  final _m = <String, dynamic>{};
+  final writes = <String>[];
+  int get viewWrites => writes.where((k) => k == PlannerController.viewKey).length;
+
+  @override
+  T? read<T>(String key) => _m[key] as T?;
+
+  @override
+  Future<void> write(String key, dynamic value) async {
+    writes.add(key);
+    _m[key] = value;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

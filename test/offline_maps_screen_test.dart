@@ -56,4 +56,65 @@ void main() {
     expect(find.textContaining('No connection'), findsOneWidget);
     await tester.binding.setSurfaceSize(null);
   });
+
+  testWidgets('T10: a persisted paused job is restored as Paused; Cancel deletes its files', (tester) async {
+    await GetStorage().erase();
+    OfflineMapService.instance.resetForTest();
+    final work = Directory('${dir.path}/work_t10')..createSync(recursive: true);
+    final job = DownloadJob(
+      kind: JobKind.region,
+      key: 'region_t10',
+      name: 'Tatry',
+      parts: [const MapCatalogPart(url: 'https://x/m', bytes: 1000, sha256: '')],
+      sha256: '',
+      bytes: 1000,
+      attribution: '',
+    );
+    await GetStorage().write(MapDownloadService.jobKey, job.toJson());
+    final part = File('${work.path}/region_t10.part0')..writeAsBytesSync(List.filled(300, 7));
+    final net = _NoNet();
+    final dl = MapDownloadService(httpFactory: () => net, workDir: () async => work);
+
+    await tester.binding.setSurfaceSize(const Size(420, 2400));
+    await tester.pumpWidget(MaterialApp(home: OfflineMapsScreen(dayMode: false, downloads: dl)));
+    await tester.pumpAndSettle();
+    expect(find.text('Tatry'), findsOneWidget);
+    expect(find.textContaining('Paused'), findsOneWidget);
+    expect(find.text('Resume'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await tester.pump();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    });
+    await tester.pumpAndSettle();
+    expect(part.existsSync(), isFalse);
+    expect(GetStorage().read(MapDownloadService.jobKey), isNull);
+    expect(find.text('Tatry'), findsNothing);
+    expect(net.calls, 0);
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('C5: Cancel is disabled while the file is checked / installed', (tester) async {
+    await GetStorage().erase();
+    OfflineMapService.instance.resetForTest();
+    final dl = MapDownloadService(httpFactory: _NoNet.new, workDir: () async => dir);
+    await tester.binding.setSurfaceSize(const Size(420, 2400));
+    await tester.pumpWidget(MaterialApp(home: OfflineMapsScreen(dayMode: false, downloads: dl)));
+    await tester.pumpAndSettle();
+    final job = DownloadJob(
+        kind: JobKind.link, key: 'link_c5', name: 'Linked', parts: const [], sha256: '', bytes: 0, attribution: '');
+    for (final phase in [DownloadPhase.verifying, DownloadPhase.installing]) {
+      dl.status.value = DownloadStatus(job: job, phase: phase);
+      await tester.pump();
+      final b = tester.widget<TextButton>(find.widgetWithText(TextButton, 'Cancel'));
+      expect(b.onPressed, isNull, reason: '$phase');
+    }
+    dl.status.value = DownloadStatus(job: job, phase: DownloadPhase.paused);
+    await tester.pump();
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Cancel')).onPressed, isNotNull);
+    await tester.binding.setSurfaceSize(null);
+  });
 }

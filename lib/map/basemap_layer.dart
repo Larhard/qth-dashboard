@@ -82,11 +82,33 @@ class BasemapStore extends ChangeNotifier {
     }
   }
 
+  /// Frees the detailed level-of-detail files (e.g. 50m / 10m) when the map
+  /// screen closes; only the files that cover zoom 0 stay. Dropped files load
+  /// again on demand ([ensureZoom]). The per-feature projected-y cache is
+  /// keyed weakly by feature, so it goes with them.
+  void trim() {
+    final files = _files;
+    if (files == null) return;
+    final keep = {for (final f in files) if (f.minZoom <= 0) f.file};
+    final drop = [for (final f in _requested) if (!keep.contains(f)) f];
+    if (drop.isEmpty) return;
+    _requested.removeAll(drop);
+    var changed = false;
+    for (final f in drop) {
+      changed |= _loaded.remove(f) != null;
+    }
+    if (!changed) return;
+    _merged = _loaded.isEmpty ? null : Basemap.merge(_loaded.values);
+    notifyListeners();
+  }
+
   Future<void> _loadFile(String file) async {
     try {
       final data = await _assets.load('$assetDir$file');
       final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
       final map = _background ? await compute(Basemap.decode, bytes) : Basemap.decode(bytes);
+      // Trimmed while loading: drop the result (it reloads when needed).
+      if (!_requested.contains(file)) return;
       _loaded[file] = map;
       _merged = Basemap.merge(_loaded.values);
       notifyListeners();

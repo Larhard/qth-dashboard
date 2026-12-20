@@ -70,7 +70,8 @@ OpenStreetMap data is used in three places:
 
 1. Online map tiles (map layer "OpenStreetMap"), loaded from
    tile.openstreetmap.org only while the map is viewed, under the OSM
-   Tile Usage Policy (no bulk or offline download), with the visible
+   Tile Usage Policy (cached briefly per HTTP headers with a size cap;
+   never prefetched or downloaded in bulk), with the visible
    credit "© OpenStreetMap contributors".
 
 2. Offline map files (raster MBTiles) rendered by this project from
@@ -108,7 +109,8 @@ Map data: © OpenStreetMap contributors (ODbL)
 Elevation: SRTM (NASA, public domain)
 
 Online map layer "OpenTopoMap", loaded from tile.opentopomap.org only
-while the map is viewed (no bulk or offline download).
+while the map is viewed (cached briefly per HTTP headers with a size cap;
+never prefetched or downloaded in bulk).
 
 https://opentopomap.org/about
 Licence: https://creativecommons.org/licenses/by-sa/3.0/

@@ -279,6 +279,8 @@ class _MapScreenState extends State<MapScreen> {
       GetStorage().write(_cameraKey, [c.center.latitude, c.center.longitude, c.zoom]);
     } catch (_) {}
     widget.poiData.release();
+    // TODO(P11): free the detailed basemap levels once BasemapStore.trim() lands (F2):
+    // (widget.basemapStore ?? BasemapStore.instance).trim();
     _controller.dispose();
     super.dispose();
   }

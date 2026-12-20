@@ -55,4 +55,12 @@ void main() {
     expect(r.unknownRefs, ['GIA DAI/XX-999']);
     expect(rs.isLoaded(PoiCategory.gia), isFalse);
   }, skip: bundled ? false : 'no bundled reference data');
+
+  test('activation import matches lower-case codes in the real llota list (llro-0156)', () async {
+    final scan = scanAdif('<QSO_DATE:8>20250501<MY_SIG:5>LLOTA<MY_SIG_INFO:9>LLRO-0156<EOR>',
+        today: DateTime(2026, 1, 1));
+    final r = await checkImportAgainstTables(scan).timeout(const Duration(seconds: 20));
+    expect(r.log.refsFor(PoiCategory.llota), {'LLRO-0156'});
+    expect(r.unknownRefs, isEmpty);
+  }, skip: bundled ? false : 'no bundled reference data');
 }

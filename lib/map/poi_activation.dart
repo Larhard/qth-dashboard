@@ -65,12 +65,22 @@ class ResolvedPoiSource {
 }
 
 /// Caches [ResolvedPoiSource]s per source until the activation data changes.
+///
+/// Two further caches make a filter change cheap (P5): the activated rows of a
+/// source (a table scan) are kept per log + revision, so switching the filter
+/// does not rescan; and the filtered source of the last hidden-row set is
+/// reused when the same rows are hidden again (its cluster index too).
 class PoiActivationResolver {
   final _cache = <PoiSource, ResolvedPoiSource>{};
   PoiActivation? _last;
+  final _rows = <PoiSource, (ActivationLog, int, Int32List)>{};
+  final _filtered = <PoiSource, (Int32List, RefPoiSource)>{};
 
   /// How many sources were (re)computed — for tests.
   int computeCount = 0;
+
+  /// How many times activated rows were looked up in a table — for tests.
+  int rowScanCount = 0;
 
   List<ResolvedPoiSource> resolve(List<PoiSource> sources, PoiActivation activation) {
     if (activation != _last) {
@@ -79,14 +89,41 @@ class PoiActivationResolver {
     }
     final out = [for (final s in sources) _cache[s] ??= _compute(s, activation)];
     if (_cache.length > sources.length) _cache.removeWhere((s, _) => !sources.contains(s));
+    if (_rows.length > sources.length) _rows.removeWhere((s, _) => !sources.contains(s));
+    if (_filtered.length > sources.length) _filtered.removeWhere((s, _) => !sources.contains(s));
     return out;
+  }
+
+  Int32List _activatedRows(RefPoiSource s, PoiActivation a) {
+    final hit = _rows[s];
+    if (hit != null && identical(hit.$1, a.log) && hit.$2 == a.revision) return hit.$3;
+    rowScanCount++;
+    final rows = s.activatedRows(a.log.refsFor(s.category));
+    _rows[s] = (a.log, a.revision, rows);
+    return rows;
+  }
+
+  RefPoiSource _without(RefPoiSource s, Int32List hidden) {
+    final hit = _filtered[s];
+    if (hit != null && _sameRows(hit.$1, hidden)) return hit.$2;
+    final eff = withoutRows(s, hidden);
+    _filtered[s] = (hidden, eff);
+    return eff;
+  }
+
+  static bool _sameRows(Int32List a, Int32List b) {
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
   }
 
   ResolvedPoiSource _compute(PoiSource s, PoiActivation a) {
     computeCount++;
     final c = s.category;
     if (s is! RefPoiSource || a.log.countFor(c) == 0) return ResolvedPoiSource(s, s, null);
-    final rows = s.activatedRows(a.log.refsFor(c));
+    final rows = _activatedRows(s, a);
     if (rows.isEmpty) return ResolvedPoiSource(s, s, null);
     // Activated rows are few: decode their refs once to read the dates.
     final judge = ActivationJudge(a.filter, a.today);
@@ -103,7 +140,7 @@ class PoiActivationResolver {
       }
     }
     if (hidden.isEmpty) return ResolvedPoiSource(s, s, shown.isEmpty ? null : shown);
-    final eff = withoutRows(s, Int32List.fromList(hidden));
+    final eff = _without(s, Int32List.fromList(hidden));
     if (shown.isEmpty) return ResolvedPoiSource(s, eff, null);
     // Re-number marks into the filtered source's rows.
     final keepMarks = <int, ActivationMark>{};

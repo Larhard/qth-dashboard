@@ -63,6 +63,21 @@ class FakeHttp implements DownloadHttp {
   void close() {}
 }
 
+/// Answers every request with [answer] (one hand-made response per test).
+class OneShotHttp implements DownloadHttp {
+  final DownloadResponse Function(int rangeStart) answer;
+  final requests = <int>[];
+  OneShotHttp(this.answer);
+  @override
+  Future<DownloadResponse> get(Uri url, {int rangeStart = 0}) async {
+    requests.add(rangeStart);
+    return answer(rangeStart);
+  }
+
+  @override
+  void close() {}
+}
+
 Uint8List _bytes(int n, [int seed = 1]) => Uint8List.fromList([for (var i = 0; i < n; i++) (i * 31 + seed) & 0xFF]);
 String _sha(List<int> b) => crypto.sha256.convert(b).toString();
 
@@ -157,6 +172,94 @@ void main() {
     });
   });
 
+  group('downloadToFile (Range edge cases)', () {
+    Matcher msg(String part) => throwsA(isA<MapDownloadException>().having((e) => e.message, 'msg', contains(part)));
+
+    test('T3: 416 for a SHORT file of known size is an error, never a silent success', () async {
+      // The server says the resource is 500 bytes (what we have) but the
+      // catalogue expects 1000: the remote changed. Before the fix this
+      // returned 500 as "done" and looped into "damaged".
+      final f = File('${fresh().path}/a.part')..writeAsBytesSync(_bytes(500));
+      final http = OneShotHttp(
+          (_) => const DownloadResponse(statusCode: 416, body: Stream.empty(), contentRange: 'bytes */500'));
+      await expectLater(
+          downloadToFile(http: http, url: 'https://x/a', file: f, expectedBytes: 1000, isCancelled: () => false),
+          msg('changed'));
+      expect(f.existsSync(), isFalse);
+    });
+
+    test('416 with unknown size: complete when the totals agree, else the remote changed', () async {
+      final ok = File('${fresh().path}/b.part')..writeAsBytesSync(_bytes(40));
+      final same = OneShotHttp(
+          (_) => const DownloadResponse(statusCode: 416, body: Stream.empty(), contentRange: 'bytes */40'));
+      expect(await downloadToFile(http: same, url: 'https://x/b', file: ok, isCancelled: () => false), 40);
+
+      final other = OneShotHttp(
+          (_) => const DownloadResponse(statusCode: 416, body: Stream.empty(), contentRange: 'bytes */90'));
+      await expectLater(downloadToFile(http: other, url: 'https://x/b', file: ok, isCancelled: () => false),
+          msg('changed'));
+      expect(ok.existsSync(), isFalse);
+    });
+
+    test('an unexpected 206 start drops the partial file', () async {
+      final f = File('${fresh().path}/c.part')..writeAsBytesSync(_bytes(100));
+      final http = OneShotHttp((_) => DownloadResponse(
+          statusCode: 206, body: Stream.value(_bytes(10)), contentRange: 'bytes 50-59/200', contentLength: 10));
+      await expectLater(
+          downloadToFile(http: http, url: 'https://x/c', file: f, expectedBytes: 200, isCancelled: () => false),
+          msg('unexpected range'));
+      expect(f.existsSync(), isFalse);
+    });
+
+    test('a size mismatch (Content-Range total or a 200 Content-Length) stops before writing', () async {
+      final f = File('${fresh().path}/d.part')..writeAsBytesSync(_bytes(10));
+      final ranged = OneShotHttp((_) => DownloadResponse(
+          statusCode: 206, body: Stream.value(_bytes(90)), contentRange: 'bytes 10-99/100', contentLength: 90));
+      await expectLater(
+          downloadToFile(http: ranged, url: 'https://x/d', file: f, expectedBytes: 300, isCancelled: () => false),
+          msg('Size mismatch'));
+      expect(f.lengthSync(), 10);
+
+      final g = File('${fresh().path}/e.part');
+      final whole = OneShotHttp(
+          (_) => DownloadResponse(statusCode: 200, body: Stream.value(_bytes(50)), contentLength: 50));
+      await expectLater(
+          downloadToFile(http: whole, url: 'https://x/e', file: g, expectedBytes: 300, isCancelled: () => false),
+          msg('Size mismatch'));
+    });
+
+    test('more data than expected is refused', () async {
+      final f = File('${fresh().path}/f.part');
+      final http = OneShotHttp((_) => DownloadResponse(statusCode: 200, body: Stream.value(_bytes(30))));
+      await expectLater(
+          downloadToFile(http: http, url: 'https://x/f', file: f, expectedBytes: 20, isCancelled: () => false),
+          msg('more data'));
+    });
+
+    test('a local file larger than expected is discarded and downloaded from zero', () async {
+      final data = _bytes(60);
+      final http = FakeHttp()..files['https://x/g'] = data;
+      final f = File('${fresh().path}/g.part')..writeAsBytesSync(_bytes(99));
+      expect(await downloadToFile(http: http, url: 'https://x/g', file: f, expectedBytes: 60, isCancelled: () => false),
+          60);
+      expect(http.requests.single, ('https://x/g', 0));
+      expect(f.readAsBytesSync(), data);
+    });
+
+    test('C7: unknown size + truncated body (Content-Length known) is not accepted', () async {
+      final f = File('${fresh().path}/h.part');
+      final http = OneShotHttp(
+          (_) => DownloadResponse(statusCode: 200, body: Stream.value(_bytes(50)), contentLength: 100));
+      await expectLater(downloadToFile(http: http, url: 'https://x/h', file: f, isCancelled: () => false),
+          msg('closed early'));
+      // A resumed 206 that ends short of the Content-Range total is caught too.
+      final resumed = OneShotHttp((_) => DownloadResponse(
+          statusCode: 206, body: Stream.value(_bytes(10)), contentRange: 'bytes 50-99/100', contentLength: 50));
+      await expectLater(downloadToFile(http: resumed, url: 'https://x/h', file: f, isCancelled: () => false),
+          msg('closed early'));
+    });
+  });
+
   group('runFileJob (parts, SHA-256, concatenation)', () {
     DownloadJob job(List<Uint8List> parts, {String? wholeSha, List<String>? partShas}) {
       final all = [for (final p in parts) ...p];
@@ -234,6 +337,26 @@ void main() {
           throwsA(isA<MapDownloadException>()));
       expect(File('${dir.path}/region_t.mbtiles.tmp').existsSync(), isFalse);
       expect(j.appended, 0);
+    });
+
+    test('T1: a finished link of unknown size is not truncated on Resume', () async {
+      final dir = fresh();
+      final data = utf8.encode('LINK-MAP-CONTENT');
+      final j = DownloadJob(
+          kind: JobKind.link,
+          key: 'link_1',
+          name: 'l',
+          parts: [const MapCatalogPart(url: 'https://x/l', bytes: 0, sha256: '')],
+          sha256: '',
+          bytes: data.length, // learned when the part finished
+          attribution: '',
+          appended: 1);
+      File('${dir.path}/link_1.mbtiles.tmp').writeAsBytesSync(data);
+      final http = FakeHttp();
+      final out = await runFileJob(job: j, dir: dir, http: http, isCancelled: () => false, onProgress: (a, b) {});
+      expect(out.readAsBytesSync(), data);
+      expect(http.requests, isEmpty);
+      expect(j.doneHint, data.length);
     });
 
     test('sha256OfFile matches crypto', () async {
@@ -377,6 +500,196 @@ void main() {
       expect(m?.name, 'a.mbtiles');
       expect(installs.single.$1, 'LINKMAP');
       expect(installs.single.$3, isNull);
+    });
+  });
+
+  group('MapDownloadService: pause, cancel, failures (T5, T1, T2, C1, C5)', () {
+    late FakeHttp http;
+    late Directory work;
+    late List<String> installs;
+    Object? installError;
+    Object? workDirError;
+
+    MapDownloadService svc() => MapDownloadService(
+          httpFactory: () => http,
+          workDir: () async {
+            final e = workDirError;
+            workDirError = null;
+            if (e != null) throw e;
+            return work;
+          },
+          freeBytes: (_) async => null,
+          installer: (path, {required displayName, fallbackAttribution}) async {
+            final e = installError;
+            installError = null;
+            if (e != null) throw e;
+            installs.add(File(path).readAsStringSync());
+            File(path).deleteSync();
+            return OfflineMapInfo(fileName: 'f', name: displayName, format: 'png', sizeBytes: 1, attribution: 'a');
+          },
+        );
+
+    MapCatalogRegion region(List<int> data) => MapCatalog.parse(jsonEncode({
+          'format': 1,
+          'regions': [
+            {
+              'id': 'pl-test',
+              'name': 'Test region',
+              'bounds': [19, 49, 20, 50],
+              'minZoom': 6,
+              'maxZoom': 12,
+              'format': 'png',
+              'attribution': '© OSM',
+              'bytes': data.length,
+              'sha256': _sha(data),
+              'parts': [
+                {'url': 'https://x/m', 'bytes': data.length, 'sha256': _sha(data)}
+              ],
+            }
+          ],
+        })).regions.single;
+
+    /// Calls [act] once, the first time [when] holds for the status.
+    void once(MapDownloadService s, bool Function(DownloadStatus) when, void Function() act) {
+      var fired = false;
+      s.status.addListener(() {
+        if (!fired && when(s.status.value)) {
+          fired = true;
+          act();
+        }
+      });
+    }
+
+    final data = utf8.encode('MAPDATA-0123456789-ABCDEFGHIJ');
+
+    setUp(() async {
+      http = FakeHttp()..files['https://x/m'] = Uint8List.fromList(data);
+      work = fresh();
+      installs = [];
+      installError = null;
+      workDirError = null;
+      await GetStorage().erase();
+    });
+
+    test('pause mid-download keeps the part file and the job; Resume continues with Range', () async {
+      final s = svc();
+      once(s, (st) => st.phase == DownloadPhase.downloading && st.done > 0, s.pause);
+      expect(await s.startRegion(region(data)), isNull);
+      expect(s.status.value.phase, DownloadPhase.paused);
+      expect(s.status.value.resumable, isTrue);
+      expect(GetStorage().read(MapDownloadService.jobKey), isNotNull);
+      final part = File('${work.path}/region_pl-test.part0');
+      final have = part.lengthSync();
+      expect(have, inExclusiveRange(0, data.length));
+      expect(installs, isEmpty);
+
+      expect((await s.resume())?.name, 'Test region');
+      expect(http.requests.last, ('https://x/m', have));
+      expect(installs.single, utf8.decode(data));
+    });
+
+    test('cancel while running deletes files and the job', () async {
+      final s = svc();
+      once(s, (st) => st.phase == DownloadPhase.downloading && st.done > 0, () => s.cancel());
+      expect(await s.startRegion(region(data)), isNull);
+      expect(s.status.value.phase, DownloadPhase.idle);
+      expect(work.listSync(), isEmpty);
+      expect(GetStorage().read(MapDownloadService.jobKey), isNull);
+    });
+
+    test('cancel of a paused job (after a restart) deletes its files', () async {
+      final s = svc();
+      once(s, (st) => st.phase == DownloadPhase.downloading && st.done > 0, s.pause);
+      await s.startRegion(region(data));
+      expect(work.listSync(), isNotEmpty);
+      final again = svc()..restore();
+      expect(again.status.value.phase, DownloadPhase.paused);
+      await again.cancel();
+      expect(work.listSync(), isEmpty);
+      expect(GetStorage().read(MapDownloadService.jobKey), isNull);
+      expect(again.status.value.job, isNull);
+    });
+
+    test('a paused job blocks a different download until resumed or cancelled', () async {
+      final s = svc();
+      once(s, (st) => st.phase == DownloadPhase.downloading && st.done > 0, s.pause);
+      await s.startRegion(region(data));
+      http.files['https://x/other.mbtiles'] = utf8.encode('OTHER');
+      await expectLater(s.startLink('https://x/other.mbtiles'),
+          throwsA(isA<MapDownloadException>().having((e) => e.message, 'm', contains('is paused'))));
+      expect(installs, isEmpty);
+    });
+
+    test('an unusable map (OfflineMapException) fails for good: files and job deleted', () async {
+      final s = svc();
+      installError = const OfflineMapException('This is a vector MBTiles file (pbf).');
+      await expectLater(s.startRegion(region(data)),
+          throwsA(isA<MapDownloadException>().having((e) => e.message, 'm', contains('vector'))));
+      expect(s.status.value.phase, DownloadPhase.failed);
+      expect(s.status.value.resumable, isFalse);
+      expect(GetStorage().read(MapDownloadService.jobKey), isNull);
+      expect(work.listSync(), isEmpty);
+    });
+
+    test('a corrupt persisted job is dropped on restore', () async {
+      await GetStorage().write(MapDownloadService.jobKey, {'kind': 'bogus', 'key': 1});
+      final s = svc()..restore();
+      expect(s.status.value.job, isNull);
+      expect(GetStorage().read(MapDownloadService.jobKey), isNull);
+    });
+
+    test('T1/C2: link of unknown size — Resume after a failed install installs the full file', () async {
+      final s = svc();
+      http.files['https://x/l.mbtiles'] = utf8.encode('LINK-MAP-CONTENT');
+      installError = const FileSystemException('disk hiccup');
+      await expectLater(s.startLink('https://x/l.mbtiles'), throwsA(isA<MapDownloadException>()));
+      expect(s.status.value.resumable, isTrue);
+      final requests = http.requests.length;
+
+      final again = svc()..restore(); // also across an app restart
+      expect((await again.resume())?.name, 'l.mbtiles');
+      expect(installs.single, 'LINK-MAP-CONTENT'); // not truncated to 0
+      expect(http.requests.length, requests); // nothing downloaded again
+    });
+
+    test('T2/C6: a failure before the transfer does not leave downloads blocked', () async {
+      final s = svc();
+      workDirError = const FileSystemException('no app dir');
+      await expectLater(s.startRegion(region(data)), throwsA(isA<MapDownloadException>()));
+      expect(s.isRunning, isFalse);
+      expect(s.status.value.phase, DownloadPhase.failed);
+      expect(s.status.value.job?.name, 'Test region');
+      expect((await s.resume())?.name, 'Test region');
+      expect(installs.single, utf8.decode(data));
+    });
+
+    test('C5: Pause during the checksum check is honoured before installing', () async {
+      final s = svc();
+      once(s, (st) => st.phase == DownloadPhase.verifying, s.pause);
+      expect(await s.startRegion(region(data)), isNull);
+      expect(installs, isEmpty);
+      expect(s.status.value.phase, DownloadPhase.paused);
+      final requests = http.requests.length;
+      expect((await s.resume())?.name, 'Test region');
+      expect(installs.single, utf8.decode(data));
+      expect(http.requests.length, requests); // the verified file was kept
+    });
+
+    test('C1: an aerial download that receives no tile fails and installs nothing', () async {
+      final s = svc();
+      final plan = OrthoPlan.of(const MapBounds(19.9496, 49.2992, 19.9497, 49.2993), minZoom: 15, maxZoom: 15)!;
+      for (final (z, x, y) in plan.tiles()) {
+        http.files[GugikOrtho.tileUrl(z, x, y)] = utf8.encode('<?xml version="1.0"?><ExceptionReport/>');
+      }
+      await expectLater(
+          s.startOrtho(plan),
+          throwsA(isA<MapDownloadException>()
+              .having((e) => e.message, 'm', contains('No aerial photo tiles were received for this area'))));
+      expect(installs, isEmpty);
+      expect(s.status.value.phase, DownloadPhase.failed);
+      expect(s.status.value.resumable, isFalse);
+      expect(GetStorage().read(MapDownloadService.jobKey), isNull);
+      expect(work.listSync(), isEmpty);
     });
   });
 
