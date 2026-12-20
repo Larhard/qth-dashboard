@@ -34,12 +34,12 @@ budget_paths="${QTH_BUDGET_PATHS:-/var/www/qth $repo}"   # what counts against t
 dart_opts="${QTH_DART_OPTS:---old_gen_heap_size=512}"    # Dart VM heap cap (MB): GC harder instead of growing
 docker_limits="${QTH_DOCKER_LIMITS:---memory 768m --cpus 0.5}"   # docker mode only (systemd caps don't reach it)
 # The refresh command, run in the repo root with `dart` = the Dart SDK.
-# PLACEHOLDER default: set QTH_REFRESH_CMD in the env file to the POI tool's
-# confirmed command.
+# Default = the POI tool's command (docs/playgrounds.md); override with
+# QTH_REFRESH_CMD in the env file.
 # {MAPS} is replaced by the pack directory (inside the container: /maps).
 # Overpass only: the Geofabrik fallback downloads whole country extracts (GBs).
 cmd="${QTH_REFRESH_CMD:-}"
-[[ -n "$cmd" ]] || cmd='dart tool/fetch_playgrounds.dart --pack all --source overpass --publish-dir {MAPS} --max-age-days 80 --keep-days 14'
+[[ -n "$cmd" ]] || cmd='dart tool/fetch_playgrounds.dart --pack all --source overpass --publish-dir {MAPS} --max-age-days 80 --keep-days 14 --min-free-disk 1G'
 placeholder='{MAPS}'
 
 log() { echo "[qth-refresh $(date -u +%FT%TZ)] $*"; }

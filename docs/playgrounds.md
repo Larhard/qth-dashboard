@@ -50,7 +50,7 @@ server that hosts the packs.
 
 | pack | countries | est. rows | est. `.tsv.gz` |
 |---|---|---|---|
-| `europe` (bundled + published) | EU 27, IS LI NO CH GB, AL BA ME MK RS XK, UA MD BY, AD MC SM VA FO GI IM JE GG AX | see §7 (measured) | see §7 |
+| `europe` (bundled + published) | EU 27, IS LI NO CH GB, AL BA ME MK RS XK, UA MD BY, AD MC SM VA FO GI IM JE GG AX | 560 k (measured) | 7.6 MB (18.3 MB raw) |
 | `north-america` | US CA GL BM PM | ~120 k | ~1.6 MB |
 | `latin-america` | Mexico, Central America, Caribbean, South America | ~45 k | ~0.6 MB |
 | `russia-central-asia` | RU GE AM AZ KZ UZ KG TJ TM MN | ~110 k | ~1.4 MB |
@@ -60,13 +60,16 @@ server that hosts the packs.
 | `africa` | all of Africa | ~15 k | ~0.2 MB |
 | `oceania` | AU NZ and the Pacific | ~35 k | ~0.5 MB |
 
-Estimates use the measured ~13 bytes per row gzip (~33 bytes raw); every pack
-is far below the 10–15 MB target. `dart tool/fetch_playgrounds.dart --list`
+Estimates use the measured 13.6 bytes per row gzip (32.7 bytes raw, Europe);
+every pack is below the 10–15 MB target. All nine packs together ≈ 13 MB gzip. `dart tool/fetch_playgrounds.dart --list`
 prints the authoritative list. Each country is in exactly one pack (test).
 With the Geofabrik source a country's extract is not clipped to its border
 (e.g. Singapore comes from `malaysia-singapore-brunei`), so a pack can contain
 some rows of its neighbours; rows are de-duplicated inside a pack, and the
-few duplicates between packs are harmless (same point twice).
+few duplicates between packs are harmless (same point twice). Territories the
+Geofabrik index doesn't tag (XK, JE, GG, VA, AX) use the extract that contains
+them (`kosovo`, `guernsey-jersey`, `italy`, `finland`), clipped to the
+territory's box; these are only used when Overpass can't serve them.
 
 ## 3. Building
 
@@ -86,7 +89,8 @@ Options (`--help`): `--source auto|overpass|geofabrik`, `--cache DIR`
 (`.playgrounds_cache`, git-ignored), `--max-age-days N` (default 60),
 `--refresh`, `--out-dir`, `--assets/--no-assets`, `--publish-dir`,
 `--base-url`, `--keep-days`, `--endpoint` (repeatable), `--pause-s`,
-`--osmium auto|local|docker`, `--docker-image`, `--keep-pbf`, `--log FILE`,
+`--osmium auto|local|docker`, `--docker-image`, `--keep-pbf`, `--mirror URL`,
+`--min-free-disk SIZE` (default `1G`), `--log FILE`,
 `--version`, `--list`.
 
 **Sources** (per country; each finished country is cached, so an interrupted
@@ -104,8 +108,13 @@ run resumes and an incremental refresh only re-fetches countries older than
   with `osmium tags-filter` + `osmium export` (local `osmium` or the
   `qth-offline-maps:1` Docker image). Reliable, but heavy: Europe's extracts
   total ≈ 36 GB, measured ≈ 2.2–2.7 MB/s (several hours).
-- `auto` (default) tries Overpass 3 times per country, then Geofabrik; without
-  osmium (e.g. the plain Dart Docker image) it uses Overpass only, 8 tries.
+  Extracts are fetched from the openstreetmap.fr mirror first
+  (`--mirror`, same paths as Geofabrik; measured ≈ 8 MB/s vs 1–2.8 MB/s) and
+  from Geofabrik when the mirror lacks the file.
+- `auto` (default) tries Overpass 3 times per country, then the extracts;
+  after two countries in a row that Overpass wouldn't serve it skips Overpass
+  for the next six (then probes again). Without osmium (e.g. the plain Dart
+  Docker image) it uses Overpass only, 8 tries.
 
 **Deterministic output.** Rows are sorted by OSM type and id with a fixed
 number format; the header date and the pack `version` (`yyyymmddHH`) come from
@@ -114,6 +123,28 @@ timestamp), not the clock; gzip uses a fixed header (mtime 0, OS "unknown").
 If a rebuild produces the same rows as the previous output, the previous file
 is kept byte for byte — the sha256 and the catalogue entry change only when
 the data changes, so phones only see "Update available" for real changes.
+
+**Resources** (designed for a small shared VPS: 4 GB RAM, ≤ 10 GB disk):
+
+- *Memory:* countries are fetched one at a time and cached; a pack is built
+  by a streaming merge of the sorted, gzip'd country files (no per-row
+  objects), so memory is bounded by the biggest pack's bytes, not the world.
+  Peak RSS measured 2026-12-20 (`ProcessInfo.maxRss`, printed on the last log
+  line): fresh Germany via Overpass 122 MB; Europe pack (51 countries, 560 k
+  rows) from cache 170 MB as a compiled executable, 356–379 MB with
+  `dart tool/fetch_playgrounds.dart` (the source compiler runs in-process).
+  Both fit a 512 MB budget / 768 MB systemd cap; to stay lean compile once:
+  `dart compile exe tool/fetch_playgrounds.dart -o /tmp/fetch_playgrounds`.
+- *Disk:* the per-country cache is gzip'd (`<cache>/countries/<CC>.tsv.gz`;
+  Europe 7.2 MB, the world ≈ 13 MB) plus the 0.5 MB Geofabrik index; the
+  published packs are ≈ 13 MB, up to ≈ 26 MB while superseded versions are
+  kept for `--keep-days`. With `--source overpass` nothing else is written.
+  The Geofabrik source downloads extracts temporarily (up to 5 GB each,
+  deleted after filtering unless `--keep-pbf`) — don't use it on a small VPS.
+- `--min-free-disk` (default 1 GB) is checked before every extract download
+  and before publishing: if the file system would drop below it, that step is
+  aborted and the previous files and catalogue stay as they were (exit 2 when
+  nothing could be published). Uses `df`; skipped where `df` is missing.
 
 **Exit codes:** `0` every pack built (and published) · `1` partial: some packs
 failed, the others were written/published and the failed ones keep their
@@ -179,7 +210,7 @@ format stays 1; older apps ignore the key; entries with an unknown `kind` or
 
 ```json
 {"id": "playground-singapore", "kind": "poi", "category": "playground",
- "name": "Playgrounds — Singapore", "format": "tsv.gz", "bounds": [100.1, 0.85, 119.27, 7.37],
+ "name": "Playgrounds — Singapore", "format": "tsv.gz", "bounds": [99.66, 1.21, 118.32, 6.71],
  "count": 5121, "version": 2026121921, "updated": "2026-12-19",
  "attribution": "© OpenStreetMap contributors", "license": "ODbL 1.0 (…)",
  "bytes": 65309, "sha256": "…", "parts": [{"url": "v/2026-12-19/playground-singapore-2026121921.tsv.gz", "bytes": 65309, "sha256": "…"}]}
@@ -214,5 +245,24 @@ table and file format, same entry kind `poi`.
 
 ## 7. Measured (2026-12-20)
 
-See the implementation report / `.playgrounds_cache/report-<pack>.json`
-after a build for the current numbers (rows per country, raw and gzip size).
+`.playgrounds_cache/report-<pack>.json` has the numbers of the last build.
+
+**Europe** (data 2026-12-20, version 2026122012): 560,030 playgrounds
+(926 duplicates across country borders dropped), 18.3 MB raw
+(`assets/refs/playground.tsv`), 7.6 MB gzip (`playground-europe.tsv.gz`).
+Release APK (arm + arm64): 62,802,083 → 70,519,253 bytes (+7.7 MB; the
+asset is stored compressed; the baseline predates other slices too).
+
+Per country: DE 137432, GB 49965, FR 47188, PL 47025, ES 37798, NL 34259,
+IT 24539, SE 21183, UA 17746, CZ 15626, CH 14688, FI 13212, AT 12037,
+NO 12014, DK 10008, BE 7868, HU 6371, BY 6215, SK 5790, PT 5368, BG 3928,
+RO 3827, GR 3544, HR 3290, LV 2442, EE 2392, LT 2251, IE 2043, RS 1894,
+MD 1740, LU 1500, SI 1498, IS 1142, CY 892, BA 661, AL 277, MK 259, ME 221,
+MT 201, XK 122, FO 92, IM 78, LI 73, AX 71, AD 53, JE 42, GI 36, GG 21,
+MC 16, SM 9, VA 9.
+
+Cross-check: Germany via Overpass 137,234 vs via the Geofabrik extract
+137,432 (same day). Singapore proof pack (Geofabrik
+`malaysia-singapore-brunei`, so it includes MY/BN): 5,121 rows, 170 kB raw,
+65 kB gzip. Sources: ~half the countries came from Overpass, the rest from
+extracts after the public Overpass instances returned 502 / runtime errors.

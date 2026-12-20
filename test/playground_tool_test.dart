@@ -7,6 +7,8 @@ import 'package:qth_dashboard/models/map_catalog.dart';
 import 'package:qth_dashboard/refdata/playgrounds.dart';
 import 'package:qth_dashboard/refdata/poi_pack.dart';
 
+import '../tool/fetch_playgrounds.dart' show mirrorCandidates, stampVersion, mergeSortedRows, sameBody;
+import 'dart:typed_data';
 import '../tool/src/digest.dart';
 
 /// End-to-end runs of tool/fetch_playgrounds.dart on a bare Dart VM, fed from
@@ -30,14 +32,61 @@ void main() {
     });
   });
 
+  test('mirror URL candidates and version stamps', () {
+    const m = 'https://download.openstreetmap.fr/extracts/';
+    expect(mirrorCandidates('https://download.geofabrik.de/europe/netherlands/netherlands-latest.osm.pbf', m), [
+      '${m}europe/netherlands-latest.osm.pbf',
+      '${m}europe/netherlands/netherlands-latest.osm.pbf',
+    ]);
+    expect(mirrorCandidates('https://download.geofabrik.de/europe/germany-latest.osm.pbf', m),
+        ['${m}europe/germany-latest.osm.pbf']);
+    expect(mirrorCandidates('https://download.geofabrik.de/europe/germany-latest.osm.pbf', ''), isEmpty);
+    expect(mirrorCandidates('https://example.org/x.osm.pbf', m), isEmpty);
+    expect(stampVersion(DateTime.utc(2026, 12, 19, 21, 20)), 2026121921);
+  });
+
+  test('streaming merge of sorted country files: order, de-duplication, bounds', () {
+    Uint8List f(List<Playground> rows) => utf8.encode(encodePlaygroundFile(DateTime.utc(2026, 12, 20), rows));
+    final a = f(const [
+      Playground(type: OsmType.node, osmId: 2, lat: 50, lon: 19),
+      Playground(type: OsmType.way, osmId: 10, lat: 51, lon: 20, name: 'A'),
+    ]);
+    final b = f(const [
+      Playground(type: OsmType.node, osmId: 1, lat: 49, lon: 18),
+      Playground(type: OsmType.way, osmId: 10, lat: 51.5, lon: 20.5), // same object, other source: first file wins
+      Playground(type: OsmType.relation, osmId: 3, lat: 52, lon: 21),
+    ]);
+    final m = mergeSortedRows([a, b]);
+    expect(m.count, 4);
+    expect(utf8.decode(m.body), 'n1\t\t49\t18\nn2\t\t50\t19\nw10\tA\t51\t20\nr3\t\t52\t21\n');
+    expect(m.bounds, (w: 18.0, s: 49.0, e: 21.0, n: 52.0));
+    // Same as encoding everything at once (modulo the duplicate rule).
+    expect(sameBody(utf8.encode('#h\n#pack\n${utf8.decode(m.body)}'), utf8.encode('#other\n${utf8.decode(m.body)}')), isTrue);
+    expect(sameBody(a, b), isFalse);
+    expect(mergeSortedRows(const []).count, 0);
+  });
+
   group('fetch_playgrounds (cached input, no network)', () {
     late Directory tmp;
     late String cache, out, pub;
 
-    void seedCountry(String cc, List<Playground> rows, DateTime t) {
-      File('$cache/countries/$cc.tsv')
-        ..parent.createSync(recursive: true)
-        ..writeAsStringSync(encodePlaygroundFile(t, rows, meta: PoiPackMeta('country-$cc', 2026122008, 'test')));
+    // The tool caches countries gzip'd; [legacy] writes the uncompressed
+    // form older versions left behind (converted on first read).
+    void seedCountry(String cc, List<Playground> rows, DateTime t, {int version = 2026122008, bool legacy = false}) {
+      final text = encodePlaygroundFile(t, rows, meta: PoiPackMeta('country-$cc', version, 'test'));
+      final gz = File('$cache/countries/$cc.tsv.gz'), plain = File('$cache/countries/$cc.tsv');
+      for (final f in [gz, plain]) {
+        if (f.existsSync()) f.deleteSync();
+      }
+      if (legacy) {
+        plain
+          ..parent.createSync(recursive: true)
+          ..writeAsStringSync(text);
+      } else {
+        gz
+          ..parent.createSync(recursive: true)
+          ..writeAsBytesSync(gzip.encode(utf8.encode(text)));
+      }
     }
 
     Future<ProcessResult> run([List<String> extra = const []]) => Process.run('dart', [
@@ -61,7 +110,7 @@ void main() {
       seedCountry('AA', const [
         Playground(type: OsmType.way, osmId: 5, lat: 50.1, lon: 19.1),
         Playground(type: OsmType.node, osmId: 9, lat: 50.2, lon: 19.2),
-      ], t);
+      ], t, legacy: true);
       seedCountry('BB', const [
         Playground(type: OsmType.node, osmId: 9, lat: 50.2, lon: 19.2), // border duplicate
         Playground(type: OsmType.node, osmId: 3, lat: 48, lon: 17, flags: PlaygroundFlags(restricted: true)),
@@ -102,6 +151,9 @@ void main() {
       expect(p.version, 2026122008);
       expect(p.updated, '2026-12-20');
       expect(p.parts.single.url, 'v/2026-12-20/playground-test-2026122008.tsv.gz');
+      // The legacy uncompressed cache was converted to gzip.
+      expect(File('$cache/countries/AA.tsv').existsSync(), isFalse);
+      expect(decodePlaygroundFile(utf8.decode(gzip.decode(File('$cache/countries/AA.tsv.gz').readAsBytesSync()))).length, 2);
       final file = File('$pub/${p.parts.single.url}');
       final gz = file.readAsBytesSync();
       expect(sha256Hex(gz), p.sha256);
@@ -118,10 +170,8 @@ void main() {
 
     test('changed data → new version alongside the old file (kept until pruned)', () async {
       expect((await run()).exitCode, 0);
-      seedCountry('BB', const [Playground(type: OsmType.node, osmId: 4, lat: 47, lon: 16)], DateTime.utc(2026, 12, 21));
-      File('$cache/countries/BB.tsv').writeAsStringSync(File('$cache/countries/BB.tsv')
-          .readAsStringSync()
-          .replaceFirst('version=2026122008', 'version=2026122110'));
+      seedCountry('BB', const [Playground(type: OsmType.node, osmId: 4, lat: 47, lon: 16)], DateTime.utc(2026, 12, 21),
+          version: 2026122110);
       final r = await run(['--keep-days', '0']);
       expect(r.exitCode, 0, reason: '${r.stdout}\n${r.stderr}');
       final p = MapCatalog.parse(File('$pub/catalog.json').readAsStringSync()).poiPack('playground-test')!;
@@ -143,6 +193,13 @@ void main() {
       expect((await run()).exitCode, 75);
       File('$cache/fetch_playgrounds.lock').deleteSync();
       expect((await Process.run('dart', ['tool/fetch_playgrounds.dart', '--nope'], runInShell: true)).exitCode, 2);
+      expect((await run(['--min-free-disk', 'lots'])).exitCode, 2);
+      // Not enough room to publish: nothing published, previous data kept (needs df: skipped where absent).
+      final r = await run(['--min-free-disk', '999999G']);
+      if (!'${r.stdout}${r.stderr}'.contains('df')) {
+        expect(r.exitCode, isNot(0));
+        expect(File('$pub/catalog.json').readAsStringSync(), isNot(contains('poiPacks')));
+      }
     });
   });
 }

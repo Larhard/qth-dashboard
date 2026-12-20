@@ -32,6 +32,11 @@
 //                      else no Geofabrik source) | local | docker
 //   --docker-image I   image with osmium for --osmium docker (default qth-offline-maps:1)
 //   --keep-pbf         keep downloaded .osm.pbf extracts in the cache
+//   --mirror URL       extract mirror tried first with Geofabrik's paths (default
+//                      https://download.openstreetmap.fr/extracts/ — measured 3–6× faster);
+//                      '' = Geofabrik only
+//   --min-free-disk S  keep at least S free (default 1G): checked before downloading an
+//                      extract and before publishing — if short, abort, previous data kept
 //   --log FILE         also append the log to FILE
 //   --list             print the packs and exit
 //
@@ -75,6 +80,26 @@ const _userAgent = 'QTH-Dashboard playground data builder (+https://github.com/L
 const _maxExtractBytes = 5 * 1000 * 1000 * 1000; // never download a single file larger than this
 const _geofabrikIndex = 'https://download.geofabrik.de/index-v1-nogeom.json';
 
+/// ISO codes the Geofabrik index carries on no region → the extract containing them.
+const _geofabrikAlias = {
+  'XK': 'kosovo',
+  'JE': 'guernsey-jersey',
+  'GG': 'guernsey-jersey',
+  'VA': 'italy',
+  'AX': 'finland',
+};
+
+/// Territories served from a larger extract: only rows inside this box
+/// (west, south, east, north) are kept, so the cache holds the territory and
+/// the per-country counts are honest. (The parent's rows would be dropped as
+/// duplicates in the pack anyway.)
+const _aliasClip = <String, (double, double, double, double)>{
+  'VA': (12.44, 41.89, 12.46, 41.91),
+  'AX': (19.0, 59.65, 21.4, 60.7),
+  'JE': (-2.3, 49.1, -1.9, 49.3),
+  'GG': (-2.8, 49.38, -2.1, 49.8),
+};
+
 class _Opts {
   List<String> packs = [bundledPlaygroundPack];
   List<String>? countries;
@@ -95,6 +120,10 @@ class _Opts {
   String dockerImage = 'qth-offline-maps:1';
   bool keepPbf = false;
   String? logPath;
+  /// Free disk space to keep on the publish / cache file system (bytes).
+  int minFreeDisk = 1000 * 1000 * 1000;
+  /// Extract mirror tried before Geofabrik (same paths); '' = Geofabrik only.
+  String mirror = 'https://download.openstreetmap.fr/extracts/';
 }
 
 IOSink? _logSink;
@@ -177,7 +206,8 @@ Future<int> _run(_Opts o) async {
       return 2;
     }
   }
-  _log('== done: ${built.length} pack(s) ok, $failed failed');
+  _log('== done: ${built.length} pack(s) ok, $failed failed; cache ${_mb(_dirBytes(Directory('${o.cache}/countries')))}; '
+      'peak RSS ${_mb(ProcessInfo.maxRss)}');
   if (failed == 0) return 0;
   return built.isEmpty ? 2 : 1;
 }
@@ -234,6 +264,10 @@ _Opts _parseArgs(List<String> argv) {
         o.dockerImage = next();
       case '--keep-pbf':
         o.keepPbf = true;
+      case '--mirror':
+        o.mirror = next();
+      case '--min-free-disk':
+        o.minFreeDisk = _parseSize(next()) ?? (throw _Usage('--min-free-disk takes e.g. 1G, 500M or bytes'));
       case '--log':
         o.logPath = next();
       case '--list':
@@ -306,6 +340,112 @@ class _CountryData {
   _CountryData(this.rows, this.sourceTime);
 }
 
+/// A country's encoded (sorted, de-duplicated) table, as cached.
+class _CountryFile {
+  final Uint8List bytes;
+  final DateTime sourceTime;
+  final int count;
+  _CountryFile(this.bytes, this.sourceTime, this.count);
+}
+
+/// Merges normalized playground files whose rows are sorted by (type, id)
+/// — as [encodePlaygroundFile] writes them — into one sorted body (rows +
+/// line breaks, no header). A ref present in several files is kept once (the
+/// first file's row). Streaming over the byte arrays: no per-row objects.
+({Uint8List body, int count, ({double w, double s, double e, double n})? bounds}) mergeSortedRows(
+    List<Uint8List> files) {
+  final cur = [for (final f in files) _RowCursor(f)..next()];
+  final out = BytesBuilder(copy: false);
+  var count = 0;
+  int? lastType, lastId;
+  var w = 180.0, s = 90.0, e = -180.0, n = -90.0;
+  while (true) {
+    _RowCursor? best;
+    for (final c in cur) {
+      if (!c.done && (best == null || c.type < best.type || (c.type == best.type && c.id < best.id))) best = c;
+    }
+    if (best == null) break;
+    if (best.type != lastType || best.id != lastId) {
+      out
+        ..add(Uint8List.sublistView(best.bytes, best.start, best.end))
+        ..addByte(0x0A);
+      count++;
+      lastType = best.type;
+      lastId = best.id;
+      final (lat, lon) = best.latLon();
+      if (lat < s) s = lat;
+      if (lat > n) n = lat;
+      if (lon < w) w = lon;
+      if (lon > e) e = lon;
+    }
+    best.next();
+  }
+  return (body: out.takeBytes(), count: count, bounds: count == 0 ? null : (w: w, s: s, e: e, n: n));
+}
+
+class _RowCursor {
+  _RowCursor(this.bytes);
+  final Uint8List bytes;
+  int _pos = 0;
+  int start = 0, end = 0, type = 0, id = 0;
+  bool done = false;
+
+  /// Moves to the next data row (skips '#' lines, empty and malformed ones).
+  void next() {
+    while (_pos < bytes.length) {
+      final s = _pos;
+      var e = s;
+      while (e < bytes.length && bytes[e] != 0x0A) {
+        e++;
+      }
+      _pos = e + 1;
+      if (e > s && bytes[e - 1] == 0x0D) e--;
+      if (e - s < 2 || bytes[s] == 0x23) continue;
+      final t = switch (bytes[s]) { 0x6E => 0, 0x77 => 1, 0x72 => 2, _ => -1 }; // n w r
+      if (t < 0) continue;
+      var i = s + 1, v = 0;
+      while (i < e && bytes[i] >= 0x30 && bytes[i] <= 0x39) {
+        v = v * 10 + bytes[i] - 0x30;
+        i++;
+      }
+      if (i == s + 1 || i >= e || bytes[i] != 0x09) continue;
+      start = s;
+      end = e;
+      type = t;
+      id = v;
+      return;
+    }
+    done = true;
+  }
+
+  (double, double) latLon() {
+    final cols = String.fromCharCodes(bytes, start, end).split('\t');
+    return (double.tryParse(cols.length > 2 ? cols[2] : '') ?? 0, double.tryParse(cols.length > 3 ? cols[3] : '') ?? 0);
+  }
+}
+
+/// True when two normalized files have the same rows (ignoring the header
+/// and #pack lines) — "did the data change".
+bool sameBody(Uint8List a, Uint8List b) {
+  final ia = _bodyStart(a), ib = _bodyStart(b);
+  if (a.length - ia != b.length - ib) return false;
+  for (var k = 0; k < a.length - ia; k++) {
+    if (a[ia + k] != b[ib + k]) return false;
+  }
+  return true;
+}
+
+int _bodyStart(Uint8List b) {
+  var i = 0;
+  while (i < b.length && b[i] == 0x23) {
+    while (i < b.length && b[i] != 0x0A) {
+      i++;
+    }
+    i++;
+  }
+  return i.clamp(0, b.length);
+}
+
 /// yyyymmddHH of the source data time — the pack version.
 int stampVersion(DateTime t) {
   final u = t.toUtc();
@@ -326,20 +466,21 @@ class _Builder {
   Map<String, Object?>? _index;
   DateTime? _lastOverpass;
   bool? _localOsmium;
+  int _overpassFailsInRow = 0, _overpassSkip = 0;
 
   void close() => _http.close(force: true);
 
   Future<_Built> buildPack(PlaygroundPack pack) async {
     _log('== pack ${pack.id}: ${pack.countries.length} countries');
-    final all = <Playground>[];
+    final files = <Uint8List>[];
     final perCountry = <String, int>{};
     final failed = <String>[];
     DateTime? newest;
     for (final cc in pack.countries) {
       try {
         final d = await _country(cc);
-        perCountry[cc] = d.rows.length;
-        all.addAll(d.rows);
+        perCountry[cc] = d.count;
+        files.add(d.bytes);
         if (newest == null || d.sourceTime.isAfter(newest)) newest = d.sourceTime;
       } catch (e) {
         failed.add(cc);
@@ -351,38 +492,41 @@ class _Builder {
     }
     final packId = 'playground-${pack.id}';
     final dataTime = newest ?? DateTime.utc(1970);
-    var text = encodePlaygroundFile(dataTime, all, meta: PoiPackMeta(packId, stampVersion(dataTime), pack.id));
-    var bytes = Uint8List.fromList(utf8.encode(text));
+    // Streaming k-way merge of the (sorted) country files: no row objects,
+    // memory ≈ the compressed inputs + the output bytes.
+    final merged = mergeSortedRows(files);
+    files.clear();
+    var bytes = _assemble(
+        RefFileHeader(playgroundCategoryId, dataTime, merged.count), PoiPackMeta(packId, stampVersion(dataTime), pack.id),
+        merged.body);
 
     // Same rows as last time → keep the previous file byte for byte.
     final outFile = File('${o.outDir}/${playgroundPackFileName(pack.id)}');
     final prev = _readPrevious(outFile);
-    if (prev != null && _body(prev) == _body(bytes)) {
+    if (prev != null && sameBody(prev, bytes)) {
       bytes = prev;
-      text = utf8.decode(prev);
       _log('  unchanged since the previous build — keeping its file (same sha256)');
     }
-    final header = RefFileHeader.parse(text.substring(0, text.indexOf('\n')))!;
+    final header = refFileHeaderOf(bytes)!;
     final meta = PoiPackMeta.of(bytes)!;
     final gz = deterministicGzip(bytes);
     final sha = sha256Hex(gz);
+    final total = perCountry.values.fold(0, (a, b) => a + b);
     _log('  per country: ${perCountry.entries.map((e) => '${e.key} ${e.value}').join(', ')}');
-    _log('  ${pack.id}: ${header.count} playgrounds (${all.length - header.count} duplicate features dropped), '
+    _log('  ${pack.id}: ${header.count} playgrounds (${total - header.count} duplicates across countries dropped), '
         '${_mb(bytes.length)} raw, ${_mb(gz.length)} gzip, data ${_ymd(header.date)}, version ${meta.version}');
 
     if (o.assets ?? (pack.bundled && o.publishDir == null)) {
       if (pack.bundled) {
         final f = File('assets/refs/$bundledPlaygroundAsset');
-        if (!f.existsSync() || _body(f.readAsBytesSync()) != _body(bytes) || f.lengthSync() != bytes.length) {
-          f.writeAsBytesSync(bytes);
-        }
+        _writeIfChanged(f, bytes);
         _updateManifest(header, bytes.length, meta);
         _log('✓ ${f.path} (manifest updated)');
       }
     }
     outFile.parent.createSync(recursive: true);
     _writeIfChanged(outFile, gz);
-    final pkg = _packageJson(pack, header, meta, gz, sha, all);
+    final pkg = _packageJson(pack, header, meta, gz, sha, merged.bounds);
     final pkgFile = File('${o.outDir}/$packId.package.json');
     _writeIfChanged(pkgFile, utf8.encode('${const JsonEncoder.withIndent('  ').convert(pkg)}\n'));
     _log('✓ ${outFile.path} (${_mb(gz.length)}, sha256 ${sha.substring(0, 12)}…) + ${pkgFile.path}');
@@ -401,6 +545,13 @@ class _Builder {
     return _Built(pack, packId, gz, sha, pkg);
   }
 
+  static Uint8List _assemble(RefFileHeader h, PoiPackMeta meta, Uint8List body) {
+    final b = BytesBuilder(copy: false)
+      ..add(utf8.encode('${h.encode()}\n${meta.encode()}\n'))
+      ..add(body);
+    return b.takeBytes();
+  }
+
   /// The previous pack output (decompressed), if any.
   Uint8List? _readPrevious(File gzFile) {
     try {
@@ -411,12 +562,6 @@ class _Builder {
     }
   }
 
-  /// Rows only (after the header and #pack lines), for "did the data change".
-  static String _body(Uint8List bytes) {
-    final lines = const LineSplitter().convert(utf8.decode(bytes, allowMalformed: true));
-    return lines.where((l) => !l.startsWith('#')).join('\n');
-  }
-
   void _writeIfChanged(File f, List<int> data) {
     if (f.existsSync() && f.lengthSync() == data.length && sha256Hex(f.readAsBytesSync()) == sha256Hex(data)) return;
     final tmp = File('${f.path}.part')..writeAsBytesSync(data, flush: true);
@@ -424,18 +569,12 @@ class _Builder {
     tmp.renameSync(f.path);
   }
 
-  Map<String, Object?> _packageJson(
-      PlaygroundPack pack, RefFileHeader header, PoiPackMeta meta, Uint8List gz, String sha, List<Playground> rows) {
-    var w = 180.0, s = 90.0, e = -180.0, n = -90.0;
-    for (final p in rows) {
-      if (p.lon < w) w = p.lon;
-      if (p.lon > e) e = p.lon;
-      if (p.lat < s) s = p.lat;
-      if (p.lat > n) n = p.lat;
-    }
+  Map<String, Object?> _packageJson(PlaygroundPack pack, RefFileHeader header, PoiPackMeta meta, Uint8List gz,
+      String sha, ({double w, double s, double e, double n})? bounds) {
     double floor2(double v) => (v * 100).floorToDouble() / 100;
     double ceil2(double v) => (v * 100).ceilToDouble() / 100;
-    final ok = rows.isNotEmpty && w < e && s < n;
+    final b = bounds;
+    final ok = b != null && b.w < b.e && b.s < b.n;
     final name = playgroundPackFileName(pack.id);
     return {
       'kind': 'poi',
@@ -444,7 +583,7 @@ class _Builder {
       'name': 'Playgrounds — ${pack.name}',
       'description': 'OpenStreetMap leisure=playground: ${pack.countries.join(', ')}',
       'format': 'tsv.gz',
-      'bounds': ok ? [floor2(w), floor2(s), ceil2(e), ceil2(n)] : [-180, -90, 180, 90],
+      'bounds': ok ? [floor2(b.w), floor2(b.s), ceil2(b.e), ceil2(b.n)] : [-180, -90, 180, 90],
       'count': header.count,
       'version': meta.version,
       'updated': _ymd(header.date),
@@ -474,32 +613,56 @@ class _Builder {
     f.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(m));
   }
 
-  // ── one country, cached ───────────────────────────────────────────────────
+  // ── one country, cached (gzip) ────────────────────────────────────────────
 
-  Future<_CountryData> _country(String cc) async {
-    final cached = File('${o.cache}/countries/$cc.tsv');
-    if (!o.refresh && cached.existsSync()) {
-      final age = DateTime.now().difference(cached.lastModifiedSync()).inDays;
+  File _cacheFile(String cc) => File('${o.cache}/countries/$cc.tsv.gz');
+
+  Future<_CountryFile> _country(String cc) async {
+    final cached = _cacheFile(cc);
+    final legacy = File('${o.cache}/countries/$cc.tsv'); // uncompressed cache of older tool versions
+    final have = cached.existsSync() ? cached : (legacy.existsSync() ? legacy : null);
+    if (!o.refresh && have != null) {
+      final age = DateTime.now().difference(have.lastModifiedSync()).inDays;
       if (age <= o.maxAgeDays) {
-        final bytes = cached.readAsBytesSync();
-        final text = utf8.decode(bytes);
-        final rows = decodePlaygroundFile(text);
+        var bytes = have.readAsBytesSync();
+        if (isGzip(bytes)) bytes = Uint8List.fromList(gzip.decode(bytes));
         final meta = PoiPackMeta.of(bytes);
-        final header = RefFileHeader.parse(text.substring(0, text.indexOf('\n')));
+        final header = refFileHeaderOf(bytes);
         final t = meta != null && meta.version > 1000000000
             ? _fromVersion(meta.version)
-            : (header?.date ?? cached.lastModifiedSync()).toUtc();
-        _log('  · $cc ${rows.length} (cached, $age d old)');
-        return _CountryData(rows, t);
+            : (header?.date ?? have.lastModifiedSync()).toUtc();
+        if (have == legacy) {
+          // Older tool versions kept the cache uncompressed: convert it (same mtime, so its age is kept).
+          final mtime = legacy.lastModifiedSync();
+          _writeIfChanged(cached, deterministicGzip(bytes));
+          cached.setLastModifiedSync(mtime);
+          legacy.deleteSync();
+        }
+        _log('  · $cc ${header?.count ?? '?'} (cached, $age d old)');
+        return _CountryFile(bytes, t, header?.count ?? 0);
       }
     }
     _CountryData? d;
     var via = '';
     final geofabrik = o.source != 'overpass' && await _geofabrikAvailable();
     if (o.source == 'geofabrik' && !geofabrik) throw StateError('no osmium (local or Docker) for --source geofabrik');
-    if (o.source != 'geofabrik') {
+    // Circuit breaker: after 2 countries in a row that Overpass wouldn't
+    // serve, skip it for the next 6 (then probe again) — each failed country
+    // costs minutes of back-off.
+    final skipOverpass = geofabrik && o.source == 'auto' && _overpassSkip > 0;
+    if (skipOverpass) _overpassSkip--;
+    if (o.source != 'geofabrik' && !skipOverpass) {
       d = await _overpassCountry(cc, attempts: geofabrik ? 3 : 8);
       via = 'overpass';
+      if (d == null) {
+        if (++_overpassFailsInRow >= 2) {
+          _overpassSkip = 6;
+          _overpassFailsInRow = 0;
+          _warn('  Overpass keeps failing — using extracts for the next 6 countries');
+        }
+      } else {
+        _overpassFailsInRow = 0;
+      }
     }
     if (d == null && geofabrik) {
       d = await _geofabrikCountry(cc);
@@ -507,14 +670,14 @@ class _Builder {
     }
     if (d == null) throw StateError('no source could serve $cc');
     if (d.rows.isEmpty) _warn('  ! $cc: 0 playgrounds — check the ISO code / area');
+    final bytes = Uint8List.fromList(utf8.encode(
+        encodePlaygroundFile(d.sourceTime, d.rows, meta: PoiPackMeta('country-$cc', stampVersion(d.sourceTime), via))));
     cached.parent.createSync(recursive: true);
-    final tmp = File('${cached.path}.part')
-      ..writeAsStringSync(
-          encodePlaygroundFile(d.sourceTime, d.rows, meta: PoiPackMeta('country-$cc', stampVersion(d.sourceTime), via)));
-    if (cached.existsSync()) cached.deleteSync();
-    tmp.renameSync(cached.path);
-    _log('  ✓ $cc ${d.rows.length} ($via, data ${d.sourceTime.toIso8601String()})');
-    return d;
+    _writeIfChanged(cached, deterministicGzip(bytes));
+    if (legacy.existsSync()) legacy.deleteSync();
+    final count = refFileHeaderOf(bytes)!.count;
+    _log('  ✓ $cc $count ($via, data ${d.sourceTime.toIso8601String()})');
+    return _CountryFile(bytes, d.sourceTime, count);
   }
 
   // ── Overpass ──────────────────────────────────────────────────────────────
@@ -551,14 +714,17 @@ class _Builder {
   /// The database time of the Overpass instance (`/api/timestamp`); now if
   /// it can't be read.
   Future<DateTime> _overpassTimestamp(String interpreterUrl) async {
-    try {
-      final url = interpreterUrl.replaceFirst(RegExp(r'/interpreter$'), '/timestamp');
-      final req = await _http.getUrl(Uri.parse(url));
-      final res = await req.close().timeout(const Duration(seconds: 30));
-      final body = (await res.transform(utf8.decoder).join()).trim();
-      final t = DateTime.tryParse(body);
-      if (res.statusCode == 200 && t != null) return t.toUtc();
-    } catch (_) {}
+    final url = interpreterUrl.replaceFirst(RegExp(r'/interpreter$'), '/timestamp');
+    for (var attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await Future<void>.delayed(const Duration(seconds: 5));
+      try {
+        final req = await _http.getUrl(Uri.parse(url));
+        final res = await req.close().timeout(const Duration(seconds: 30));
+        final body = (await res.transform(utf8.decoder).join()).trim();
+        final t = DateTime.tryParse(body);
+        if (res.statusCode == 200 && t != null) return t.toUtc();
+      } catch (_) {}
+    }
     _warn('    (no Overpass timestamp — using the current time)');
     return DateTime.now().toUtc();
   }
@@ -594,6 +760,9 @@ class _Builder {
       out.addAll(e.rows);
       if (newest == null || e.sourceTime.isAfter(newest)) newest = e.sourceTime;
     }
+    if (_aliasClip[cc] case (final w, final s, final e, final n)) {
+      out.retainWhere((p) => p.lon >= w && p.lon <= e && p.lat >= s && p.lat <= n);
+    }
     return _CountryData(out, newest!);
   }
 
@@ -622,6 +791,13 @@ class _Builder {
         final c = isoOf(a).length.compareTo(isoOf(b).length);
         return c != 0 ? c : '${a['id']}'.compareTo('${b['id']}');
       });
+    if (cands.isEmpty) {
+      // Territories the index doesn't tag with their code: the extract that contains them.
+      final alias = _geofabrikAlias[cc];
+      for (final f in feats) {
+        if ((f['properties'] as Map)['id'] == alias) cands.add((f['properties'] as Map).cast<String, Object?>());
+      }
+    }
     if (cands.isEmpty) return const [];
     Future<List<({String id, String url})>> expand(Map<String, Object?> p) async {
       final id = '${p['id']}';
@@ -669,8 +845,25 @@ class _Builder {
     final name = id.replaceAll('/', '_');
     final local = File('${dir.path}/$name.osm.pbf');
     if (!local.existsSync()) {
-      _log('    ↓ $id (${_mb(await _headSize(url) ?? 0)})');
-      await _download(url, local);
+      final size = await _headSize(url) ?? 0;
+      final free = freeDiskBytes(dir.path);
+      if (free != null && free < size + o.minFreeDisk) {
+        throw StateError('only ${_mb(free)} free for the ${_mb(size)} extract $id (--min-free-disk ${_mb(o.minFreeDisk)})');
+      }
+      // The mirror first, Geofabrik when it lacks the file (or it is > 5 GB).
+      var src = url;
+      for (final m in mirrorCandidates(url, o.mirror)) {
+        final size = await _headSize(m);
+        if (size != null && size > 0 && size <= _maxExtractBytes) {
+          src = m;
+          break;
+        }
+      }
+      // Partial downloads are kept per source (never resume one server's file from another).
+      final part = File('${dir.path}/$name.${Uri.parse(src).host}.osm.pbf');
+      _log('    ↓ $id from ${Uri.parse(src).host} (${_mb(await _headSize(src) ?? 0)})');
+      await _download(src, part);
+      part.renameSync(local.path);
     }
     final sw = Stopwatch()..start();
     final String w;
@@ -691,10 +884,14 @@ class _Builder {
     final ts = DateTime.tryParse('${r.stdout}'.trim().split('\n').last.trim())?.toUtc();
     if (ts == null) _warn('    (no replication timestamp in $id — using the file time)');
     final seq = File('${dir.path}/$name-pg.geojsonseq');
-    final rows = [
-      for (final line in seq.readAsLinesSync())
-        if (playgroundFromGeoJsonFeature(line) case final p?) p,
-    ];
+    // Streamed line by line (Germany's file is ~100 MB) and de-duplicated
+    // at once (osmium exports a closed way as a line AND an area).
+    final byRef = <String, Playground>{};
+    await for (final line in seq.openRead().transform(utf8.decoder).transform(const LineSplitter())) {
+      final p = playgroundFromGeoJsonFeature(line);
+      if (p != null) byRef[p.ref] = p;
+    }
+    final rows = byRef.values.toList();
     _log('    osmium $id: ${rows.length} features in ${sw.elapsed.inSeconds}s');
     final time = ts ?? local.lastModifiedSync().toUtc();
     for (final f in [seq, File('${dir.path}/$name-pg.osm.pbf'), if (!o.keepPbf) local]) {
@@ -754,6 +951,11 @@ class _Builder {
 /// under `v/` are ever touched.
 void _publish(_Opts o, List<_Built> built) {
   final dir = Directory(o.publishDir!)..createSync(recursive: true);
+  final need = built.fold<int>(0, (a, b) => a + b.data.length) + o.minFreeDisk;
+  final free = freeDiskBytes(dir.path);
+  if (free != null && free < need) {
+    throw StateError('only ${_mb(free)} free on ${dir.path}, need ${_mb(need)} (--min-free-disk) — nothing published');
+  }
   final catFile = File('${dir.path}/catalog.json');
   var catalog = catFile.existsSync() ? MapCatalog.parse(catFile.readAsStringSync()) : const MapCatalog();
   final old = catalog.encode();
@@ -833,6 +1035,51 @@ void _prune(_Opts o, Directory dir, MapCatalog catalog, DateTime now) {
       if (d.listSync().isEmpty) d.deleteSync();
     }
   }
+}
+
+/// "1G", "500M", "200k" or plain bytes (decimal units).
+int? _parseSize(String s) {
+  final m = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*([kKmMgG]?)[bB]?\s*$').firstMatch(s);
+  if (m == null) return null;
+  final mult = switch (m[2]!.toLowerCase()) { 'k' => 1e3, 'm' => 1e6, 'g' => 1e9, _ => 1.0 };
+  return (double.parse(m[1]!) * mult).round();
+}
+
+/// Free bytes on the file system holding [path] (`df -Pk`), or null where it
+/// can't be told (e.g. Windows without df) — then the check is skipped.
+int? freeDiskBytes(String path) {
+  try {
+    final r = Process.runSync('df', ['-Pk', path]);
+    if (r.exitCode != 0) return null;
+    final lines = '${r.stdout}'.trim().split('\n');
+    final cols = lines.last.trim().split(RegExp(r'\s+'));
+    final kb = cols.length >= 4 ? int.tryParse(cols[3]) : null;
+    return kb == null ? null : kb * 1024;
+  } catch (_) {
+    return null;
+  }
+}
+
+int _dirBytes(Directory d) {
+  if (!d.existsSync()) return 0;
+  var n = 0;
+  for (final f in d.listSync(recursive: true).whereType<File>()) {
+    n += f.lengthSync();
+  }
+  return n;
+}
+
+/// Mirror URLs to try for a Geofabrik extract URL: the same path under
+/// [mirror], and the flat form mirrors such as openstreetmap.fr use
+/// (`europe/netherlands/netherlands-latest.osm.pbf` → `europe/netherlands-latest.osm.pbf`).
+List<String> mirrorCandidates(String geofabrikUrl, String mirror) {
+  if (mirror.isEmpty) return const [];
+  final base = mirror.endsWith('/') ? mirror : '$mirror/';
+  final m = RegExp(r'^https://download\.geofabrik\.de/(.*)$').firstMatch(geofabrikUrl);
+  if (m == null) return const [];
+  final path = m.group(1)!;
+  final flat = path.replaceFirstMapped(RegExp(r'(^|/)([^/]+)/\2-latest\.osm\.pbf$'), (x) => '${x[1]}${x[2]}-latest.osm.pbf');
+  return {'$base$flat', '$base$path'}.toList();
 }
 
 String _mb(int bytes) =>

@@ -346,9 +346,15 @@ files some days after they were replaced. So it runs unattended on the VPS,
 and phones see new packs the next time someone taps **Refresh** in the app.
 Tool details: [playgrounds.md](playgrounds.md).
 
-> **The command** is a setting, `QTH_REFRESH_CMD` in `/etc/qth-refresh.env`.
-> The example there follows the tool's current options; check it against
-> `dart tool/fetch_playgrounds.dart --help` before enabling the timer.
+> **The command** is a setting, `QTH_REFRESH_CMD` in `/etc/qth-refresh.env`; default:
+> `dart tool/fetch_playgrounds.dart --pack all --source overpass --publish-dir {MAPS} --max-age-days 80 --keep-days 14 --min-free-disk 1G`.
+> Measured: peak ~360 MB from source, ~170 MB compiled; world cache ~13 MB, all packs ~13 MB
+> (~26 MB while superseded versions are kept). Exit codes: 0 ok, 1 partial (failed packs keep
+> their previous files), 2 failed (incl. too little free disk — nothing changed), 75 already running.
+>
+> **Lower memory (optional):** compile once after each `git pull` with
+> `dart compile exe tool/fetch_playgrounds.dart -o ~/fetch_playgrounds` and set
+> `QTH_REFRESH_CMD="$HOME/fetch_playgrounds --pack all ..."` (same options).
 
 ### 9.1 Install
 As root on the VPS (the refresh runs as the same unprivileged `deploy` user
