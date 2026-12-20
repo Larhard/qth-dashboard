@@ -117,3 +117,14 @@
 - C2-6 [low] fetch_playgrounds.dart:960,983-992 merge-publish drops unknown catalogue fields/entries. Fix: raw-JSON merge of poiPacks only, validate after.
 - C2-7 [low] antimeridian: playground_online.dart:178-182 and playgrounds.dart:440-443 (dup T2-6/O2).
 - C2-8 [low] planner_screen.dart:172-175 planner search ignores Private toggle.
+### Performance (reviewer-performance; desktop JIT, phone ≈ 2–4×)
+- P2-1 [high] ref_detail_sheet.dart:176-198 + playground_widgets.dart:212-218,266-295 every program sheet loads the 18 MB playground table (~1–1.5 s phone CPU, ~70 MB transient) and frees it on close, even with playgrounds disabled (§5.5). Fix: compute only when playground category enabled or on tap; or isolate does load+near and returns hits.
+- P2-2 [high] poi_source.dart:200-217 publicPlaygrounds restricted scan (61–70 ms) + copy in build() on UI thread, every map open. Fix: compute restricted rows in the loader isolate with the table.
+- P2-3 [medium] poi_source.dart:228-236 / 386-404 ClusterIndex.subset() sync (35 ms desktop) on Private toggle / favourites-only views. Fix: compute() for large subsets keeping _lastReady; tiny fresh index for small "only" views.
+- P2-4 [medium] poi_activation.dart:159-166 favourite/activated row scans keyed on global revision → full 560k scan on every filter/chip tap. Fix: data-only revisions (favourites/log) separate from filter counter.
+- P2-5 [medium] poi_service.dart:191-200 Nearby `only` rescans every revision. Fix: share cache from P2-4.
+- P2-6 [medium] poi_service.dart:134-139 + ref_table.dart:258-283 nearest() sorts all candidates in up to 9 dense cells (20–45 ms phone, background overlay path). Fix: running min / bounded heap.
+- P2-7 [medium] memory: subset + full index both kept (~75 MB playgrounds with Private on); pack merge peak ~90 MB (3 copies). Fix: drop the unused one on toggle; chunked parse without concat; read asset in isolate.
+- P2-8 [low] planner_search.dart:105-128,230-262 560k playground search keys (25–40 MB JS heap). Fix: skip unnamed amenity rows.
+- P2-9 [low] playground_online.dart:70-77,228-234 cache in shared GetStorage box (rewritten on every write). Fix: separate container.
+- P2-10 [low] NetworkStatus reuses qth_helper/file_picker channel (naming §5.0).
