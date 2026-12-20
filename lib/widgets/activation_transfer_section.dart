@@ -142,7 +142,7 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
 
   Future<void> _export() async {
     if (_svc.log.isEmpty && _svc.user.isEmpty) {
-      _snack('No activations, favourites or notes to export.');
+      _snack('No activations, ratings or notes to export.');
       return;
     }
     try {
@@ -194,12 +194,14 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
     if (mounted) _snack('All activations deleted.');
   }
 
-  /// e.g. "3 references · 5 activation dates · 2 favourites · 1 note stored".
-  static String _storedSummary(int refs, int dates, int favs, int notes) {
+  /// e.g. "3 references · 5 activation dates · 2 favourites · 1 avoided ·
+  /// 1 note stored".
+  static String _storedSummary(int refs, int dates, int favs, int avoided, int notes) {
     String n(int c, String w) => '$c $w${c == 1 ? '' : 's'}';
     final parts = [
       if (refs > 0) ...[n(refs, 'reference'), n(dates, 'activation date')],
       if (favs > 0) n(favs, 'favourite'),
+      if (avoided > 0) '$avoided avoided',
       if (notes > 0) n(notes, 'note'),
     ];
     return parts.isEmpty ? 'None stored yet.' : '${parts.join(' · ')} stored';
@@ -219,14 +221,15 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
                 child: LinearProgressIndicator(color: _pal.textDim, backgroundColor: _pal.divider),
               )
             : Text(
-                _storedSummary(log.refCount, log.dateCount, _svc.user.favouriteCount, _svc.user.noteCount),
+                _storedSummary(log.refCount, log.dateCount, _svc.user.favouriteCount, _svc.user.avoidedCount,
+                    _svc.user.noteCount),
                 style: sub),
         onTap: _busy ? null : _import,
       ),
       ListTile(
         leading: Icon(Icons.ios_share, color: _pal.textSecondary),
         title: Text('Export backup…', style: TextStyle(color: _pal.textPrimary)),
-        subtitle: Text('JSON file with activations, favourites and notes — import it on another phone '
+        subtitle: Text('JSON file with activations, ratings and notes — import it on another phone '
             'or in the web planner.', style: sub),
         onTap: _export,
       ),

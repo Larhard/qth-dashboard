@@ -208,6 +208,6 @@ void main() {
     await tester.tap(find.text('Export backup…'));
     await tester.pumpAndSettle();
     expect(shared, isFalse);
-    expect(find.text('No activations, favourites or notes to export.'), findsOneWidget);
+    expect(find.text('No activations, ratings or notes to export.'), findsOneWidget);
   });
 }

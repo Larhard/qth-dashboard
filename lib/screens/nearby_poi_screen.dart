@@ -3,10 +3,11 @@ import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 
 import '../config/tuning.dart';
-import '../map/poi_layer.dart' show activationMarkColor;
+import '../map/poi_layer.dart' show activationMarkColor, avoidedPoiColor;
 import '../models/activation_log.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../models/poi_user_data.dart';
 import '../refdata/playgrounds.dart';
 import '../services/activation_service.dart';
 import '../services/network_status.dart';
@@ -21,6 +22,7 @@ import '../widgets/activation_filter_chip.dart';
 import '../widgets/arrow_widget.dart';
 import '../widgets/city_detail_sheet.dart';
 import '../widgets/playground_widgets.dart';
+import '../widgets/poi_user_block.dart' show poiAvoidIcon;
 import '../widgets/poi_widgets.dart';
 import '../widgets/ref_detail_sheet.dart';
 
@@ -116,6 +118,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
               excludeRefs: act.filter == ActivationFilter.all
                   ? null
                   : (c) => act.hiddenRefs(c, today: today),
+              excludeIds: act.ratingFilter.hidesAvoided ? act.ratingHiddenIds : null,
               onlyIds: act.favouritesOnly ? act.user.favouritesFor : null,
               showRestricted: act.showRestricted);
     });
@@ -169,11 +172,15 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   }
 
   void _showOnline(PlaygroundLookup r, {bool offline = false}) {
-    final show = ActivationService.instance.showRestricted;
+    final act = ActivationService.instance;
+    final show = act.showRestricted;
     final kept = [for (final pg in r.items) if (show || !pg.isRestricted) pg];
     final hidden = r.items.length - kept.length;
+    // Avoided playgrounds stay out too (rating filter Default / Favourites).
+    final hideAvoided = act.ratingFilter.hidesAvoided;
     final hits = [
-      for (final pg in kept.take(PlaygroundTuning.nearListMax))
+      for (final pg in kept.where((pg) => !hideAvoided || !act.isAvoided(PoiCategory.playground, pg.ref))
+          .take(PlaygroundTuning.nearListMax))
         PoiHit.ref(PoiCategory.playground, pg.toHamRef(), _pos!.latitude, _pos!.longitude),
     ];
     showPlaygroundList(context,
@@ -199,13 +206,14 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
       ));
   }
 
-  /// "Show: …" activation filter, the "★ Favourites" toggle and (with
+  /// "Show: …" activation filter, the rating filter (All / Default /
+  /// Favourites) and (with
   /// playgrounds) the "Private" playgrounds toggle (persisted; shared with
   /// the map). A change bumps the activation revision → [_reload] rebuilds
   /// the chips too.
   Widget _activationMenu() => Row(mainAxisSize: MainAxisSize.min, children: [
         ActivationFilterChip(dayMode: widget.dayMode),
-        FavouritesFilterChip(dayMode: widget.dayMode),
+        RatingFilterChip(dayMode: widget.dayMode),
         if (_available.contains(PoiCategory.playground)) RestrictedPlaygroundsChip(dayMode: widget.dayMode),
       ]);
 
@@ -330,14 +338,18 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
       );
 
   Widget _row(PoiHit h) {
-    final color = _pal.poi(h.category);
-    final sub = _pal.poiSub(h.category);
+    final rating = ActivationService.instance.ratingFor(h.category, h.userId);
+    final favourite = rating == PoiRating.favourite;
+    // Avoided rows appear only with the "All" rating filter: dimmed (alpha
+    // only — night stays pure red) and marked, like the map.
+    final avoided = rating == PoiRating.avoid;
+    final color = avoided ? avoidedPoiColor(_pal.poi(h.category)) : _pal.poi(h.category);
+    final sub = avoided ? avoidedPoiColor(_pal.poiSub(h.category)) : _pal.poiSub(h.category);
     final mark = h.isRef && h.category.isReference
         ? ActivationService.instance.markFor(h.category, h.ref!.ref)
         : ActivationMark.none;
     final playground = h.category == PoiCategory.playground;
     final facts = playground ? playgroundFacts(PlaygroundFlags.decode(h.ref!.extra)) : const <String>[];
-    final favourite = ActivationService.instance.isFavourite(h.category, h.userId);
     return InkWell(
       onTap: () => _copy(h),
       onLongPress: () => _details(h),
@@ -373,6 +385,11 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                   Padding(
                     padding: const EdgeInsets.only(left: 4),
                     child: Icon(Icons.star, size: 16, color: color, semanticLabel: 'Favourite'),
+                  ),
+                if (avoided)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(poiAvoidIcon, size: 16, color: color, semanticLabel: 'Avoid'),
                   ),
               ]),
               if (playground) ...[

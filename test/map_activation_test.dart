@@ -30,6 +30,7 @@ Future<PoiScene> _scene(List<ResolvedPoiSource> rs, MapViewport v, int zoom) asy
       zoom.toDouble(),
       marks: [for (final r in rs) r.marks],
       favourites: [for (final r in rs) r.favourites],
+      avoided: [for (final r in rs) r.avoided],
     );
 
 int _total(PoiScene s) => [for (var i = 0; i < s.length; i++) s.count[i]].fold(0, (a, b) => a + b);
@@ -183,7 +184,7 @@ void main() {
           log: lg,
           filter: f,
           user: user,
-          favouritesOnly: only,
+          ratingFilter: only ? PoiRatingFilter.favourites : PoiRatingFilter.all,
           revision: ++rev,
           logRevision: logRev,
           favouritesRevision: favRev,
@@ -299,7 +300,7 @@ void main() {
       };
       final lg = log(), user = favs();
       for (final f in ActivationFilter.values) {
-        final a = PoiActivation(log: lg, filter: f, user: user, favouritesOnly: true, revision: 1, today: today);
+        final a = PoiActivation(log: lg, filter: f, user: user, ratingFilter: PoiRatingFilter.favourites, revision: 1, today: today);
         final rs = PoiActivationResolver().resolve([sota, ports], a);
         expect(labels(rs[0].effective), expected[f], reason: '$f');
         expect(labels(rs[1].effective), ['Gdynia'], reason: 'cities are filtered too ($f)');
@@ -316,7 +317,7 @@ void main() {
 
     test('favourites only with no favourites in a category → nothing of it', () {
       final a = PoiActivation(
-          log: ActivationLog(), filter: ActivationFilter.all, user: PoiUserData(), favouritesOnly: true, revision: 1);
+          log: ActivationLog(), filter: ActivationFilter.all, user: PoiUserData(), ratingFilter: PoiRatingFilter.favourites, revision: 1);
       final rs = PoiActivationResolver().resolve([sota, ports], a);
       expect(rs[0].effective.length, 0);
       expect(rs[1].effective.length, 0);
@@ -341,7 +342,7 @@ void main() {
       final res = PoiActivationResolver();
       final user = favs();
       PoiActivation at(bool only, int rev) => PoiActivation(
-          log: ActivationLog(), filter: ActivationFilter.all, user: user, favouritesOnly: only, revision: rev);
+          log: ActivationLog(), filter: ActivationFilter.all, user: user, ratingFilter: only ? PoiRatingFilter.favourites : PoiRatingFilter.all, revision: rev);
       res.resolve([sota], at(false, 1));
       final scans = res.rowScanCount;
       res.resolve([sota], at(true, 1));
@@ -370,6 +371,120 @@ void main() {
       final c = PoiService.nearestOfIds(PoiCategory.cityLocal, cities,
           {poiPlaceId('Far', 51, 20), poiPlaceId('Near', 50.1, 20)}, 50, 20, 5);
       expect(c.map((h) => h.name), ['Near', 'Far']);
+    });
+  });
+
+  group('avoid rating (S15)', () {
+    // Avoided: TA-002 (old activation) and HB/VS-001; Gdynia port; favourite: TA-001.
+    PoiUserData rated() => PoiUserData()
+      ..setFavourite(PoiCategory.sota, 'SP/TA-001', true)
+      ..setAvoided(PoiCategory.sota, 'sp/ta-002', true)
+      ..setAvoided(PoiCategory.sota, 'HB/VS-001', true)
+      ..setAvoided(PoiCategory.port, poiPlaceId('Gdynia', 54.53, 18.55), true);
+    List<String> labels(PoiSource s) => [for (var i = 0; i < s.length; i++) s.label(i)];
+    final lg = log(); // one log object: its activated-row scan is reused
+    PoiActivation at(PoiRatingFilter rf, {ActivationFilter f = ActivationFilter.all, PoiUserData? user, int rev = 1}) =>
+        PoiActivation(log: lg, filter: f, user: user ?? rated(), ratingFilter: rf, revision: rev, today: today);
+
+    test('Default hides avoided (refs and places) before clustering; All keeps them marked; Favourites only favs', () {
+      final d = PoiActivationResolver().resolve([sota, ports], at(PoiRatingFilter.normal));
+      expect(labels(d[0].effective), ['SP/TA-001', 'SP/TA-003']);
+      expect(d[0].avoided, isNull, reason: 'hidden, not marked');
+      expect(d[1].effective.length, 0, reason: 'the avoided port is hidden too');
+      expect([for (final i in d[0].favourites!) d[0].effective.label(i)], ['SP/TA-001']);
+
+      final a = PoiActivationResolver().resolve([sota, ports], at(PoiRatingFilter.all));
+      expect(identical(a[0].effective, sota), isTrue, reason: 'nothing hidden');
+      expect(a[0].avoided, {1, 3});
+      expect(a[1].avoided, {0});
+      expect(a[0].favourites, {0});
+
+      final f = PoiActivationResolver().resolve([sota, ports], at(PoiRatingFilter.favourites));
+      expect(labels(f[0].effective), ['SP/TA-001']);
+      expect(f[0].avoided, isNull);
+      expect(f[1].effective.length, 0);
+    });
+
+    test('Default combines with the activation filter (union of hidden rows, ascending)', () {
+      // "Never activated": hides TA-001 and TA-002 (activated); Default also hides HB/VS-001.
+      final r = PoiActivationResolver().resolve([sota], at(PoiRatingFilter.normal, f: ActivationFilter.never)).single;
+      expect(labels(r.effective), ['SP/TA-003']);
+      // All + never: avoided HB/VS-001 stays, marked in the filtered numbering.
+      final a = PoiActivationResolver().resolve([sota], at(PoiRatingFilter.all, f: ActivationFilter.never)).single;
+      expect(labels(a.effective), ['SP/TA-003', 'HB/VS-001']);
+      expect(a.avoided, {1});
+    });
+
+    test('counts / clusters exclude hidden avoided POIs; scene + hit test carry the avoided flag', () async {
+      final d = PoiActivationResolver().resolve([sota], at(PoiRatingFilter.normal)).single;
+      final low = await _scene([d], tatraLow, 9);
+      expect(_total(low), 2, reason: 'the Tatra cluster counts TA-001 + TA-003 only');
+      final a = PoiActivationResolver().resolve([sota], at(PoiRatingFilter.all)).single;
+      expect(_total(await _scene([a], tatraLow, 9)), 3);
+      final high = await _scene([a], tatraHigh, 18);
+      final flags = {
+        for (var i = 0; i < high.length; i++)
+          sota.label(high.index[i]): (
+            high.hitTest(high.x[i], high.y[i], tatraHigh.worldWidth)!.avoided,
+            high.fav[i],
+          )
+      };
+      expect(flags, {
+        'SP/TA-001': (false, PoiScene.ratingFavourite),
+        'SP/TA-002': (true, PoiScene.ratingAvoided),
+        'SP/TA-003': (false, 0),
+      });
+      final lowAll = await _scene([a], tatraLow, 9);
+      expect([for (var i = 0; i < lowAll.length; i++) lowAll.fav[i]], everyElement(0), reason: 'clusters unmarked');
+    });
+
+    test('avoided rows are scanned once; switching the rating filter never rescans', () {
+      final res = PoiActivationResolver();
+      final user = rated();
+      var rev = 0;
+      res.resolve([sota], at(PoiRatingFilter.all, user: user, rev: ++rev));
+      final scans = res.rowScanCount;
+      expect(scans, 3, reason: 'activated + favourite + avoided rows, once each');
+      for (var k = 0; k < 2; k++) {
+        for (final rf in PoiRatingFilter.values) {
+          res.resolve([sota], at(rf, user: user, rev: ++rev));
+        }
+      }
+      expect(res.rowScanCount, scans);
+      user.setAvoided(PoiCategory.sota, 'SP/TA-003', true);
+      res.resolve([sota], at(PoiRatingFilter.normal, user: user, rev: ++rev));
+      expect(res.rowScanCount, scans + 1, reason: 'changed avoided ids → one rescan');
+    });
+
+    test('a big filtered view drops its parent\'s index once its own is drawn (no double residency)', () async {
+      final base = RefPoiSource(PoiCategory.playground,
+          _table([for (var i = 0; i < 20; i++) ('n$i', 50 + i * 0.001, 20.0)]));
+      await clusterIndexFor(base, background: false);
+      final view = withoutRows(base, Int32List.fromList([3]));
+      await clusterIndexFor(view, background: false);
+      releaseReplacedIndex(view, minRows: 1000);
+      expect(readyClusterIndex(base), isNotNull, reason: 'small parents keep their index');
+      releaseReplacedIndex(base, minRows: 1);
+      expect(readyClusterIndex(base), isNotNull, reason: 'not a filtered view: nothing to drop');
+      releaseReplacedIndex(view, minRows: 1);
+      expect(readyClusterIndex(base), isNull, reason: 'big parent: dropped');
+      expect(readyClusterIndex(view), isNotNull, reason: 'the drawn view keeps its own');
+      // A new view of the dropped parent still gets an index (the parent is rebuilt first).
+      final view2 = withoutRows(base, Int32List.fromList([4]));
+      expect((await clusterIndexFor(view2, background: false)).length, 19);
+    });
+
+    test('mergeSortedRows: ascending union without duplicates', () {
+      expect(mergeSortedRows([1, 4, 9], [0, 4, 5, 10]), [0, 1, 4, 5, 9, 10]);
+      expect(mergeSortedRows([], [2, 3]), [2, 3]);
+      expect(mergeSortedRows([2, 3], []), [2, 3]);
+    });
+
+    test('nearby lists: avoided refs excluded before taking k', () {
+      final t = _table([for (var i = 0; i < 6; i++) ('r$i', 50 + i * 0.01, 20.0)]);
+      // The Nearby list passes avoided ids merged with the activation-hidden ones.
+      expect(PoiService.nearestRefs(PoiCategory.sota, t, 50, 20, 2, exclude: {'R0', 'R1'}).map((h) => h.ref!.ref),
+          ['r2', 'r3']);
     });
   });
 }

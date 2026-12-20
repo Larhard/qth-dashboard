@@ -6,10 +6,18 @@ import '../services/activation_service.dart';
 import '../theme/material_theme.dart';
 import '../theme/palette.dart';
 
-/// Favourite star for a detail sheet header (phone + web planner): tap
-/// toggles, no confirmation either way (a note stays when the favourite is
-/// removed). Rebuilds on [ActivationService.revision] — no timers.
-class PoiFavouriteButton extends StatelessWidget {
+/// Icon of the "avoid" rating (detail sheets, Nearby rows) — distinct from
+/// the favourite star.
+const IconData poiAvoidIcon = Icons.block;
+
+/// Rating control for a detail sheet header (phone + web planner): a star
+/// (favourite) and an "avoid" button (verified not attractive / not
+/// accessible — hidden by the default rating filter). Three levels: neither
+/// (default), favourite, avoid. Tapping a lit button clears it; tapping the
+/// other one switches (they exclude each other). No confirmation either way
+/// (nothing is deleted; a note stays). Rebuilds on
+/// [ActivationService.revision] — no timers.
+class PoiRatingControl extends StatelessWidget {
   final PoiCategory category;
 
   /// POI id ([poiRefId] / [poiPlaceId]; `PoiHit.userId`).
@@ -19,7 +27,7 @@ class PoiFavouriteButton extends StatelessWidget {
   /// Defaults to [ActivationService.instance].
   final ActivationService? service;
 
-  const PoiFavouriteButton(
+  const PoiRatingControl(
       {super.key, required this.category, required this.id, required this.dayMode, this.service});
 
   @override
@@ -29,15 +37,29 @@ class PoiFavouriteButton extends StatelessWidget {
       valueListenable: svc.revision,
       builder: (context, _, __) {
         final p = Palette.of(dayMode);
-        final on = svc.isFavourite(category, id);
-        return IconButton(
-          key: const ValueKey('favToggle'),
-          tooltip: on ? 'Remove from favourites' : 'Add to favourites',
-          icon: Icon(on ? Icons.star : Icons.star_border,
-              size: 26, color: on ? p.poi(category) : p.textDim, semanticLabel: on ? 'Favourite' : 'Not favourite'),
-          style: IconButton.styleFrom(overlayColor: p.rippleMuted),
-          onPressed: () => svc.setFavourite(category, id, !on),
-        );
+        final r = svc.ratingFor(category, id);
+        final fav = r == PoiRating.favourite, avoid = r == PoiRating.avoid;
+        final style = IconButton.styleFrom(overlayColor: p.rippleMuted);
+        return Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(
+            key: const ValueKey('avoidToggle'),
+            tooltip: avoid ? 'Rated "avoid" — tap to clear' : 'Avoid (not suitable / not accessible)',
+            isSelected: avoid,
+            icon: Icon(poiAvoidIcon,
+                size: 24, color: avoid ? p.amber : p.textDim, semanticLabel: avoid ? 'Avoided' : 'Not avoided'),
+            style: style,
+            onPressed: () => svc.setRating(category, id, avoid ? PoiRating.none : PoiRating.avoid),
+          ),
+          IconButton(
+            key: const ValueKey('favToggle'),
+            tooltip: fav ? 'Remove from favourites' : 'Add to favourites',
+            isSelected: fav,
+            icon: Icon(fav ? Icons.star : Icons.star_border,
+                size: 26, color: fav ? p.poi(category) : p.textDim, semanticLabel: fav ? 'Favourite' : 'Not favourite'),
+            style: style,
+            onPressed: () => svc.setRating(category, id, fav ? PoiRating.none : PoiRating.favourite),
+          ),
+        ]);
       },
     );
   }

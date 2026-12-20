@@ -20,8 +20,8 @@ import 'playground_widgets.dart';
 import 'poi_widgets.dart';
 import 'ref_activation_block.dart';
 
-/// Detail sheet for an amateur-radio reference: identity (with the favourite
-/// star), location in the user's coordinate format, the user's note
+/// Detail sheet for an amateur-radio reference: identity (with the rating
+/// control: avoid / favourite star), location in the user's coordinate format, the user's note
 /// ([PoiNoteBlock]), the user's own activations ([RefActivationBlock]: last
 /// date, mark activated, history), activation essentials (+ the GPS zone
 /// estimate and its caveat), "Playgrounds within X m" ([PlaygroundsNearLine]),
@@ -156,7 +156,7 @@ class RefDetailSheet extends StatelessWidget {
                 child: Text(ref.ref,
                     style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: color)),
               ),
-              PoiFavouriteButton(category: hit.category, id: hit.userId, dayMode: dayMode),
+              PoiRatingControl(category: hit.category, id: hit.userId, dayMode: dayMode),
             ]),
             const SizedBox(height: 4),
             Text(ref.name, style: TextStyle(fontSize: 18, color: value, fontWeight: FontWeight.w600)),

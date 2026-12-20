@@ -52,8 +52,12 @@ class PoiSceneHit {
   /// A single point the user marked as favourite (drawn with a star).
   final bool favourite;
 
+  /// A single point the user rated "avoid", shown dimmed and struck through
+  /// (only with the "All" rating filter; otherwise it is not in the scene).
+  final bool avoided;
+
   const PoiSceneHit(this.source, this.index, this.count, this.lat, this.lon,
-      {this.mark = ActivationMark.none, this.favourite = false});
+      {this.mark = ActivationMark.none, this.favourite = false, this.avoided = false});
 
   bool get isCluster => count > 1;
 
@@ -80,8 +84,11 @@ class PoiScene {
   /// [ActivationMark.index] of each single point (0 = none; clusters 0).
   final Uint8List mark;
 
-  /// 1 for a single point that is a favourite (clusters 0).
+  /// Rating of a single point: [ratingFavourite], [ratingAvoided], else 0
+  /// (clusters 0).
   final Uint8List fav;
+
+  static const ratingFavourite = 1, ratingAvoided = 2;
 
   PoiScene._(this.area, this.level, this.cellPx, this.sources, this.lat, this.lon, this.x, this.y, this.count,
       this.sourceIx, this.index, this.mark, this.fav);
@@ -99,11 +106,13 @@ class PoiScene {
   /// Queries each (source, index) pair for [view] grown by the query padding.
   /// [marks] (parallel to [data], entries may be null) gives activated rows per
   /// source; single points among them get their [ActivationMark] in [mark].
-  /// [favourites] (parallel too) gives favourite rows per source → [fav].
+  /// [favourites] / [avoided] (parallel too) give favourite / avoided rows
+  /// per source → [fav].
   /// [cellPx] is the cluster grid cell in screen pixels (larger = coarser).
   static PoiScene build(List<(PoiSource, ClusterIndex)> data, MapViewport view, double zoom,
       {List<Map<int, ActivationMark>?>? marks,
       List<Set<int>?>? favourites,
+      List<Set<int>?>? avoided,
       double cellPx = MapTuning.clusterCellPx}) {
     final area = view.padded(MapTuning.poiQueryPadFraction);
     final parts = <List<PointCluster>>[];
@@ -126,9 +135,11 @@ class PoiScene {
     for (var s = 0; s < parts.length; s++) {
       final m = marks == null || s >= marks.length ? null : marks[s];
       final f = favourites == null || s >= favourites.length ? null : favourites[s];
+      final av = avoided == null || s >= avoided.length ? null : avoided[s];
       for (final c in parts[s]) {
         if (m != null && c.count == 1) mark[k] = m[c.index]?.index ?? 0;
-        if (f != null && c.count == 1 && f.contains(c.index)) fav[k] = 1;
+        if (f != null && c.count == 1 && f.contains(c.index)) fav[k] = ratingFavourite;
+        if (av != null && c.count == 1 && av.contains(c.index)) fav[k] = ratingAvoided;
         lat[k] = c.lat;
         lon[k] = c.lon;
         x[k] = unitX(c.lon);
@@ -167,7 +178,9 @@ class PoiScene {
     }
     if (best < 0) return null;
     return PoiSceneHit(sources[sourceIx[best]], index[best], count[best], lat[best], lon[best],
-        mark: ActivationMark.values[mark[best]], favourite: fav[best] != 0);
+        mark: ActivationMark.values[mark[best]],
+        favourite: fav[best] == ratingFavourite,
+        avoided: fav[best] == ratingAvoided);
   }
 }
 
@@ -199,6 +212,17 @@ Color activationMarkColor(Color color, ActivationMark mark) =>
 Offset favouriteStarCentre(Offset c) {
   const d = MapTuning.poiDotRadiusPx * 0.9 + MapTuning.favouriteStarRadiusPx * 0.6;
   return c + const Offset(d, -d);
+}
+
+/// Colour of an avoided POI's dot / ring for its category [color] (a Palette
+/// colour): alpha only, so night mode stays pure red.
+Color avoidedPoiColor(Color color) => color.withValues(alpha: MapTuning.avoidedAlpha);
+
+/// Draws the strike-through of an avoided single point at [dot] (radius [r])
+/// with [stroke] (the category colour, full strength — night: pure red).
+void drawAvoidedStrike(Canvas canvas, Offset dot, double r, Paint stroke) {
+  final d = r + MapTuning.avoidedStrikeOverhangPx;
+  canvas.drawLine(dot + Offset(-d, d), dot + Offset(d, -d), stroke);
 }
 
 /// A five-pointed star of outer radius [r] centred on the origin.
@@ -322,14 +346,22 @@ class PoiScenePicture {
       ..style = PaintingStyle.stroke
       ..strokeWidth = MapTuning.activatedRingStrokePx;
     final countStyle = TextStyle(color: pal.mapClusterText, fontSize: 11, fontWeight: FontWeight.bold, height: 1);
+    final strike = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = MapTuning.avoidedStrikeStrokePx
+      ..strokeCap = StrokeCap.round;
     Path? star; // built on the first favourite only
     for (var i = 0; i < n; i++) {
       final cnt = scene.count[i];
       final r = PoiScene.radiusPx(cnt);
       final c = Offset((ux[i] - ox) * w, (scene.y[i] - oy) * w);
-      final color = pal.poi(scene.sources[scene.sourceIx[i]].category);
+      final base = pal.poi(scene.sources[scene.sourceIx[i]].category);
       final mark = scene.mark[i];
-      if (scene.fav[i] != 0) {
+      final rating = scene.fav[i];
+      // Avoided (shown with "All" only): dimmed, then struck through.
+      final avoided = rating == PoiScene.ratingAvoided;
+      final color = avoided ? avoidedPoiColor(base) : base;
+      if (rating == PoiScene.ratingFavourite) {
         star ??= favouriteStarPath(MapTuning.favouriteStarRadiusPx);
         fill.color = color;
         drawFavouriteStar(canvas, c, fill, rim, star);
@@ -340,11 +372,16 @@ class PoiScenePicture {
         ring.color = activationMarkColor(color, ActivationMark.values[mark]);
         canvas.drawCircle(c, r + MapTuning.activatedRingStrokePx / 2, rim);
         canvas.drawCircle(c, r, ring);
-        continue;
+      } else {
+        fill.color = color;
+        canvas.drawCircle(c, r, fill);
+        canvas.drawCircle(c, r, rim);
       }
-      fill.color = color;
-      canvas.drawCircle(c, r, fill);
-      canvas.drawCircle(c, r, rim);
+      if (avoided) {
+        strike.color = base;
+        drawAvoidedStrike(canvas, c, r, strike);
+      }
+      if (mark != 0) continue;
       if (cnt > 1) {
         final tp = counts.get(clusterCountLabel(cnt), countStyle);
         tp.paint(canvas, c - Offset(tp.width / 2, tp.height / 2));
@@ -494,7 +531,7 @@ class _PoiLayerState extends State<PoiLayer> {
   // Last drawable state per category: kept on screen while the index of a
   // new view is still building (no flicker when a filter or the "Private"
   // toggle — which swaps the playground base source — changes).
-  final _lastReady = <PoiCategory, (PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)>{};
+  final _lastReady = <PoiCategory, _Ready>{};
   List<PoiSource> _effective = const [];
 
   @override
@@ -508,10 +545,10 @@ class _PoiLayerState extends State<PoiLayer> {
 
   /// Ready (source, index, marks) triples; kicks off builds for the others
   /// (showing their last ready state meanwhile).
-  List<(PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)> _ready() {
+  List<_Ready> _ready() {
     final resolved = _resolver.resolve(widget.sources, widget.activation ?? PoiActivation.none);
     _effective = [for (final r in resolved) r.effective];
-    final out = <(PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)>[];
+    final out = <_Ready>[];
     for (final r in resolved) {
       final s = r.effective;
       var ix = readyClusterIndex(s);
@@ -522,7 +559,8 @@ class _PoiLayerState extends State<PoiLayer> {
         ix = readyClusterIndex(s);
       }
       if (ix != null) {
-        final entry = (s, ix, r.marks, r.favourites);
+        releaseReplacedIndex(s);
+        final entry = (s, ix, r.marks, r.favourites, r.avoided);
         _lastReady[s.category] = entry;
         out.add(entry);
         continue;
@@ -550,12 +588,17 @@ class _PoiLayerState extends State<PoiLayer> {
     final ww = camera.getWorldWidthAtZoom();
     final origin = camera.pixelOrigin;
     final view = MapViewport.fromPixels(origin.dx, origin.dy, camera.size.width, camera.size.height, ww);
-    final key = [for (final (s, ix, m, f) in ready) ...[s.category, ix, m ?? _noMarks, f ?? _noMarks]];
+    final key = [
+      for (final (s, ix, m, f, av) in ready) ...[s.category, ix, m ?? _noMarks, f ?? _noMarks, av ?? _noMarks]
+    ];
     var scene = _scene;
     final cell = widget.clusterCellPx;
     if (scene == null || !_sameKey(key) || !scene.serves(view, camera.zoom, cellPx: cell)) {
-      scene = _scene = PoiScene.build([for (final (s, ix, _, _) in ready) (s, ix)], view, camera.zoom,
-          marks: [for (final (_, _, m, _) in ready) m], favourites: [for (final (_, _, _, f) in ready) f], cellPx: cell);
+      scene = _scene = PoiScene.build([for (final (s, ix, _, _, _) in ready) (s, ix)], view, camera.zoom,
+          marks: [for (final (_, _, m, _, _) in ready) m],
+          favourites: [for (final (_, _, _, f, _) in ready) f],
+          avoided: [for (final (_, _, _, _, av) in ready) av],
+          cellPx: cell);
       _sceneKey = key;
     }
     widget.holder?.scene = scene;
@@ -599,6 +642,24 @@ class _PoiLayerState extends State<PoiLayer> {
 }
 
 const Object _noMarks = Object();
+
+/// Once a big filtered view ([FilteredPoiSource] — e.g. the playgrounds
+/// without the avoided ones, the default rating filter) has its own index,
+/// its parent's index is not drawn any more: drop it so the two (≈ 28 bytes
+/// per point each) are not resident together (S15). Views of smaller
+/// parents (SOTA ≈ 170 k) keep it, so a filter change there stays a
+/// same-frame derive. Switching back rebuilds the parent's index in the
+/// background while the last drawn state stays on screen.
+@visibleForTesting
+void releaseReplacedIndex(PoiSource effective, {int minRows = MapTuning.clusterSyncSubsetMaxRows}) {
+  if (effective is! FilteredPoiSource) return;
+  final parent = effective.root;
+  if (parent.length > minRows && readyClusterIndex(parent) != null) releaseClusterIndex(parent);
+}
+
+/// A drawable source: (effective source, its index, activation marks,
+/// favourite rows, avoided rows).
+typedef _Ready = (PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?, Set<int>?);
 
 /// LRU cache of laid-out text (count bubbles), keyed by the text itself.
 class _TextCache {

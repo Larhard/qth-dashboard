@@ -177,9 +177,10 @@ class ServicePoiData implements MapPoiData {
 /// prefetch), every selected POI category at once (clustered), saved
 /// waypoints, the active target, MOB points and the anchor circle when armed.
 /// The "Show: …" chip filters POIs by last activation ([ActivationService]
-/// filter, persisted and shared with the Nearby list) and the "★ Favourites"
-/// chip shows only favourites (combinable); hidden POIs leave the clusters,
-/// shown activated ones get a ring, favourites a star. Playgrounds with
+/// filter, persisted and shared with the Nearby list) and the rating chip
+/// picks All / Default (avoided POIs hidden) / Favourites (combinable); hidden
+/// POIs leave the clusters, shown activated ones get a ring, favourites a
+/// star, avoided ones (All only) are dimmed and struck through. Playgrounds with
 /// restricted access are left out unless the "Private" chip is on. Tapping an
 /// OpenStreetMap-based attribution opens the OSM copyright page.
 ///
@@ -760,14 +761,15 @@ class _MapScreenState extends State<MapScreen> {
 
   // ── UI ─────────────────────────────────────────────────────────────────────
 
-  /// "Show: …" activation filter, the "★ Favourites" toggle and, with
+  /// "Show: …" activation filter, the rating filter (All / Default /
+  /// Favourites) and, with
   /// playgrounds available, the "Private" playgrounds toggle (persisted;
   /// shared with the Nearby list).
   Widget _activationMenu() => ValueListenableBuilder<int>(
         valueListenable: ActivationService.instance.revision,
         builder: (context, rev, child) => Row(mainAxisSize: MainAxisSize.min, children: [
           ActivationFilterChip(dayMode: widget.dayMode),
-          FavouritesFilterChip(dayMode: widget.dayMode),
+          RatingFilterChip(dayMode: widget.dayMode),
           if (_available.contains(PoiCategory.playground)) RestrictedPlaygroundsChip(dayMode: widget.dayMode),
         ]),
       );
@@ -873,7 +875,7 @@ class _MapScreenState extends State<MapScreen> {
                   log: ActivationService.instance.log,
                   filter: ActivationService.instance.filter,
                   user: ActivationService.instance.user,
-                  favouritesOnly: ActivationService.instance.favouritesOnly,
+                  ratingFilter: ActivationService.instance.ratingFilter,
                   revision: rev,
                   logRevision: ActivationService.instance.logRevision,
                   favouritesRevision: ActivationService.instance.favouritesRevision,

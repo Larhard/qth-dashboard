@@ -122,17 +122,91 @@ void main() {
     await svc.setNote(PoiCategory.sota, 'X', '');
   });
 
-  test('favourites-only flag persists and bumps the revision', () async {
+  test('rating filter persists (default: Default) and bumps the revision', () async {
+    expect(svc.ratingFilter, PoiRatingFilter.normal);
     expect(svc.favouritesOnly, isFalse);
     final r = svc.revision.value;
-    await svc.setFavouritesOnly(true);
+    await svc.setRatingFilter(PoiRatingFilter.favourites);
     expect(svc.revision.value, r + 1);
-    await svc.setFavouritesOnly(true);
-    expect(svc.revision.value, r + 1);
-    expect(GetStorage().read<bool>(ActivationService.favouritesOnlyKey), isTrue);
+    await svc.setRatingFilter(PoiRatingFilter.favourites);
+    expect(svc.revision.value, r + 1, reason: 'no change, no bump');
+    expect(GetStorage().read<String>(ActivationService.ratingFilterKey), 'favourites');
     svc.init();
     expect(svc.favouritesOnly, isTrue);
-    await svc.setFavouritesOnly(false);
+    await svc.setRatingFilter(PoiRatingFilter.all);
+    svc.init();
+    expect(svc.ratingFilter, PoiRatingFilter.all);
+    await svc.setRatingFilter(PoiRatingFilter.normal);
+  });
+
+  test('legacy "favourites only" bool migrates once: true → Favourites, false / absent → Default', () async {
+    final st = GetStorage();
+    await st.remove(ActivationService.ratingFilterKey);
+    await st.write(ActivationService.favouritesOnlyKey, true);
+    svc.init();
+    expect(svc.ratingFilter, PoiRatingFilter.favourites);
+    expect(st.read<String>(ActivationService.ratingFilterKey), 'favourites');
+    expect(st.read(ActivationService.favouritesOnlyKey), isNull, reason: 'old key read once, removed');
+
+    await st.remove(ActivationService.ratingFilterKey);
+    await st.write(ActivationService.favouritesOnlyKey, false);
+    svc.init();
+    expect(svc.ratingFilter, PoiRatingFilter.normal);
+    expect(st.read<String>(ActivationService.ratingFilterKey), 'default');
+
+    await st.remove(ActivationService.ratingFilterKey);
+    svc.init();
+    expect(svc.ratingFilter, PoiRatingFilter.normal, reason: 'fresh install: Default');
+    expect(st.read(ActivationService.ratingFilterKey), isNull, reason: 'nothing written without a legacy value');
+
+    // The new key wins over a stale legacy value.
+    await st.write(ActivationService.ratingFilterKey, 'all');
+    await st.write(ActivationService.favouritesOnlyKey, true);
+    svc.init();
+    expect(svc.ratingFilter, PoiRatingFilter.all);
+    await st.remove(ActivationService.favouritesOnlyKey);
+    await svc.setRatingFilter(PoiRatingFilter.normal);
+  });
+
+  test('ratings persist, exclude each other, bump revision + favouritesRevision only on a change', () async {
+    const c = PoiCategory.playground;
+    final r0 = svc.revision.value, f0 = svc.favouritesRevision, l0 = svc.logRevision;
+    await svc.setRating(c, 'n7', PoiRating.avoid);
+    expect(svc.isAvoided(c, 'N7'), isTrue);
+    expect((svc.revision.value, svc.favouritesRevision, svc.logRevision), (r0 + 1, f0 + 1, l0));
+    await svc.setAvoided(c, 'N7', true); // no change
+    expect(svc.revision.value, r0 + 1);
+    expect(GetStorage().read<List>(ActivationService.avoidKey), ['playground|N7']);
+
+    // Rating filter → ids hidden / kept for the nearest lookups.
+    expect(svc.ratingHiddenIds(c), {'N7'}, reason: 'Default hides avoided');
+    expect(svc.ratingOnlyIds(c), isNull);
+    await svc.setRatingFilter(PoiRatingFilter.all);
+    expect(svc.ratingHiddenIds(c), isEmpty);
+    await svc.setRatingFilter(PoiRatingFilter.favourites);
+    expect(svc.ratingOnlyIds(c), isEmpty);
+    expect(svc.favouritesRevision, f0 + 1, reason: 'a filter change is not a data change');
+    await svc.setRatingFilter(PoiRatingFilter.normal);
+
+    await svc.setFavourite(c, 'N7', true);
+    expect(svc.ratingFor(c, 'n7'), PoiRating.favourite);
+    expect(GetStorage().read<List>(ActivationService.avoidKey), isEmpty);
+    svc.init();
+    expect(svc.ratingFor(c, 'N7'), PoiRating.favourite);
+    await svc.setAvoided(c, 'N7', true);
+    svc.init();
+    expect(svc.ratingFor(c, 'N7'), PoiRating.avoid);
+    await svc.setRating(c, 'N7', PoiRating.none);
+    expect(svc.ratingFor(c, 'N7'), PoiRating.none);
+  });
+
+  test('mergeUserData: avoided added bump the ratings revision; backup carries them', () async {
+    final f0 = svc.favouritesRevision;
+    final st = await svc.mergeUserData(PoiUserData()..setAvoided(PoiCategory.sota, 'SP/BZ-005', true));
+    expect(st.avoidedAdded, 1);
+    expect(svc.favouritesRevision, f0 + 1);
+    expect(svc.encodeBackup(), contains('"avoid":[{"category":"sota","id":"SP/BZ-005"}]'));
+    await svc.setAvoided(PoiCategory.sota, 'SP/BZ-005', false);
   });
 
   test('init migrates mixed-case keys of older versions and rewrites storage once', () async {

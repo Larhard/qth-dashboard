@@ -212,7 +212,7 @@ void main() {
               log: ActivationLog()..add(PoiCategory.sota, 'SP/TA-002', DateTime(2026, 5, 1)),
               filter: ActivationFilter.all,
               user: user,
-              favouritesOnly: only,
+              ratingFilter: only ? PoiRatingFilter.favourites : PoiRatingFilter.all,
               revision: 1,
               today: DateTime(2026, 6, 1)),
           onTapPoi: (h) => hit = h,
@@ -233,6 +233,77 @@ void main() {
     expect(tester.takeException(), isNull);
     await tapCentre(tester);
     expect(hit?.ref?.ref, isNull, reason: 'SP/TA-001 is not a favourite → hidden');
+  });
+
+  testWidgets('avoid: Default hides it from the map, All draws it dimmed + struck (day + night) and taps it',
+      (tester) async {
+    final user = PoiUserData()..setAvoided(PoiCategory.sota, 'sp/ta-001', true);
+    PoiHit? hit;
+    Widget map(PoiRatingFilter rf, bool day) => QthMap(
+          dayMode: day,
+          initialCenter: center,
+          initialZoom: 17,
+          showBasemap: false,
+          poiSources: [sota],
+          activation: PoiActivation(
+              log: ActivationLog(), filter: ActivationFilter.all, user: user, ratingFilter: rf, revision: 1),
+          onTapPoi: (h) => hit = h,
+        );
+    for (final day in [true, false]) {
+      await pumpMap(tester, map(PoiRatingFilter.all, day)); // dimmed dot + strike painter
+      expect(tester.takeException(), isNull);
+    }
+    await tapCentre(tester);
+    expect(hit?.ref?.ref, 'SP/TA-001', reason: 'All: the avoided POI is shown and tappable');
+
+    hit = null;
+    await pumpMap(tester, map(PoiRatingFilter.normal, true));
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 200)));
+      await tester.pump();
+    }
+    expect(tester.takeException(), isNull);
+    await tapCentre(tester);
+    expect(hit?.ref?.ref, isNull, reason: 'Default: SP/TA-001 is avoided → hidden');
+  });
+
+  testWidgets('avoided dot pixels: dimmed category colour + strike; pure red (or black) at night', (tester) async {
+    for (final day in [true, false]) {
+      final pal = Palette(day);
+      final colour = pal.poi(PoiCategory.sota);
+      final rec = ui.PictureRecorder();
+      final canvas = Canvas(rec);
+      canvas.drawColor(pal.mapWater, BlendMode.src);
+      canvas.drawCircle(const Offset(16, 16), MapTuning.poiDotRadiusPx, Paint()..color = avoidedPoiColor(colour));
+      drawAvoidedStrike(
+          canvas,
+          const Offset(16, 16),
+          MapTuning.poiDotRadiusPx,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = MapTuning.avoidedStrikeStrokePx
+            ..color = colour);
+      final pic = rec.endRecording();
+      final bytes = await tester.runAsync(() async {
+        final img = await pic.toImage(32, 32);
+        final b = await img.toByteData(format: ui.ImageByteFormat.rawRgba);
+        img.dispose();
+        return b!;
+      });
+      pic.dispose();
+      // Off the strike inside the dot: dimmed; on the strike (centre): brighter.
+      int at(int x, int y) => (y * 32 + x) * 4;
+      final wantR = (colour.toARGB32() >> 16) & 0xFF;
+      final dimR = bytes!.getUint8(at(13, 13)); // upper-left quadrant, away from the ↗ strike
+      final strikeR = bytes.getUint8(at(16, 16));
+      expect(dimR, lessThan(wantR), reason: 'dimmed (day=$day)');
+      expect(strikeR, greaterThan(dimR), reason: 'strike drawn over the dim dot (day=$day)');
+      if (!day) {
+        for (var i = 0; i < bytes.lengthInBytes; i += 4) {
+          expect((bytes.getUint8(i + 1), bytes.getUint8(i + 2)), (0, 0), reason: 'night: pure red only');
+        }
+      }
+    }
   });
 
   testWidgets('favourite star pixels: category colour by day, pure red (or black) at night', (tester) async {

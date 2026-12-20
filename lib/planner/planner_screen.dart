@@ -21,9 +21,12 @@ import '../models/activation_log.dart';
 import '../models/city.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../models/poi_user_data.dart';
 import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
 import '../theme/palette.dart';
+import '../widgets/activation_filter_chip.dart'
+    show RatingFilterChip, ratingFilterIcon, ratingFilterMenuItems, ratingFilterTooltip;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
 import 'planner_gpx.dart';
@@ -257,8 +260,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
   }
 
   /// POIs of [cat] the filters hide: the activation filter's refs (in the log
-  /// — few; no table scan), or with "Favourites only" everything but the
-  /// shown favourites (estimated from the stored ids).
+  /// — few; no table scan) plus, by default, the avoided ones (stored ids),
+  /// or with "Favourites" everything but the shown favourites (estimated
+  /// from the stored ids). No table scan.
   int _hiddenCount(PoiCategory cat) {
     final byDate = !cat.isReference || _act.filter == ActivationFilter.all
         ? const <String>{}
@@ -268,7 +272,12 @@ class _PlannerScreenState extends State<PlannerScreen> {
     final restricted = cat == PoiCategory.playground && !_act.showRestricted
         ? total - (c.sourceOf(cat) == null ? total : publicPlaygrounds(c.sourceOf(cat)!).length)
         : 0;
-    if (!_act.favouritesOnly) return byDate.length + restricted;
+    if (!_act.favouritesOnly) {
+      final avoided = _act.ratingFilter.hidesAvoided
+          ? _act.user.avoidedFor(cat).where((id) => !byDate.contains(id)).length
+          : 0;
+      return byDate.length + avoided + restricted;
+    }
     final shown = _act.user.favouritesFor(cat).where((id) => !byDate.contains(id)).length;
     return total > shown ? total - shown : 0;
   }
@@ -305,7 +314,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 valueListenable: _act.revision,
                 builder: (_, __, ___) => Row(mainAxisSize: MainAxisSize.min, children: [
                   _ShowMenu(dayMode: c.dayMode, service: _act, compact: width < PlannerTuning.showLabelMinWidth),
-                  _FavouritesToggle(dayMode: c.dayMode, service: _act),
+                  _RatingFilterButton(dayMode: c.dayMode, service: _act),
                   if (c.isEnabled(PoiCategory.playground)) _RestrictedToggle(dayMode: c.dayMode, service: _act),
                 ]),
               ),
@@ -389,7 +398,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
                       log: _act.log,
                       filter: _act.filter,
                       user: _act.user,
-                      favouritesOnly: _act.favouritesOnly,
+                      ratingFilter: _act.ratingFilter,
                       revision: rev,
                       logRevision: _act.logRevision,
                       favouritesRevision: _act.favouritesRevision),
@@ -544,22 +553,27 @@ class _TilesMenu extends StatelessWidget {
   }
 }
 
-/// "★ Favourites only" toggle next to "Show: …" (persisted in [ActivationService]).
-class _FavouritesToggle extends StatelessWidget {
+/// Rating filter next to "Show: …": a menu — All (avoided POIs dimmed) /
+/// Default (avoided hidden) / Favourites only (persisted in
+/// [ActivationService], shared with the phone's [RatingFilterChip]).
+class _RatingFilterButton extends StatelessWidget {
   final bool dayMode;
   final ActivationService service;
-  const _FavouritesToggle({required this.dayMode, required this.service});
+  const _RatingFilterButton({required this.dayMode, required this.service});
 
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(dayMode);
-    final on = service.favouritesOnly;
-    return IconButton(
-      key: const ValueKey('planner_favourites_only'),
-      tooltip: on ? 'Showing favourites only — click to show all' : 'Show favourites only',
-      isSelected: on,
-      icon: Icon(on ? Icons.star : Icons.star_border, color: on ? p.textPrimary : p.textSecondary),
-      onPressed: () => service.setFavouritesOnly(!on),
+    final f = service.ratingFilter;
+    final on = f != PoiRatingFilter.normal;
+    return PopupMenuButton<PoiRatingFilter>(
+      key: const ValueKey('planner_rating_filter'),
+      tooltip: ratingFilterTooltip(f).replaceAll('tap', 'click'),
+      initialValue: f,
+      color: p.sheetBg,
+      onSelected: service.setRatingFilter,
+      itemBuilder: (_) => ratingFilterMenuItems(p, f),
+      icon: Icon(ratingFilterIcon(f), color: on ? p.textPrimary : p.textSecondary),
     );
   }
 }

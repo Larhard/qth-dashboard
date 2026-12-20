@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../models/activation_log.dart';
 import '../models/poi_category.dart';
+import '../models/poi_user_data.dart';
 import '../services/activation_service.dart';
 import '../theme/palette.dart';
 
@@ -69,38 +70,80 @@ class ActivationFilterChip extends StatelessWidget {
   }
 }
 
-/// The phone's "★" (favourites only) toggle chip, next to [ActivationFilterChip]
-/// (map screen and Nearby list): on = only favourites are shown (combined
-/// with the "Show" filter). Persisted and shared
-/// ([ActivationService.setFavouritesOnly]); callers rebuild on
-/// [ActivationService.revision].
-class FavouritesFilterChip extends StatelessWidget {
+/// Icon of a rating-filter mode (chip, planner button, menu).
+IconData ratingFilterIcon(PoiRatingFilter f) => switch (f) {
+      PoiRatingFilter.all => Icons.visibility_outlined,
+      PoiRatingFilter.normal => Icons.star_border,
+      PoiRatingFilter.favourites => Icons.star,
+    };
+
+/// Tooltip of the rating filter button in mode [f].
+String ratingFilterTooltip(PoiRatingFilter f) => switch (f) {
+      PoiRatingFilter.all => 'Showing all POIs, avoided ones dimmed — tap to change',
+      PoiRatingFilter.normal => 'Default: avoided POIs hidden — tap to change',
+      PoiRatingFilter.favourites => 'Showing favourites only — tap to change',
+    };
+
+/// The three rating-filter entries (check mark on [current]); shared by the
+/// phone chip and the planner button.
+List<PopupMenuEntry<PoiRatingFilter>> ratingFilterMenuItems(Palette p, PoiRatingFilter current) => [
+      for (final v in PoiRatingFilter.values)
+        PopupMenuItem(
+          key: ValueKey('ratingFilter_${v.id}'),
+          value: v,
+          child: Row(children: [
+            SizedBox(
+              width: 28,
+              child: v == current ? Icon(Icons.check, size: 18, color: p.textPrimary, semanticLabel: 'Current') : null,
+            ),
+            Icon(ratingFilterIcon(v), size: 18, color: v == current ? p.textPrimary : p.textSecondary),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(v.menuLabel,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: v == current ? FontWeight.w700 : FontWeight.w400,
+                      color: v == current ? p.textPrimary : p.textSecondary)),
+            ),
+          ]),
+        ),
+    ];
+
+/// The phone's rating filter chip, next to [ActivationFilterChip] (map
+/// screen and Nearby list): opens a menu — All (avoided POIs shown, dimmed),
+/// Default (avoided hidden) or Favourites (only favourites); combined with
+/// the "Show" filter. The icon shows the mode (dim in the default mode).
+/// Persisted and shared ([ActivationService.setRatingFilter]); callers
+/// rebuild on [ActivationService.revision].
+class RatingFilterChip extends StatelessWidget {
   final bool dayMode;
 
   /// Defaults to [ActivationService.instance].
   final ActivationService? service;
 
-  const FavouritesFilterChip({super.key, required this.dayMode, this.service});
+  const RatingFilterChip({super.key, required this.dayMode, this.service});
 
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(dayMode);
     final svc = service ?? ActivationService.instance;
-    final on = svc.favouritesOnly;
+    final f = svc.ratingFilter;
+    final on = f != PoiRatingFilter.normal;
     return Padding(
       padding: const EdgeInsets.only(right: 6),
-      child: Tooltip(
-        message: on ? 'Showing favourites only' : 'Show favourites only',
+      child: PopupMenuButton<PoiRatingFilter>(
+        key: const ValueKey('ratingFilterChip'),
+        tooltip: ratingFilterTooltip(f),
+        initialValue: f,
+        color: p.sheetBg,
+        onSelected: svc.setRatingFilter, // revision → callers rebuild
+        itemBuilder: (_) => ratingFilterMenuItems(p, f),
         // Icon only (the chip row scrolls sideways; keep it short).
-        child: FilterChip(
-          key: const ValueKey('favouritesOnlyChip'),
-          label: Icon(on ? Icons.star : Icons.star_border,
-              size: 18, color: on ? p.textPrimary : p.textDim, semanticLabel: 'Favourites only'),
+        child: Chip(
+          label: Icon(ratingFilterIcon(f),
+              size: 18, color: on ? p.textPrimary : p.textDim, semanticLabel: 'Rating filter: ${f.label}'),
           labelPadding: const EdgeInsets.symmetric(horizontal: 2),
-          selected: on,
-          showCheckmark: false,
-          onSelected: svc.setFavouritesOnly, // revision → callers rebuild
-          selectedColor: p.tileBg,
           backgroundColor: p.tileBg,
           side: BorderSide(color: on ? p.textSecondary : p.divider),
         ),

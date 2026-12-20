@@ -6,8 +6,8 @@ import '../models/poi_category.dart';
 import '../models/poi_user_data.dart';
 
 /// The user's per-device POI data: which POIs they activated and when,
-/// favourites, notes — and which POIs lists / maps show (activation "Show"
-/// filter, "Favourites only").
+/// ratings (favourite / avoid), notes — and which POIs lists / maps show
+/// (activation "Show" filter, rating filter All / Default / Favourites).
 ///
 /// Web-safe (GetStorage only: app storage on the phone, localStorage per
 /// browser on the web planner — no database). POIs are identified by their
@@ -19,7 +19,8 @@ import '../models/poi_user_data.dart';
 /// maps and lists redo work only then.
 ///
 /// Storage keys (one family): [activationsKey], [filterKey],
-/// [favouritesKey], [notesKey], [favouritesOnlyKey], [showRestrictedKey].
+/// [favouritesKey], [avoidKey], [notesKey], [ratingFilterKey] (replaces the
+/// older bool [favouritesOnlyKey], read once), [showRestrictedKey].
 class ActivationService {
   ActivationService._();
   static final instance = ActivationService._();
@@ -33,8 +34,17 @@ class ActivationService {
   /// List of "<categoryId>|<id>".
   static const favouritesKey = 'poi_favourites';
 
+  /// List of "<categoryId>|<id>" rated "avoid".
+  static const avoidKey = 'poi_avoid';
+
   /// Map "<categoryId>|<id>" → note text.
   static const notesKey = 'poi_notes';
+
+  /// [PoiRatingFilter.id].
+  static const ratingFilterKey = 'poi_rating_filter';
+
+  /// Legacy bool ("★ Favourites only"); migrated to [ratingFilterKey] once
+  /// (true → Favourites, else Default) and removed.
   static const favouritesOnlyKey = 'poi_favourites_only';
 
   /// bool: show playgrounds with restricted access (private, customers…).
@@ -43,15 +53,16 @@ class ActivationService {
   ActivationLog _log = ActivationLog();
   ActivationFilter _filter = ActivationFilter.all;
   PoiUserData _user = PoiUserData();
-  bool _favouritesOnly = false;
+  PoiRatingFilter _ratingFilter = PoiRatingFilter.normal;
   bool _showRestricted = false;
 
-  /// Bumps on any change (activation dates, favourites, notes or a filter).
+  /// Bumps on any change (activation dates, ratings, notes or a filter).
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   /// Data-only change counters (no notifier; read alongside [revision]):
   /// [logRevision] bumps only when activation dates change,
-  /// [favouritesRevision] only when favourites change. Maps key their table
+  /// [favouritesRevision] only when ratings (favourites or avoided) change.
+  /// Maps key their table
   /// scans on these, so a filter or chip tap (which bumps [revision] only)
   /// never rescans a table (P2-4).
   int get logRevision => _logRev;
@@ -68,14 +79,29 @@ class ActivationService {
     _filter = ActivationFilter.byId(_store.read<String>(filterKey));
     final rawFav = _store.read<List>(favouritesKey);
     final rawNotes = _store.read<Map>(notesKey);
-    _user = PoiUserData.fromStorage(rawFav, rawNotes);
+    final rawAvoid = _store.read<List>(avoidKey);
+    _user = PoiUserData.fromStorage(rawFav, rawNotes, rawAvoid);
     if (rawFav != null && !_sameList(rawFav, _user.favouritesToStorage())) {
       _store.write(favouritesKey, _user.favouritesToStorage());
+    }
+    if (rawAvoid != null && !_sameList(rawAvoid, _user.avoidedToStorage())) {
+      _store.write(avoidKey, _user.avoidedToStorage());
     }
     if (rawNotes != null && !_sameKeys(rawNotes, _user.notesToStorage())) {
       _store.write(notesKey, _user.notesToStorage());
     }
-    _favouritesOnly = _store.read<bool>(favouritesOnlyKey) ?? false;
+    final storedMode = _store.read<String>(ratingFilterKey);
+    if (storedMode != null) {
+      _ratingFilter = PoiRatingFilter.byId(storedMode);
+    } else {
+      // One-time migration of the older "Favourites only" bool.
+      final legacy = _store.read<bool>(favouritesOnlyKey);
+      _ratingFilter = legacy == true ? PoiRatingFilter.favourites : PoiRatingFilter.normal;
+      if (legacy != null) {
+        _store.write(ratingFilterKey, _ratingFilter.id);
+        _store.remove(favouritesOnlyKey);
+      }
+    }
     _showRestricted = _store.read<bool>(showRestrictedKey) ?? false;
     _logRev++;
     _favRev++;
@@ -126,11 +152,11 @@ class ActivationService {
     return n;
   }
 
-  /// Adds [other]'s favourites and notes (import; never deletes — see
-  /// [PoiUserData.merge]).
+  /// Adds [other]'s ratings and notes (import; never deletes, stored ratings
+  /// win a conflict — see [PoiUserData.merge]).
   Future<PoiUserMergeStats> mergeUserData(PoiUserData other) async {
     final st = _user.merge(other);
-    if (st.favouritesAdded > 0) await _userChanged(favourites: true);
+    if (st.favouritesAdded + st.avoidedAdded > 0) await _userChanged(favourites: true);
     if (st.notesAdded + st.notesChanged > 0) await _userChanged(notes: true);
     return st;
   }
@@ -153,10 +179,32 @@ class ActivationService {
 
   /// [id]: [poiRefId] / the reference code, or [poiPlaceId] (`PoiHit.userId`).
   bool isFavourite(PoiCategory c, String id) => _user.isFavourite(c, id);
+  bool isAvoided(PoiCategory c, String id) => _user.isAvoided(c, id);
+  PoiRating ratingFor(PoiCategory c, String id) => _user.rating(c, id);
+
+  /// Sets the rating (favourite and avoid exclude each other).
+  Future<void> setRating(PoiCategory c, String id, PoiRating r) async {
+    if (_user.setRating(c, id, r)) await _userChanged(favourites: true);
+  }
 
   Future<void> setFavourite(PoiCategory c, String id, bool on) async {
     if (_user.setFavourite(c, id, on)) await _userChanged(favourites: true);
   }
+
+  Future<void> setAvoided(PoiCategory c, String id, bool on) async {
+    if (_user.setAvoided(c, id, on)) await _userChanged(favourites: true);
+  }
+
+  /// Ids of [c] the rating filter hides from the nearest-POI lookups
+  /// (dashboard, Nearby list): the avoided ones unless [ratingFilter] is
+  /// [PoiRatingFilter.all]. Empty set otherwise (no allocation).
+  Set<String> ratingHiddenIds(PoiCategory c) =>
+      _ratingFilter.hidesAvoided ? _user.avoidedFor(c) : const <String>{};
+
+  /// Favourite ids of [c] when [ratingFilter] is [PoiRatingFilter.favourites]
+  /// (only those are shown), else null (no restriction).
+  Set<String>? ratingOnlyIds(PoiCategory c) =>
+      _ratingFilter == PoiRatingFilter.favourites ? _user.favouritesFor(c) : null;
 
   String? noteFor(PoiCategory c, String id) => _user.note(c, id);
 
@@ -168,19 +216,26 @@ class ActivationService {
   Future<void> _userChanged({bool favourites = false, bool notes = false}) async {
     if (favourites) _favRev++;
     revision.value++;
-    if (favourites) await _store.write(favouritesKey, _user.favouritesToStorage());
+    if (favourites) {
+      await _store.write(favouritesKey, _user.favouritesToStorage());
+      await _store.write(avoidKey, _user.avoidedToStorage());
+    }
     if (notes) await _store.write(notesKey, _user.notesToStorage());
   }
 
-  /// "★ Favourites only": lists and maps show only favourites (combined with
-  /// [filter]). Persisted.
-  bool get favouritesOnly => _favouritesOnly;
+  /// Rating filter: All (avoided POIs shown, marked) / Default (avoided
+  /// hidden) / Favourites (only favourites); combined with [filter]. Shared
+  /// by the map, the Nearby list, the dashboard and the planner. Persisted.
+  PoiRatingFilter get ratingFilter => _ratingFilter;
 
-  Future<void> setFavouritesOnly(bool on) async {
-    if (on == _favouritesOnly) return;
-    _favouritesOnly = on;
+  /// Only favourites are shown ([PoiRatingFilter.favourites]).
+  bool get favouritesOnly => _ratingFilter == PoiRatingFilter.favourites;
+
+  Future<void> setRatingFilter(PoiRatingFilter f) async {
+    if (f == _ratingFilter) return;
+    _ratingFilter = f;
     revision.value++;
-    await _store.write(favouritesOnlyKey, on);
+    await _store.write(ratingFilterKey, f.id);
   }
 
   /// Show playgrounds with restricted access (`access=private`, customers
@@ -195,7 +250,7 @@ class ActivationService {
     await _store.write(showRestrictedKey, on);
   }
 
-  /// The JSON backup (format 2): activations, favourites and notes.
+  /// The JSON backup (format 3): activations, ratings and notes.
   String encodeBackup() => _log.encode(user: _user);
 
   /// Which POIs lists and maps show.

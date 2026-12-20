@@ -120,9 +120,23 @@ class PoiService {
     return nearestIn(c, lat, lon);
   }
 
+  /// Nearest POI of [c] the rating filter shows ([ActivationService.ratingFilter]:
+  /// avoided POIs are skipped unless "All"; with "Favourites" only the
+  /// nearest favourite, however far, or null when there is none).
   PoiHit? nearestIn(PoiCategory c, double lat, double lon) {
+    final act = ActivationService.instance;
+    final hide = act.ratingHiddenIds(c);
+    final only = act.ratingOnlyIds(c);
     final mode = cityModeOf(c);
     if (mode != null) {
+      if (only != null) {
+        final r = nearestOfIds(c, CityService.instance.allForMode(mode), only, lat, lon, 1);
+        return r.isEmpty ? null : r.first;
+      }
+      if (hide.isNotEmpty) {
+        final r = nearestCities(c, mode, lat, lon, 1, exclude: hide);
+        return r.isEmpty ? null : r.first;
+      }
       final nc = CityService.instance.nearestForMode(lat, lon, mode);
       return nc == null ? null : PoiHit.city(c, nc.city, lat, lon, distKm: nc.distKm);
     }
@@ -131,9 +145,10 @@ class PoiService {
       ReferenceService.instance.load(c);
       return null;
     }
-    if (c == PoiCategory.playground && !ActivationService.instance.showRestricted) {
+    final skipRestricted = c == PoiCategory.playground && !act.showRestricted;
+    if (skipRestricted || only != null || hide.isNotEmpty) {
       // Restricted (private) playgrounds stay hidden here too.
-      final r = nearestRefs(c, t, lat, lon, 1, skip: _restricted);
+      final r = nearestRefs(c, t, lat, lon, 1, exclude: hide, only: only, skip: skipRestricted ? _restricted : null);
       return r.isEmpty ? null : r.first;
     }
     final h = t.nearest(lat, lon);
@@ -145,34 +160,39 @@ class PoiService {
   /// `ActivationService.instance.hiddenRefs`; normalised ids, see
   /// [poiRefId]) gives refs to skip per category; they are skipped BEFORE
   /// taking the [perCategory] nearest, so each category still contributes up
-  /// to [perCategory] items. [onlyIds] ("Favourites only": normalised POI
-  /// ids per category) keeps only those POIs, however far away. Playgrounds
-  /// with restricted access are skipped unless [showRestricted].
+  /// to [perCategory] items. [excludeIds] (the rating filter's avoided POIs,
+  /// `ActivationService.ratingHiddenIds`; normalised POI ids of any kind,
+  /// places too) are skipped the same way. [onlyIds] ("Favourites only":
+  /// normalised POI ids per category) keeps only those POIs, however far
+  /// away. Playgrounds with restricted access are skipped unless
+  /// [showRestricted].
   Future<List<PoiHit>> nearby(double lat, double lon, Iterable<PoiCategory> cats,
       {required int perCategory,
       required int maxItems,
       Set<String> Function(PoiCategory c)? excludeRefs,
+      Set<String> Function(PoiCategory c)? excludeIds,
       Set<String> Function(PoiCategory c)? onlyIds,
       bool showRestricted = false}) async {
     final out = <PoiHit>[];
     for (final c in cats) {
       final only = onlyIds?.call(c);
       if (only != null && only.isEmpty) continue;
+      final skipIds = excludeIds?.call(c) ?? const <String>{};
       final mode = cityModeOf(c);
       if (mode != null) {
         if (only != null) {
-          out.addAll(nearestOfIds(c, CityService.instance.allForMode(mode), only, lat, lon, perCategory));
+          out.addAll(nearestOfIds(c, CityService.instance.allForMode(mode), only.difference(skipIds), lat, lon,
+              perCategory));
           continue;
         }
-        for (final nc in CityService.instance.nearestKForMode(lat, lon, mode, perCategory)) {
-          out.add(PoiHit.city(c, nc.city, lat, lon, distKm: nc.distKm));
-        }
+        out.addAll(nearestCities(c, mode, lat, lon, perCategory, exclude: skipIds));
         continue;
       }
       final t = await ReferenceService.instance.load(c);
       if (t == null) continue;
+      final byDate = excludeRefs?.call(c) ?? const <String>{};
       out.addAll(nearestRefs(c, t, lat, lon, perCategory,
-          exclude: excludeRefs?.call(c) ?? const <String>{},
+          exclude: skipIds.isEmpty ? byDate : (byDate.isEmpty ? skipIds : byDate.union(skipIds)),
           only: only,
           skip: c == PoiCategory.playground && !showRestricted ? _restricted : null));
     }
@@ -217,6 +237,20 @@ class PoiService {
   }
 
   static bool _restricted(HamRef row) => isRestrictedExtra(row.extra);
+
+  /// The [k] places of [mode] nearest to ([lat], [lon]) whose [poiPlaceId]
+  /// is not in [exclude] (over-fetches by `exclude.length`; the ids of the
+  /// few fetched places only are computed).
+  static List<PoiHit> nearestCities(PoiCategory c, CityMode mode, double lat, double lon, int k,
+      {Set<String> exclude = const {}}) {
+    final out = <PoiHit>[];
+    for (final nc in CityService.instance.nearestKForMode(lat, lon, mode, k + exclude.length)) {
+      if (exclude.isNotEmpty && exclude.contains(poiPlaceId(nc.city.name, nc.city.lat, nc.city.lon))) continue;
+      out.add(PoiHit.city(c, nc.city, lat, lon, distKm: nc.distKm));
+      if (out.length == k) break;
+    }
+    return out;
+  }
 
   static final _placeIds = Expando<Map<String, City>>('poiPlaceIds');
 

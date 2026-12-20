@@ -31,6 +31,7 @@ import '../widgets/reference_section.dart';
 import '../widgets/ref_detail_sheet.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../models/poi_user_data.dart' show PoiRatingFilter;
 import '../services/activation_service.dart';
 import '../services/poi_service.dart';
 import '../services/reference_service.dart';
@@ -67,9 +68,12 @@ class _HomeScreenState extends State<HomeScreen>
   double? _lastValidGpsHeading;
   // Nearest POI of the current category (city / port / ham reference).
   PoiHit? _nearestPoi;
-  // Last seen "Private playgrounds" setting: a change re-queries the nearest
-  // playground (other ActivationService changes don't).
+  // Last seen "Private playgrounds" setting, rating filter and ratings
+  // revision: a change re-queries the nearest POI (other ActivationService
+  // changes — activation dates, notes, the "Show" filter — don't).
   bool _showRestricted = ActivationService.instance.showRestricted;
+  PoiRatingFilter _ratingFilter = ActivationService.instance.ratingFilter;
+  int _ratingsRev = ActivationService.instance.favouritesRevision;
   Position? _lastCityCalcPos;
   String? _error;
 
@@ -873,13 +877,20 @@ class _HomeScreenState extends State<HomeScreen>
     _recomputePoi();
   }
 
-  // The "Private playgrounds" toggle (Settings, map, Nearby) changed: the
-  // dashboard's nearest playground may change with it.
+  // The "Private playgrounds" toggle (Settings, map, Nearby), the rating
+  // filter (All / Default / Favourites) or a rating changed: the dashboard's
+  // nearest POI may change with it.
   void _onActivationChange() {
-    final show = ActivationService.instance.showRestricted;
-    if (show == _showRestricted) return;
+    final act = ActivationService.instance;
+    final show = act.showRestricted, mode = act.ratingFilter, rev = act.favouritesRevision;
+    final restrictedChanged = show != _showRestricted;
+    final ratingChanged = mode != _ratingFilter || (rev != _ratingsRev && mode != PoiRatingFilter.all);
     _showRestricted = show;
-    if (PoiService.instance.currentOrNull == PoiCategory.playground) _recomputePoi();
+    _ratingFilter = mode;
+    _ratingsRev = rev;
+    if (ratingChanged || (restrictedChanged && PoiService.instance.currentOrNull == PoiCategory.playground)) {
+      _recomputePoi();
+    }
   }
 
   // Re-query the nearest POI (category changed, or a reference table finished

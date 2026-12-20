@@ -380,7 +380,7 @@ class CityDetailSheet extends StatelessWidget {
               controller: ctrl,
               padding: EdgeInsets.fromLTRB(20, 0, 20, 32 + bottomInset + MediaQuery.paddingOf(ctx).bottom),
               children: [
-                // Header — long-press copies the name; star = favourite
+                // Header — long-press copies the name; avoid / star = rating
                 Row(children: [
                   Expanded(
                     child: GestureDetector(
@@ -392,7 +392,7 @@ class CityDetailSheet extends StatelessWidget {
                               color: _cValue)),
                     ),
                   ),
-                  PoiFavouriteButton(category: _userCategory, id: _userId, dayMode: dayMode),
+                  PoiRatingControl(category: _userCategory, id: _userId, dayMode: dayMode),
                 ]),
                 const SizedBox(height: 4),
                 if (position != null) ...[

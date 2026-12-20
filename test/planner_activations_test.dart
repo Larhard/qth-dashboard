@@ -147,7 +147,7 @@ void main() {
     await openMore(tester, 'Export activations…');
     await tester.pumpAndSettle();
     expect(saved, isEmpty);
-    expect(find.text('No activations, favourites or notes to export.'), findsOneWidget);
+    expect(find.text('No activations, ratings or notes to export.'), findsOneWidget);
 
     await act.addActivation(PoiCategory.sota, 'SP/BZ-005', DateTime(2025, 7, 14));
     await act.addActivation(PoiCategory.sota, 'SP/BZ-005', DateTime(2026, 6, 1));

@@ -140,7 +140,7 @@ Future<void> importActivations(
   snack(importResultText(added, user));
 }
 
-/// Saves all stored activations, favourites and notes as the JSON backup
+/// Saves all stored activations, ratings (favourites, avoided) and notes as the JSON backup
 /// (phone-compatible).
 Future<void> exportActivations({
   required PlannerActivationIo io,
@@ -149,7 +149,7 @@ Future<void> exportActivations({
   final svc = ActivationService.instance;
   final log = svc.log, user = svc.user;
   if (log.isEmpty && user.isEmpty) {
-    snack('No activations, favourites or notes to export.');
+    snack('No activations, ratings or notes to export.');
     return;
   }
   final name = activationExportFileName(io.now());
@@ -158,6 +158,7 @@ Future<void> exportActivations({
       snack('Saved $name (${log.refCount} reference${log.refCount == 1 ? '' : 's'}, '
           '${log.dateCount} date${log.dateCount == 1 ? '' : 's'}'
           '${user.favouriteCount > 0 ? ', ${user.favouriteCount} favourite${user.favouriteCount == 1 ? '' : 's'}' : ''}'
+          '${user.avoidedCount > 0 ? ', ${user.avoidedCount} avoided' : ''}'
           '${user.noteCount > 0 ? ', ${user.noteCount} note${user.noteCount == 1 ? '' : 's'}' : ''}'
           ') — import it on the phone in Settings');
     }

@@ -260,11 +260,12 @@ class ActivationLog {
 
   /// Backup format written by [toJson]. 1 = activations only; 2 adds the
   /// optional `favourites` and `notes` arrays ([PoiUserData.favouritesToJson]
-  /// / [PoiUserData.notesToJson]). Readers accept 1 and 2.
-  static const formatVersion = 2;
+  /// / [PoiUserData.notesToJson]); 3 adds the optional `avoid` array
+  /// ([PoiUserData.avoidedToJson]). Readers accept 1 to 3.
+  static const formatVersion = 3;
 
-  /// `{"format":2,"activations":[{"program":"sota","ref":"SP/BT-001","dates":["2025-07-14"]}],
-  /// "favourites":[…],"notes":[…]}` — favourites / notes from [user].
+  /// `{"format":3,"activations":[{"program":"sota","ref":"SP/BT-001","dates":["2025-07-14"]}],
+  /// "favourites":[…],"avoid":[…],"notes":[…]}` — ratings / notes from [user].
   Map<String, Object> toJson({PoiUserData? user}) => {
         'format': formatVersion,
         'activations': [
@@ -277,6 +278,7 @@ class ActivationLog {
               },
         ],
         if (user != null) 'favourites': user.favouritesToJson(),
+        if (user != null) 'avoid': user.avoidedToJson(),
         if (user != null) 'notes': user.notesToJson(),
       };
 

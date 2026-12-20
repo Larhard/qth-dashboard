@@ -12,6 +12,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/models/ham_ref.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/refdata/playgrounds.dart';
 import 'package:qth_dashboard/refdata/playgrounds.dart' as pg show scanPlaygroundsNear;
 import 'package:qth_dashboard/refdata/poi_pack.dart';
@@ -152,6 +153,36 @@ void main() {
     expect(PoiService.instance.nearestIn(_play, 10, 10)!.ref!.ref, 'n2', reason: 'private one hidden');
     await act.setShowRestricted(true);
     expect(PoiService.instance.nearestIn(_play, 10, 10)!.ref!.ref, 'n1', reason: 'private one shown');
+  });
+
+  test('S15: the dashboard\'s nearest POI follows the rating filter', () async {
+    final bp = rs.bundledPack(_play)!;
+    await GetStorage().write(_key, [_record(bp.packId, day: 28, version: bp.stamp.version + 1)]);
+    // Three public playgrounds north of (10, 10): n1 here, n2 ~1 km, n3 ~2 km.
+    final t = RefTable.fromTsv(encodePlaygroundFile(DateTime.utc(2026, 12, 1), const [
+      Playground(type: OsmType.node, osmId: 1, lat: 10, lon: 10),
+      Playground(type: OsmType.node, osmId: 2, lat: 10.01, lon: 10),
+      Playground(type: OsmType.node, osmId: 3, lat: 10.02, lon: 10),
+    ]));
+    fake.merged = (_, __) async => (t, restrictedPlaygroundRows(t));
+    await rs.load(_play).timeout(const Duration(seconds: 60));
+    final act = ActivationService.instance..init();
+    addTearDown(() async {
+      await act.setRatingFilter(PoiRatingFilter.normal);
+      await act.setRating(_play, 'n1', PoiRating.none);
+      await act.setRating(_play, 'n3', PoiRating.none);
+    });
+    await act.setRatingFilter(PoiRatingFilter.normal);
+    String? nearest() => PoiService.instance.nearestIn(_play, 10, 10)?.ref!.ref;
+    expect(nearest(), 'n1');
+    await act.setAvoided(_play, 'N1', true);
+    expect(nearest(), 'n2', reason: 'Default hides the avoided one');
+    await act.setRatingFilter(PoiRatingFilter.all);
+    expect(nearest(), 'n1', reason: 'All shows it again');
+    await act.setRatingFilter(PoiRatingFilter.favourites);
+    expect(nearest(), isNull, reason: 'Favourites: none yet');
+    await act.setFavourite(_play, 'n3', true);
+    expect(nearest(), 'n3', reason: 'the nearest favourite, however far');
   });
 
   group('P2-1: "Playgrounds within X m" never loads the playground table', () {

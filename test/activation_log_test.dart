@@ -153,7 +153,7 @@ void main() {
       expect(st.containsKey('sota|A|B'), isTrue);
 
       final json = log.encode();
-      expect(json, contains('"format":2'));
+      expect(json, contains('"format":3'));
       expect(json, isNot(contains('favourites')), reason: 'no user data passed');
       expect(json, contains('{"program":"sota","ref":"SP/BT-001","dates":["2025-07-14"]}'));
       expect(ActivationLog.decode(json).toStorage(), st);
@@ -168,8 +168,9 @@ void main() {
       });
       expect(log.toStorage(), {'sota|X': ['2025-01-01']});
       expect(ActivationLog.fromStorage(null).isEmpty, isTrue);
-      expect(() => ActivationLog.decode('{"format":3,"activations":[]}'), throwsFormatException);
+      expect(() => ActivationLog.decode('{"format":4,"activations":[]}'), throwsFormatException);
       expect(ActivationLog.decode('{"format":2,"activations":[]}').isEmpty, isTrue);
+      expect(ActivationLog.decode('{"format":3,"activations":[]}').isEmpty, isTrue);
       expect(() => ActivationLog.decode('[]'), throwsFormatException);
       final j = ActivationLog.decode(
           '{"format":1,"activations":[{"program":"x","ref":"A","dates":["2025-01-01"]},'

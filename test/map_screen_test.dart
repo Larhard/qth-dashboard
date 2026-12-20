@@ -17,6 +17,7 @@ import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 import 'package:qth_dashboard/screens/map_screen.dart';
@@ -498,26 +499,28 @@ void main() {
     expect(store.trims, 1);
   });
 
-  testWidgets('★ chip: favourites-only flag and favourites passed to the map, persisted', (tester) async {
+  testWidgets('rating chip: Favourites mode and ratings passed to the map, persisted', (tester) async {
     final act = ActivationService.instance;
     await act.setFavourite(PoiCategory.sota, 'sp/ta-001', true);
     addTearDown(() async {
-      await act.setFavouritesOnly(false);
+      await act.setRatingFilter(PoiRatingFilter.normal);
       await act.setFavourite(PoiCategory.sota, 'SP/TA-001', false);
     });
     final data = _FakeData(sota, pota)..potaLoad.complete(null);
     await open(tester, data, position: _pos(summit.latitude, summit.longitude));
     var a = map(tester).activation!;
-    expect(a.favouritesOnly, isFalse);
+    expect(a.ratingFilter, PoiRatingFilter.normal, reason: 'Default: avoided hidden');
     expect(identical(a.user, act.user), isTrue);
     expect(a.user.isFavourite(PoiCategory.sota, 'SP/TA-001'), isTrue);
 
-    await tester.tap(find.byKey(const ValueKey('favouritesOnlyChip')));
+    await tester.tap(find.byKey(const ValueKey('ratingFilterChip')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('ratingFilter_favourites')));
     await tester.pumpAndSettle();
     a = map(tester).activation!;
-    expect(a.favouritesOnly, isTrue);
+    expect(a.ratingFilter, PoiRatingFilter.favourites);
     expect(a.filter, ActivationFilter.all, reason: 'combines with the Show filter');
-    expect(GetStorage().read<bool>(ActivationService.favouritesOnlyKey), isTrue);
+    expect(GetStorage().read<String>(ActivationService.ratingFilterKey), 'favourites');
     expect(find.text('Show: All'), findsOneWidget, reason: 'the Show chip stays');
   });
 

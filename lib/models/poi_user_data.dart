@@ -1,5 +1,6 @@
-/// The user's own data about POIs besides activations: favourites (no date)
-/// and free-text notes. Pure Dart (no Flutter) — shared by the app service,
+/// The user's own data about POIs besides activations: a rating (no date) —
+/// default, **favourite** or **avoid** (verified not attractive / not
+/// accessible; hidden by the default filter) — and free-text notes. Pure Dart (no Flutter) — shared by the app service,
 /// the map, the web planner and the JSON backup.
 ///
 /// ## POI ids
@@ -58,10 +59,70 @@ String _coord(double v) {
   return s == '-0.0000' ? '0.0000' : s;
 }
 
+/// A POI's rating. Exclusive: setting one level clears the other.
+enum PoiRating {
+  /// Not rated (most POIs).
+  none,
+
+  /// Marked as a favourite (star).
+  favourite,
+
+  /// Verified not attractive / not accessible: hidden by
+  /// [PoiRatingFilter.normal] (the default), dimmed and struck through in
+  /// [PoiRatingFilter.all].
+  avoid,
+}
+
+/// Which POIs lists and maps show by rating (persisted per device / browser).
+enum PoiRatingFilter {
+  /// Every POI; avoided ones are shown but marked.
+  all('all', 'All', 'All POIs (avoided ones dimmed)'),
+
+  /// Every POI except avoided ones — the default.
+  normal('default', 'Default', 'Default (hide avoided)'),
+
+  /// Only favourites.
+  favourites('favourites', 'Favourites', 'Favourites only');
+
+  const PoiRatingFilter(this.id, this.label, this.menuLabel);
+
+  /// Stored id.
+  final String id;
+
+  /// Short label (chip / tooltip).
+  final String label;
+
+  /// Longer label (menu entry).
+  final String menuLabel;
+
+  /// Avoided POIs are removed (they are never favourites, so true for
+  /// [favourites] too).
+  bool get hidesAvoided => this != all;
+
+  /// [id] → filter; [normal] when unknown or null.
+  static PoiRatingFilter byId(String? id) {
+    for (final f in values) {
+      if (f.id == id) return f;
+    }
+    return normal;
+  }
+}
+
 /// What merging an imported [PoiUserData] changes (preview and result).
+///
+/// Ratings conflict when the import rates a POI differently from the stored
+/// rating (favourite here, avoid there or the other way round): the stored
+/// rating is kept ([ratingConflicts] counts them). Unrated POIs take the
+/// imported rating.
 class PoiUserMergeStats {
   /// Favourites not stored yet.
   final int favouritesAdded;
+
+  /// "Avoid" ratings not stored yet.
+  final int avoidedAdded;
+
+  /// Imported ratings ignored because the POI is rated the other way here.
+  final int ratingConflicts;
 
   /// Notes for POIs that had none.
   final int notesAdded;
@@ -70,17 +131,22 @@ class PoiUserMergeStats {
   /// a shorter version of itself — see [PoiUserData.mergeNoteText]).
   final int notesChanged;
 
-  const PoiUserMergeStats(this.favouritesAdded, this.notesAdded, this.notesChanged);
+  const PoiUserMergeStats(this.favouritesAdded, this.notesAdded, this.notesChanged,
+      {this.avoidedAdded = 0, this.ratingConflicts = 0});
 
-  bool get isEmpty => favouritesAdded == 0 && notesAdded == 0 && notesChanged == 0;
+  /// Nothing would change (conflicts change nothing either).
+  bool get isEmpty => favouritesAdded == 0 && avoidedAdded == 0 && notesAdded == 0 && notesChanged == 0;
 
   @override
-  String toString() => 'PoiUserMergeStats(+$favouritesAdded fav, +$notesAdded notes, ~$notesChanged notes)';
+  String toString() => 'PoiUserMergeStats(+$favouritesAdded fav, +$avoidedAdded avoid, '
+      '+$notesAdded notes, ~$notesChanged notes, $ratingConflicts conflicts)';
 }
 
-/// Favourites and notes per category, keyed by normalised POI id.
+/// Ratings (favourites, avoided) and notes per category, keyed by normalised
+/// POI id. A POI is in at most one of the two rating sets.
 class PoiUserData {
   final Map<PoiCategory, Set<String>> _fav = {};
+  final Map<PoiCategory, Set<String>> _avoid = {};
   final Map<PoiCategory, Map<String, String>> _notes = {};
 
   /// Longest note the user can type (characters). A note can be longer when
@@ -99,14 +165,51 @@ class PoiUserData {
 
   PoiUserData();
 
-  bool get isEmpty => _fav.isEmpty && _notes.isEmpty;
+  bool get isEmpty => _fav.isEmpty && _avoid.isEmpty && _notes.isEmpty;
 
   int get favouriteCount => _fav.values.fold(0, (n, s) => n + s.length);
+  int get avoidedCount => _avoid.values.fold(0, (n, s) => n + s.length);
   int get noteCount => _notes.values.fold(0, (n, m) => n + m.length);
 
-  // ── Favourites ────────────────────────────────────────────────────────────
+  // ── Ratings (favourite / avoid) ───────────────────────────────────────────
 
   bool isFavourite(PoiCategory c, String id) => _fav[poiUserCategory(c)]?.contains(normalizePoiId(id)) ?? false;
+  bool isAvoided(PoiCategory c, String id) => _avoid[poiUserCategory(c)]?.contains(normalizePoiId(id)) ?? false;
+
+  PoiRating rating(PoiCategory c, String id) {
+    final cc = poiUserCategory(c);
+    final k = normalizePoiId(id);
+    if (_fav[cc]?.contains(k) ?? false) return PoiRating.favourite;
+    if (_avoid[cc]?.contains(k) ?? false) return PoiRating.avoid;
+    return PoiRating.none;
+  }
+
+  /// Sets the rating (clearing the other level); false if nothing changed.
+  bool setRating(PoiCategory c, String id, PoiRating r) {
+    c = poiUserCategory(c);
+    final k = normalizePoiId(id);
+    if (k.isEmpty) return false;
+    final a = r == PoiRating.favourite ? _add(_fav, c, k) : _remove(_fav, c, k);
+    final b = r == PoiRating.avoid ? _add(_avoid, c, k) : _remove(_avoid, c, k);
+    return a || b;
+  }
+
+  static bool _add(Map<PoiCategory, Set<String>> m, PoiCategory c, String k) => (m[c] ??= <String>{}).add(k);
+
+  static bool _remove(Map<PoiCategory, Set<String>> m, PoiCategory c, String k) {
+    final s = m[c];
+    if (s == null || !s.remove(k)) return false;
+    if (s.isEmpty) m.remove(c);
+    return true;
+  }
+
+  /// Avoided ids of [c] (normalised; unmodifiable; empty when none).
+  Set<String> avoidedFor(PoiCategory c) {
+    final s = _avoid[poiUserCategory(c)];
+    return s == null ? const <String>{} : Set.unmodifiable(s);
+  }
+
+  int avoidedCountFor(PoiCategory c) => _avoid[poiUserCategory(c)]?.length ?? 0;
 
   /// Favourite ids of [c] (normalised; unmodifiable; empty when none).
   Set<String> favouritesFor(PoiCategory c) {
@@ -116,16 +219,16 @@ class PoiUserData {
 
   int favouriteCountFor(PoiCategory c) => _fav[poiUserCategory(c)]?.length ?? 0;
 
-  /// Sets / clears a favourite; false if nothing changed.
+  /// Sets a favourite (clearing "avoid") / clears it; false if nothing changed.
   bool setFavourite(PoiCategory c, String id, bool on) {
-    c = poiUserCategory(c);
-    final k = normalizePoiId(id);
-    if (k.isEmpty) return false;
-    if (on) return (_fav[c] ??= <String>{}).add(k);
-    final s = _fav[c];
-    if (s == null || !s.remove(k)) return false;
-    if (s.isEmpty) _fav.remove(c);
-    return true;
+    if (on) return setRating(c, id, PoiRating.favourite);
+    return isFavourite(c, id) && setRating(c, id, PoiRating.none);
+  }
+
+  /// Sets "avoid" (clearing a favourite) / clears it; false if nothing changed.
+  bool setAvoided(PoiCategory c, String id, bool on) {
+    if (on) return setRating(c, id, PoiRating.avoid);
+    return isAvoided(c, id) && setRating(c, id, PoiRating.none);
   }
 
   // ── Notes ─────────────────────────────────────────────────────────────────
@@ -179,19 +282,32 @@ class PoiUserData {
   /// What [merge] of [other] would change (nothing is modified).
   PoiUserMergeStats previewMerge(PoiUserData other) => _merge(other, apply: false);
 
-  /// Adds [other]'s favourites (union) and notes ([mergeNoteText] on a
-  /// conflict). Never deletes.
+  /// Adds [other]'s ratings and notes ([mergeNoteText] on a note conflict).
+  /// Never deletes. A POI rated here keeps its rating when [other] rates it
+  /// the other way (local wins — [PoiUserMergeStats.ratingConflicts]).
   PoiUserMergeStats merge(PoiUserData other) => _merge(other, apply: true);
 
   PoiUserMergeStats _merge(PoiUserData other, {required bool apply}) {
-    var fav = 0, added = 0, changed = 0;
-    other._fav.forEach((c, ids) {
-      for (final k in ids) {
-        if (_fav[c]?.contains(k) ?? false) continue;
-        fav++;
-        if (apply) (_fav[c] ??= <String>{}).add(k);
-      }
-    });
+    var fav = 0, avoid = 0, conflicts = 0, added = 0, changed = 0;
+    int mergeSet(Map<PoiCategory, Set<String>> mine, Map<PoiCategory, Set<String>> theirs,
+        Map<PoiCategory, Set<String>> opposite) {
+      var n = 0;
+      theirs.forEach((c, ids) {
+        for (final k in ids) {
+          if (mine[c]?.contains(k) ?? false) continue;
+          if (opposite[c]?.contains(k) ?? false) {
+            conflicts++;
+            continue;
+          }
+          n++;
+          if (apply) _add(mine, c, k);
+        }
+      });
+      return n;
+    }
+
+    fav = mergeSet(_fav, other._fav, _avoid);
+    avoid = mergeSet(_avoid, other._avoid, _fav);
     other._notes.forEach((c, m) => m.forEach((k, t) {
           final cur = _notes[c]?[k];
           if (cur == null) {
@@ -204,7 +320,7 @@ class PoiUserData {
           changed++;
           if (apply) _putNote(c, k, merged);
         }));
-    return PoiUserMergeStats(fav, added, changed);
+    return PoiUserMergeStats(fav, added, changed, avoidedAdded: avoid, ratingConflicts: conflicts);
   }
 
   // ── Storage ───────────────────────────────────────────────────────────────
@@ -215,6 +331,12 @@ class PoiUserData {
           for (final k in (_fav[c] ?? const <String>{})) '${poiUserCategoryId(c)}|$k',
       ];
 
+  /// Avoided POIs as `["<categoryId>|<id>", …]`.
+  List<String> avoidedToStorage() => [
+        for (final c in PoiCategory.values)
+          for (final k in (_avoid[c] ?? const <String>{})) '${poiUserCategoryId(c)}|$k',
+      ];
+
   /// Notes as `{"<categoryId>|<id>": "text"}`.
   Map<String, String> notesToStorage() => {
         for (final c in PoiCategory.values)
@@ -222,9 +344,14 @@ class PoiUserData {
       };
 
   /// Tolerant reader (bad entries skipped; ids re-normalised, so older keys
-  /// in another letter case are migrated).
-  factory PoiUserData.fromStorage(List? favourites, Map? notes) {
+  /// in another letter case are migrated). A POI in both [favourites] and
+  /// [avoided] (never written so) stays a favourite.
+  factory PoiUserData.fromStorage(List? favourites, Map? notes, [List? avoided]) {
     final d = PoiUserData();
+    for (final e in avoided ?? const []) {
+      final k = splitPoiKey('$e');
+      if (k != null) d.setAvoided(k.$1, k.$2, true);
+    }
     for (final e in favourites ?? const []) {
       final k = splitPoiKey('$e');
       if (k != null) d.setFavourite(k.$1, k.$2, true);
@@ -239,12 +366,18 @@ class PoiUserData {
     return d;
   }
 
-  // ── Backup JSON (part of the activation backup, format 2) ─────────────────
+  // ── Backup JSON (part of the activation backup, format 2 / 3) ─────────────
 
   /// `[{"category":"sota","id":"SP/BZ-005"}, …]`
   List<Map<String, String>> favouritesToJson() => [
         for (final c in PoiCategory.values)
           for (final k in (_fav[c] ?? const <String>{})) {'category': poiUserCategoryId(c), 'id': k},
+      ];
+
+  /// `[{"category":"playground","id":"N123"}, …]` (backup format 3).
+  List<Map<String, String>> avoidedToJson() => [
+        for (final c in PoiCategory.values)
+          for (final k in (_avoid[c] ?? const <String>{})) {'category': poiUserCategoryId(c), 'id': k},
       ];
 
   /// `[{"category":"port","id":"GDANSK@54.3520,18.6466","text":"…"}, …]`
@@ -254,11 +387,20 @@ class PoiUserData {
             {'category': poiUserCategoryId(c), 'id': e.key, 'text': e.value},
       ];
 
-  /// Reads the `favourites` / `notes` arrays of a backup. Unknown categories
-  /// and malformed entries are skipped; imported notes are capped at
-  /// [maxNoteLength].
-  factory PoiUserData.fromJson(Object? favourites, Object? notes) {
+  /// Reads the `favourites` / `notes` (format 2) and `avoid` (format 3)
+  /// arrays of a backup. Unknown categories and malformed entries are
+  /// skipped; imported notes are capped at [maxNoteLength]. A POI listed in
+  /// both rating arrays stays a favourite.
+  factory PoiUserData.fromJson(Object? favourites, Object? notes, [Object? avoided]) {
     final d = PoiUserData();
+    if (avoided is List) {
+      for (final f in avoided) {
+        if (f is! Map) continue;
+        final c = poiUserCategoryById('${f['category']}');
+        final id = f['id'];
+        if (c != null && id is String) d.setAvoided(c, id, true);
+      }
+    }
     if (favourites is List) {
       for (final f in favourites) {
         if (f is! Map) continue;

@@ -1,6 +1,6 @@
 /// Importing activation history: ADIF logs (activator side) and the app's own
 /// JSON backup ([ActivationLog.toJson]; format 2 also carries favourites and
-/// notes, [PoiUserData]).
+/// notes, format 3 "avoid" ratings — [PoiUserData]).
 ///
 /// Pure Dart (no Flutter, no dart:io) — shared by the phone Settings screen
 /// and the web planner. Two stages so the heavy part can run in an isolate:
@@ -190,19 +190,28 @@ class ActivationImportResult {
     if (format == ActivationImportFormat.adif && !isEmpty) lines.add('Dates are UTC from the log.');
     if (!isEmpty) {
       lines.add(hasUser
-          ? 'Importing only adds: no date, favourite or note is deleted.'
+          ? 'Importing only adds: no date, rating or note is deleted.'
           : 'Importing only adds dates.');
     }
     return lines.join('\n');
   }
 
-  /// "Favourites: 3 (2 new). Notes: 4 — 1 added, 1 would change (…)".
+  /// "Favourites: 3 (2 new). Avoid: 1 (1 new). Notes: 4 — 1 added, 1 would
+  /// change (…)". Ratings that conflict with the stored ones are named (the
+  /// stored rating is kept).
   static String userSummary(PoiUserData u, PoiUserData? current) {
     final st = current?.previewMerge(u);
-    final fav = u.favouriteCount, notes = u.noteCount;
+    final fav = u.favouriteCount, avoid = u.avoidedCount, notes = u.noteCount;
     final parts = <String>[];
     if (fav > 0) {
       parts.add('Favourites: ${_n(fav)}${st == null ? '' : ' (${_n(st.favouritesAdded)} new)'}.');
+    }
+    if (avoid > 0) {
+      parts.add('Avoid: ${_n(avoid)}${st == null ? '' : ' (${_n(st.avoidedAdded)} new)'}.');
+    }
+    if (st != null && st.ratingConflicts > 0) {
+      parts.add('${_n(st.ratingConflicts)} rated the other way here — '
+          '${st.ratingConflicts == 1 ? 'your rating is' : 'your ratings are'} kept.');
     }
     if (notes > 0) {
       parts.add(st == null
@@ -273,8 +282,8 @@ ActivationImportResult parseAdif(
 }) =>
     finishActivationImport(scanAdif(text, today: today), knownRef: knownRef);
 
-/// Reads the app's own backup (`{"format":2,"activations":[…],"favourites":[…],"notes":[…]}`;
-/// format 1 has only `activations`).
+/// Reads the app's own backup (`{"format":3,"activations":[…],"favourites":[…],"avoid":[…],
+/// "notes":[…]}`; format 2 has no `avoid`, format 1 only `activations`).
 ActivationImportResult parseActivationJson(String text) => finishActivationImport(scanActivationJson(text));
 
 // ── JSON backup ──────────────────────────────────────────────────────────────
@@ -297,7 +306,7 @@ ActivationImportScan scanActivationJson(String text) {
       log: log,
       records: list is List ? list.length : 0,
       checkRefs: false,
-      user: PoiUserData.fromJson(m['favourites'], m['notes']),
+      user: PoiUserData.fromJson(m['favourites'], m['notes'], m['avoid']),
     );
   } on FormatException catch (e) {
     return bad(e.message);
@@ -523,6 +532,7 @@ String importResultText(int addedDates, PoiUserMergeStats? user) {
     if (addedDates > 0) '$addedDates activation date${addedDates == 1 ? '' : 's'}',
     if (user != null && user.favouritesAdded > 0)
       '${user.favouritesAdded} favourite${user.favouritesAdded == 1 ? '' : 's'}',
+    if (user != null && user.avoidedAdded > 0) '${user.avoidedAdded} avoided',
     if (user != null && user.notesAdded > 0) '${user.notesAdded} note${user.notesAdded == 1 ? '' : 's'}',
   ];
   final changed = user?.notesChanged ?? 0;

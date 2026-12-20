@@ -10,8 +10,11 @@ library;
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qth_dashboard/map/poi_activation.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
+import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/refdata/playgrounds.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 
@@ -35,5 +38,32 @@ void main() {
     expect(rows.length, lessThan(t.length * 0.25));
     expect(pub.length, t.length - rows.length);
     expect(pubMs, lessThan(3000), reason: 'generous bound for a debug-mode test VM');
+  }, skip: f.existsSync() ? false : 'assets/refs/playground.tsv not generated');
+
+  test('S15: avoided playgrounds — Default view (scan + filtered copy), mode switches rescan nothing', () {
+    final t = RefTable.fromBytes(f.readAsBytesSync());
+    final src = publicPlaygrounds(RefPoiSource(PoiCategory.playground, t));
+    final user = PoiUserData();
+    for (var i = 0; i < 50; i++) {
+      user.setAvoided(PoiCategory.playground, src.userId(i * 997), true);
+    }
+    final res = PoiActivationResolver();
+    var rev = 0;
+    PoiActivation at(PoiRatingFilter rf) => PoiActivation(
+        log: ActivationLog(), filter: ActivationFilter.all, user: user, ratingFilter: rf, revision: ++rev);
+    final sw = Stopwatch()..start();
+    final d = res.resolve([src], at(PoiRatingFilter.normal)).single;
+    final firstMs = sw.elapsedMilliseconds;
+    sw.reset();
+    res.resolve([src], at(PoiRatingFilter.all));
+    res.resolve([src], at(PoiRatingFilter.normal));
+    final switchMs = sw.elapsedMilliseconds;
+    // ignore: avoid_print
+    print('rows ${t.length}, public ${src.length}, Default view ${d.effective.length}: first resolve ${firstMs}ms '
+        '(${res.rowScanCount} table scan), All↔Default ${switchMs}ms; filtered copy '
+        '≈ ${(d.effective.length * 20 / 1e6).toStringAsFixed(1)} MB (+ its index ≈ '
+        '${(d.effective.length * 28 / 1e6).toStringAsFixed(1)} MB; the parent\'s index is released)');
+    expect(d.effective.length, src.length - 50);
+    expect(res.rowScanCount, 1, reason: 'one avoided-row scan; mode switches reuse it');
   }, skip: f.existsSync() ? false : 'assets/refs/playground.tsv not generated');
 }

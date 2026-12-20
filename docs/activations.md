@@ -1,10 +1,11 @@
-# Activations, favourites and notes — mark, filter, import, export
+# Activations, ratings and notes — mark, filter, import, export
 
 The app keeps a list of the program references (SOTA summits, POTA parks,
 WWFF areas, …) **you activated, with the dates**. It uses the list to show
 which POIs you already have and to hide them on the map and in the Nearby
-list. Any POI (references, cities, ports, playgrounds) can also be a
-**favourite** and carry a free-text **note**.
+list. Any POI (references, cities, ports, playgrounds) can also be rated a
+**favourite** or **avoid** (verified not attractive or not accessible) and
+carry a free-text **note**.
 
 The list is stored **locally**: in the app's storage on the phone, and in the
 browser's local storage for the web planner (per browser and per site
@@ -36,20 +37,44 @@ chooses which references are shown:
 Hidden references are left out of the clusters and counts too. The choice is
 remembered.
 
-## Favourites
+## Ratings: favourite / avoid
 
-Tap the **☆ star** in the header of any detail sheet (references, cities,
-ports, …) to make the POI a favourite; tap it again to remove it (no
-confirmation; a note stays). Favourites have no date.
+Every POI has one of three levels: **default** (not rated), **favourite**
+or **avoid** — for POIs you checked and found not worth it or not
+accessible. The header of every detail sheet (references, cities, ports,
+playgrounds; phone and web planner) has two buttons: **⊘ Avoid** and the
+**☆ star**. Tapping one sets that level and clears the other; tapping the
+lit one returns to default. No confirmation (nothing is deleted; a note
+stays). Ratings have no date.
 
 - On the map a favourite gets a small **star** beside its dot, in the
   category colour (pure red at night). It can carry the activation ring too.
 - In the Nearby list a favourite row shows a star.
-- The **★** chip next to **Show** (phone map, Nearby list) and the star
-  button next to **Show** in the web planner show **favourites only**. It
-  combines with the Show filter — e.g. ★ + "Not this calendar year" lists the
-  favourites you have not activated this year. With ★ on, the Nearby list
-  takes favourites however far away. The choice is remembered.
+- Avoided POIs are hidden by default. When shown (filter **All**) they are
+  drawn **dimmed and struck through** on the map, and dimmed with a ⊘ in the
+  Nearby list.
+
+### Rating filter
+
+The rating chip next to **Show** (phone map, Nearby list) and the matching
+button next to **Show** in the web planner open a menu with three modes:
+
+| Mode | Shows |
+|---|---|
+| All | every POI; avoided ones dimmed and struck through |
+| Default *(initial setting)* | every POI except avoided ones |
+| Favourites | only favourites |
+
+It combines with the Show filter — e.g. Favourites + "Not this calendar
+year" lists the favourites you have not activated this year. Hidden POIs
+leave the clusters and counts (the planner legend counts them as hidden). In
+Favourites mode the Nearby list takes favourites however far away. The
+dashboard's nearest POI follows the mode too (Default skips avoided POIs;
+Favourites shows the nearest favourite of the category, or nothing), and
+"Playgrounds within X m" and the online playground lookup leave avoided
+playgrounds out unless the mode is All. The choice is remembered (one
+setting per phone / browser). An older "★ favourites only" setting carries
+over as Favourites.
 
 ## Notes
 
@@ -66,7 +91,7 @@ box also finds text in your notes (the result shows a snippet).
 - Cities, ports and other places without a code by **name and position**:
   `NAME@lat,lon`, the coordinates rounded to 4 decimals (about 11 m), e.g.
   `GDANSK@54.3520,18.6466` (ASCII letters upper case). All city lists (large,
-  regional, local) share their favourites and notes (category `city`).
+  regional, local) share their ratings and notes (category `city`).
 
 ## Importing an ADIF log
 
@@ -104,28 +129,31 @@ are read:
 ## Backup (JSON)
 
 **Settings → Activations → Export backup…** shares a JSON file with every
-stored date, favourite and note. Import it on another phone with the same
-Import button, or in the web planner. Format (version 2):
+stored date, rating and note. Import it on another phone with the same
+Import button, or in the web planner. Format (version 3):
 
 ```json
-{"format": 2,
+{"format": 3,
  "activations": [{"program": "sota", "ref": "SP/BT-001", "dates": ["2025-07-14"]}],
  "favourites": [{"category": "sota", "id": "SP/BT-001"},
                 {"category": "port", "id": "HEL@54.6000,18.8000"}],
+ "avoid": [{"category": "playground", "id": "N123456"}],
  "notes": [{"category": "city", "id": "GDYNIA@54.5189,18.5305", "text": "Marina"}]}
 ```
 
 `program` / `category` is the app's category id (`city` for every city
 list), `ref` / `id` as described above, dates are `yyyy-mm-dd`. Unknown
-categories and invalid entries are skipped. Version 1 files (activations
-only) still import. A file with a newer `format` is refused ("update the
+categories and invalid entries are skipped. Version 2 files (no `avoid`)
+and version 1 files (activations only) still import. A file with a newer `format` is refused ("update the
 app").
 
-**Importing never deletes anything.** It only adds dates and favourites that
+**Importing never deletes anything.** It only adds dates and ratings that
 are not stored yet, and notes for POIs without one, so importing the same
 file twice changes nothing. When a POI already has a **different** note, the
 two are kept together: the imported text is added below yours after a `---`
-line (if one text already contains the other, the longer one is kept). The
-preview says how many favourites are new and how many notes would be added or
-change. To start over, use
+line (if one text already contains the other, the longer one is kept). A POI
+you already rated keeps **your** rating when the file rates it the other way
+(favourite here, avoid there); the preview counts such conflicts. Unrated
+POIs take the file's rating. The preview says how many favourites and
+avoided POIs are new and how many notes would be added or change. To start over, use
 **Clear all activations…** (export a backup first: it cannot be undone).

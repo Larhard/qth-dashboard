@@ -27,7 +27,7 @@ typedef LinkOpener = Future<bool> Function(Uri url);
 Future<bool> _launch(Uri url) => launchUrl(url, mode: LaunchMode.externalApplication);
 
 /// Detail sheet of a playground (OpenStreetMap `leisure=playground`): its name
-/// if tagged (else "Playground"), the favourite star, the tags we keep (ages,
+/// if tagged (else "Playground"), the rating (avoid / favourite star), the tags we keep (ages,
 /// fee, wheelchair, access — "restricted" when private / customers only…),
 /// the user's note, coordinates in the user's format and the OSM object link.
 /// "Navigate here" is the caller's floating button (map) or row button
@@ -144,7 +144,7 @@ class PlaygroundDetailSheet extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(fontSize: 22, fontWeight: FontWeight.w800, color: color)),
               ),
-              PoiFavouriteButton(category: hit.category, id: hit.userId, dayMode: dayMode),
+              PoiRatingControl(category: hit.category, id: hit.userId, dayMode: dayMode),
             ]),
             if (flags.restricted)
               Padding(
@@ -295,7 +295,14 @@ class _PlaygroundsNearLineState extends State<PlaygroundsNearLine> {
     final pal = Palette.of(widget.dayMode);
     if (_done && _hits == null) return const SizedBox.shrink(); // no playground data / switched off
     final show = _svc.showRestricted;
-    final near = _hits == null ? null : [for (final h in _hits!) if (show || !h.restricted) h];
+    // Avoided playgrounds are left out unless the rating filter is "All".
+    final hideAvoided = _svc.ratingFilter.hidesAvoided;
+    final near = _hits == null
+        ? null
+        : [
+            for (final h in _hits!)
+              if ((show || !h.restricted) && !(hideAvoided && _svc.isAvoided(PoiCategory.playground, h.row.ref))) h
+          ];
     final text = PlaygroundsNearLine.text(widget.radiusM, widget.speedUnit,
         count: near?.length, nearestM: near == null || near.isEmpty ? null : near.first.distM);
     final color = pal.poi(PoiCategory.playground);

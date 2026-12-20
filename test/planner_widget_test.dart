@@ -11,6 +11,7 @@ import 'package:qth_dashboard/map/qth_map.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/planner/planner_app.dart';
 import 'package:qth_dashboard/planner/planner_controller.dart';
 import 'package:qth_dashboard/planner/poi_details.dart';
@@ -239,28 +240,52 @@ void main() {
     expect(find.textContaining('Waypoints ('), findsOneWidget);
   });
 
-  testWidgets('★ favourites only: toggle persisted, combined with Show, legend counts the rest as hidden',
+  testWidgets('rating filter Favourites: persisted, combined with Show, legend counts the rest as hidden',
       (tester) async {
     final act = ActivationService.instance;
     await act.setFavourite(PoiCategory.sota, 'sp/bz-005', true);
     addTearDown(() async {
-      await act.setFavouritesOnly(false);
+      await act.setRatingFilter(PoiRatingFilter.normal);
       await act.setFavourite(PoiCategory.sota, 'SP/BZ-005', false);
     });
     await pumpPlanner(tester);
     QthMap map() => tester.widget<QthMap>(find.byType(QthMap));
-    expect(map().activation?.favouritesOnly, isFalse);
+    expect(map().activation?.ratingFilter, PoiRatingFilter.normal);
     expect(identical(map().activation?.user, act.user), isTrue);
     expect(find.text('2'), findsOneWidget); // legend SOTA count
 
-    await tester.tap(find.byKey(const ValueKey('planner_favourites_only')));
+    await tester.tap(find.byKey(const ValueKey('planner_rating_filter')));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('ratingFilter_favourites')));
     await settle(tester);
     expect(act.favouritesOnly, isTrue);
-    expect(GetStorage().read<bool>(ActivationService.favouritesOnlyKey), isTrue);
-    expect(map().activation?.favouritesOnly, isTrue);
+    expect(GetStorage().read<String>(ActivationService.ratingFilterKey), 'favourites');
+    expect(map().activation?.ratingFilter, PoiRatingFilter.favourites);
     expect(find.text('Show: All'), findsOneWidget, reason: 'the Show menu stays');
     expect(find.text('1 (1 hidden)'), findsOneWidget);
     expect(find.text('0 (1 hidden)'), findsWidgets, reason: 'GMA / Kraków: no favourites');
+  });
+
+  testWidgets('avoid rating: Default hides it (legend counts it as hidden), All shows it again', (tester) async {
+    final act = ActivationService.instance;
+    await act.setAvoided(PoiCategory.sota, 'sp/bz-005', true);
+    addTearDown(() async {
+      await act.setRatingFilter(PoiRatingFilter.normal);
+      await act.setAvoided(PoiCategory.sota, 'SP/BZ-005', false);
+    });
+    await act.setRatingFilter(PoiRatingFilter.normal);
+    await pumpPlanner(tester);
+    QthMap map() => tester.widget<QthMap>(find.byType(QthMap));
+    expect(map().activation?.ratingFilter, PoiRatingFilter.normal);
+    expect(find.text('1 (1 hidden)'), findsOneWidget, reason: 'SOTA: 2 points, the avoided one hidden');
+
+    await tester.tap(find.byKey(const ValueKey('planner_rating_filter')));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('ratingFilter_all')));
+    await settle(tester);
+    expect(map().activation?.ratingFilter, PoiRatingFilter.all);
+    expect(find.text('2'), findsOneWidget, reason: 'All: nothing hidden');
+    expect(find.text('1 (1 hidden)'), findsNothing);
   });
 
   testWidgets('attribution: OSM tiles link to the OSM copyright page; basemap has none', (tester) async {

@@ -104,18 +104,48 @@ void main() {
       ..setNote(PoiCategory.llota, 'llro-0156', 'Lagoon access from the south')
       ..setNote(PoiCategory.cityRegional, poiPlaceId('Gdynia', 54.5, 18.5), 'Marina');
 
-    test('format 2 round-trip carries favourites and notes', () {
+    test('format 3 round-trip carries favourites, avoided and notes', () {
       final log = ActivationLog()..add(PoiCategory.sota, 'SP/BZ-005', DateTime(2025, 7, 14));
-      final text = log.encode(user: user());
+      final u = user()..setAvoided(PoiCategory.playground, 'n123', true);
+      final text = log.encode(user: u);
       final json = jsonDecode(text) as Map;
-      expect(json['format'], 2);
+      expect(json['format'], 3);
+      expect(json['avoid'], [
+        {'category': 'playground', 'id': 'N123'}
+      ]);
       expect(json['favourites'], anyElement(equals({'category': 'sota', 'id': 'SP/BZ-005'})));
       expect(json['notes'], anyElement(equals({'category': 'city', 'id': 'GDYNIA@54.5000,18.5000', 'text': 'Marina'})));
       final r = parseActivationJson(text);
       expect(r.log.toJson(), log.toJson());
       expect(r.user!.favouritesToStorage(), user().favouritesToStorage());
+      expect(r.user!.avoidedToStorage(), ['playground|N123']);
       expect(r.user!.notesToStorage(), user().notesToStorage());
       expect(r.isEmpty, isFalse);
+    });
+
+    test('format 2 backup (no "avoid" array) still imports favourites and notes', () {
+      final r = parseActivationJson('{"format":2,"activations":[],'
+          '"favourites":[{"category":"sota","id":"SP/BZ-005"}],'
+          '"notes":[{"category":"sota","id":"SP/BZ-005","text":"x"}]}');
+      expect(r.user!.favouritesToStorage(), ['sota|SP/BZ-005']);
+      expect(r.user!.avoidedCount, 0);
+      expect(r.user!.noteCount, 1);
+    });
+
+    test('avoided only: not empty; preview counts new avoided and names conflicts (yours kept)', () {
+      final theirs = PoiUserData()
+        ..setAvoided(PoiCategory.playground, 'N1', true)
+        ..setAvoided(PoiCategory.playground, 'N2', true)
+        ..setFavourite(PoiCategory.sota, 'SP/BZ-005', true);
+      final r = parseActivationJson(ActivationLog().encode(user: theirs));
+      expect(r.isEmpty, isFalse);
+      final current = PoiUserData()
+        ..setFavourite(PoiCategory.playground, 'N2', true) // conflict
+        ..setAvoided(PoiCategory.sota, 'SP/BZ-005', true); // conflict
+      final s = r.summary(current: current);
+      expect(s, contains('Avoid: 2 (1 new).'));
+      expect(s, contains('Favourites: 1 (0 new).'));
+      expect(s, contains('2 rated the other way here — your ratings are kept.'));
     });
 
     test('format 1 still imports (no user data)', () {
@@ -136,7 +166,7 @@ void main() {
       final s = r.summary(current: current);
       expect(s, contains('Favourites: 2 (1 new).'));
       expect(s, contains('Notes: 2 — 1 added, 1 note would change'));
-      expect(s, contains('no date, favourite or note is deleted'));
+      expect(s, contains('no date, rating or note is deleted'));
       expect(s, isNot(contains('Backup:')), reason: 'no activations in the file');
       expect(parseActivationJson('{"format":2,"activations":[]}').summary(),
           'The backup holds no activations, favourites or notes.');
@@ -226,6 +256,99 @@ void main() {
       expect(ActivationImportResult.userSummary(two, current),
           'Notes: 2 — 0 added, 2 notes would change (the imported text is added below yours).');
       expect(ActivationImportResult.userSummary(PoiUserData(), null), '');
+    });
+  });
+
+  group('ratings: default / favourite / avoid (S15)', () {
+    test('levels are exclusive: setting one clears the other; clearing returns to default', () {
+      final d = PoiUserData();
+      const c = PoiCategory.playground;
+      expect(d.rating(c, 'n1'), PoiRating.none);
+      expect(d.setRating(c, 'n1', PoiRating.favourite), isTrue);
+      expect((d.isFavourite(c, 'N1'), d.isAvoided(c, 'N1')), (true, false));
+      expect(d.setRating(c, 'N1', PoiRating.avoid), isTrue);
+      expect((d.isFavourite(c, 'N1'), d.isAvoided(c, 'N1')), (false, true));
+      expect(d.rating(c, 'n1'), PoiRating.avoid);
+      expect(d.setRating(c, 'N1', PoiRating.avoid), isFalse, reason: 'no change');
+      expect(d.setFavourite(c, 'N1', true), isTrue, reason: 'favourite clears avoid');
+      expect(d.avoidedCount, 0);
+      expect(d.setAvoided(c, 'N1', true), isTrue);
+      expect(d.favouriteCount, 0);
+      expect(d.setFavourite(c, 'N1', false), isFalse, reason: 'not a favourite: nothing to clear');
+      expect(d.isAvoided(c, 'N1'), isTrue);
+      expect(d.setAvoided(c, 'N1', false), isTrue);
+      expect(d.rating(c, 'N1'), PoiRating.none);
+      expect(d.isEmpty, isTrue);
+      // City tiers share one category for ratings too.
+      d.setAvoided(PoiCategory.cityLocal, poiPlaceId('Hel', 54.6, 18.8), true);
+      expect(d.isAvoided(PoiCategory.cityLarge, poiPlaceId('Hel', 54.6, 18.8)), isTrue);
+      expect(d.avoidedFor(PoiCategory.cityRegional), {'HEL@54.6000,18.8000'});
+      expect(d.avoidedCountFor(PoiCategory.cityLarge), 1);
+    });
+
+    test('storage round-trip with avoided; a POI stored in both sets stays a favourite', () {
+      final d = PoiUserData()
+        ..setAvoided(PoiCategory.playground, 'N9', true)
+        ..setFavourite(PoiCategory.sota, 'SP/BZ-005', true);
+      final back = PoiUserData.fromStorage(d.favouritesToStorage(), d.notesToStorage(), d.avoidedToStorage());
+      expect(back.avoidedToStorage(), ['playground|N9']);
+      expect(back.favouritesToStorage(), ['sota|SP/BZ-005']);
+      final both = PoiUserData.fromStorage(['sota|A'], null, ['sota|a', 'junk', 'x|Y']);
+      expect(both.rating(PoiCategory.sota, 'A'), PoiRating.favourite);
+      expect(both.avoidedCount, 0);
+      final json = PoiUserData.fromJson([
+        {'category': 'sota', 'id': 'A'}
+      ], null, [
+        {'category': 'sota', 'id': 'A'},
+        {'category': 'pota', 'id': 'B'},
+        {'category': 'nope', 'id': 'C'},
+        'junk',
+      ]);
+      expect(json.rating(PoiCategory.sota, 'A'), PoiRating.favourite);
+      expect(json.avoidedToStorage(), ['pota|B']);
+    });
+
+    test('merge: unrated POIs take the imported rating; a conflict keeps the local rating', () {
+      final mine = PoiUserData()
+        ..setFavourite(PoiCategory.playground, 'N1', true)
+        ..setAvoided(PoiCategory.playground, 'N2', true)
+        ..setAvoided(PoiCategory.playground, 'N3', true);
+      final theirs = PoiUserData()
+        ..setAvoided(PoiCategory.playground, 'N1', true) // conflict: mine is favourite
+        ..setFavourite(PoiCategory.playground, 'N2', true) // conflict: mine is avoid
+        ..setAvoided(PoiCategory.playground, 'N3', true) // same
+        ..setAvoided(PoiCategory.playground, 'N4', true) // new
+        ..setFavourite(PoiCategory.playground, 'N5', true); // new
+      final pre = mine.previewMerge(theirs);
+      expect((pre.favouritesAdded, pre.avoidedAdded, pre.ratingConflicts), (1, 1, 2));
+      expect(mine.rating(PoiCategory.playground, 'N4'), PoiRating.none, reason: 'preview changes nothing');
+      final st = mine.merge(theirs);
+      expect((st.favouritesAdded, st.avoidedAdded, st.ratingConflicts), (1, 1, 2));
+      expect(mine.rating(PoiCategory.playground, 'N1'), PoiRating.favourite);
+      expect(mine.rating(PoiCategory.playground, 'N2'), PoiRating.avoid);
+      expect(mine.rating(PoiCategory.playground, 'N4'), PoiRating.avoid);
+      expect(mine.rating(PoiCategory.playground, 'N5'), PoiRating.favourite);
+      final again = mine.merge(theirs);
+      expect(again.isEmpty, isTrue, reason: 'conflicts change nothing');
+      expect(again.ratingConflicts, 2);
+    });
+
+    test('import result text counts avoided', () {
+      expect(importResultText(0, const PoiUserMergeStats(0, 0, 0, avoidedAdded: 2)), 'Added 2 avoided.');
+      expect(importResultText(0, const PoiUserMergeStats(0, 0, 0, ratingConflicts: 3)),
+          'Nothing new — everything was already stored.');
+    });
+
+    test('rating filter ids: stored ids, unknown / null → Default', () {
+      expect([for (final f in PoiRatingFilter.values) f.id], ['all', 'default', 'favourites']);
+      for (final f in PoiRatingFilter.values) {
+        expect(PoiRatingFilter.byId(f.id), f);
+      }
+      expect(PoiRatingFilter.byId(null), PoiRatingFilter.normal);
+      expect(PoiRatingFilter.byId('nope'), PoiRatingFilter.normal);
+      expect(PoiRatingFilter.all.hidesAvoided, isFalse);
+      expect(PoiRatingFilter.normal.hidesAvoided, isTrue);
+      expect(PoiRatingFilter.favourites.hidesAvoided, isTrue);
     });
   });
 }

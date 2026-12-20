@@ -1,24 +1,26 @@
-/// The user's POI data on the map (activations, favourites), as data handed
+/// The user's POI data on the map (activations, ratings), as data handed
 /// in by the caller.
 ///
 /// `lib/map/` never imports services: the phone and web slices pass a
 /// [PoiActivation] built from `ActivationService` (its log, filter, user
-/// data, "favourites only" flag and revision).
+/// data, rating filter and revision).
 ///
-/// * POIs the [ActivationFilter] hides — and, with [PoiActivation.favouritesOnly],
-///   every POI that is not a favourite — are removed **before clustering**:
-///   counts and bubbles cover only the rest. Each affected source becomes a
-///   [FilteredPoiSource] with its own cluster index.
+/// * POIs the [ActivationFilter] hides — and, per [PoiActivation.ratingFilter],
+///   avoided POIs ([PoiRatingFilter.normal]) or every POI that is not a
+///   favourite ([PoiRatingFilter.favourites]) — are removed **before
+///   clustering**: counts and bubbles cover only the rest. Each affected
+///   source becomes a [FilteredPoiSource] with its own cluster index.
 /// * Shown activated single points are marked ([ActivationMark]): a strong
 ///   hollow ring if activated within 12 months, a faint one if older.
-///   Favourites get a small star (both can apply).
+///   Favourites get a small star (both can apply). With [PoiRatingFilter.all]
+///   avoided POIs stay and are drawn dimmed and struck through.
 ///
 /// [PoiActivationResolver] redoes the per-source work only when the revision,
 /// filters or calendar day change (or a new source appears), never per frame;
-/// the costly part — finding a source's activated / favourite rows (a table
-/// scan) — only when the activation log ([PoiActivation.logRevision]) or the
-/// favourites ([PoiActivation.favouritesRevision]) of that category changed,
-/// not on a filter or chip change.
+/// the costly part — finding a source's activated / favourite / avoided rows
+/// (a table scan) — only when the activation log ([PoiActivation.logRevision])
+/// or the ratings ([PoiActivation.favouritesRevision]) of that category
+/// changed, not on a filter or chip change.
 library;
 
 import 'dart:typed_data';
@@ -34,11 +36,14 @@ class PoiActivation {
   /// Which POIs are shown by activation date.
   final ActivationFilter filter;
 
-  /// Favourites (and notes) per category.
+  /// Ratings (and notes) per category.
   final PoiUserData user;
 
-  /// Show only favourites (combined with [filter]).
-  final bool favouritesOnly;
+  /// Which POIs are shown by rating (combined with [filter]). Defaults to
+  /// [PoiRatingFilter.all] (nothing hidden by rating).
+  final PoiRatingFilter ratingFilter;
+
+  bool get favouritesOnly => ratingFilter == PoiRatingFilter.favourites;
 
   /// Change counter: bump it whenever [log], [user] or a filter changes. The
   /// resolved sources are recomputed only when this, a filter or [today]'s
@@ -49,8 +54,8 @@ class PoiActivation {
   /// are redone only then. Defaults to [revision] (always rescan on a change).
   final int logRevision;
 
-  /// Bumps only when the favourites in [user] change: favourite-row scans are
-  /// redone only then. Defaults to [revision].
+  /// Bumps only when the ratings (favourites, avoided) in [user] change:
+  /// favourite / avoided-row scans are redone only then. Defaults to [revision].
   final int favouritesRevision;
 
   /// "Now" for the date windows (only its calendar day matters).
@@ -63,7 +68,7 @@ class PoiActivation {
     int? logRevision,
     int? favouritesRevision,
     PoiUserData? user,
-    this.favouritesOnly = false,
+    this.ratingFilter = PoiRatingFilter.all,
     DateTime? today,
   })  : user = user ?? _noUser,
         logRevision = logRevision ?? revision,
@@ -82,14 +87,14 @@ class PoiActivation {
       other.logRevision == logRevision &&
       other.favouritesRevision == favouritesRevision &&
       other.filter == filter &&
-      other.favouritesOnly == favouritesOnly &&
+      other.ratingFilter == ratingFilter &&
       other.today == today &&
       identical(other.log, log) &&
       identical(other.user, user);
 
   @override
   int get hashCode =>
-      Object.hash(revision, logRevision, favouritesRevision, filter, favouritesOnly, today, identityHashCode(log),
+      Object.hash(revision, logRevision, favouritesRevision, filter, ratingFilter, today, identityHashCode(log),
           identityHashCode(user));
 }
 
@@ -107,7 +112,11 @@ class ResolvedPoiSource {
   /// Shown favourite rows, in [effective]'s row numbering; null if none.
   final Set<int>? favourites;
 
-  const ResolvedPoiSource(this.base, this.effective, this.marks, [this.favourites]);
+  /// Shown avoided rows ([PoiRatingFilter.all] only — other modes remove
+  /// them), in [effective]'s row numbering; null if none.
+  final Set<int>? avoided;
+
+  const ResolvedPoiSource(this.base, this.effective, this.marks, [this.favourites, this.avoided]);
 }
 
 /// Caches [ResolvedPoiSource]s per source until the user data changes.
@@ -124,12 +133,13 @@ class PoiActivationResolver {
   PoiActivation? _last;
   final _rows = <PoiSource, _RowsMemo>{};
   final _favRows = <PoiSource, _RowsMemo>{};
+  final _avoidRows = <PoiSource, _RowsMemo>{};
   final _filtered = <PoiSource, (bool, Int32List, PoiSource)>{};
 
   /// How many sources were (re)computed — for tests.
   int computeCount = 0;
 
-  /// How many times activated / favourite rows were looked up in a table — for tests.
+  /// How many times activated / favourite / avoided rows were looked up in a table — for tests.
   int rowScanCount = 0;
 
   static final _noRows = Int32List(0);
@@ -143,6 +153,7 @@ class PoiActivationResolver {
     if (_cache.length > sources.length) _cache.removeWhere((s, _) => !sources.contains(s));
     if (_rows.length > sources.length) _rows.removeWhere((s, _) => !sources.contains(s));
     if (_favRows.length > sources.length) _favRows.removeWhere((s, _) => !sources.contains(s));
+    if (_avoidRows.length > sources.length) _avoidRows.removeWhere((s, _) => !sources.contains(s));
     if (_filtered.length > sources.length) _filtered.removeWhere((s, _) => !sources.contains(s));
     return out;
   }
@@ -152,6 +163,9 @@ class PoiActivationResolver {
 
   Int32List _favouriteRows(PoiSource s, PoiActivation a) => _memo(_favRows, s, a.user, a.favouritesRevision,
       () => a.user.favouritesFor(s.category), s.rowsWithUserIds);
+
+  Int32List _avoidedRows(PoiSource s, PoiActivation a) => _memo(_avoidRows, s, a.user, a.favouritesRevision,
+      () => a.user.avoidedFor(s.category), s.rowsWithUserIds);
 
   /// Rows of [s] for the ids [ids] gives, cached per (owner, revision); on a
   /// new revision the ids are compared first and the scan reused when equal.
@@ -199,8 +213,14 @@ class PoiActivationResolver {
     computeCount++;
     final c = s.category;
     final actRows = a.log.countFor(c) == 0 ? _noRows : _activatedRows(s, a);
+    final rf = a.ratingFilter;
     final favRows = a.user.favouriteCountFor(c) == 0 ? _noRows : _favouriteRows(s, a);
-    if (!a.favouritesOnly && actRows.isEmpty && favRows.isEmpty) return ResolvedPoiSource(s, s, null);
+    // Avoided rows matter only when shown marked (all) or hidden (default).
+    final avoidRows =
+        rf == PoiRatingFilter.favourites || a.user.avoidedCountFor(c) == 0 ? _noRows : _avoidedRows(s, a);
+    if (rf != PoiRatingFilter.favourites && actRows.isEmpty && favRows.isEmpty && avoidRows.isEmpty) {
+      return ResolvedPoiSource(s, s, null);
+    }
     // Activated rows are few: decode their refs once to read the dates.
     final judge = ActivationJudge(a.filter, a.today);
     final hidden = <int>[]; // ascending (actRows is)
@@ -216,14 +236,18 @@ class PoiActivationResolver {
       }
     }
     final PoiSource eff;
-    if (a.favouritesOnly) {
+    if (rf == PoiRatingFilter.favourites) {
       final hiddenSet = hidden.toSet();
       eff = _filter(s, Int32List.fromList([for (final r in favRows) if (!hiddenSet.contains(r)) r]), only: true);
     } else {
-      eff = hidden.isEmpty ? s : _filter(s, Int32List.fromList(hidden), only: false);
+      final drop = rf == PoiRatingFilter.normal ? mergeSortedRows(hidden, avoidRows) : hidden;
+      eff = drop.isEmpty ? s : _filter(s, Int32List.fromList(drop), only: false);
     }
+    // Avoided rows stay (marked) only with "All".
+    final markAvoided = rf == PoiRatingFilter.all ? avoidRows : _noRows;
     if (identical(eff, s)) {
-      return ResolvedPoiSource(s, s, shown.isEmpty ? null : shown, favRows.isEmpty ? null : favRows.toSet());
+      return ResolvedPoiSource(s, s, shown.isEmpty ? null : shown, favRows.isEmpty ? null : favRows.toSet(),
+          markAvoided.isEmpty ? null : markAvoided.toSet());
     }
     // Re-number marks into the filtered source's rows.
     final keepMarks = <int, ActivationMark>{};
@@ -236,9 +260,35 @@ class PoiActivationResolver {
       final i = eff.indexOfRoot(row);
       if (i != null) keepFavs.add(i);
     }
-    return ResolvedPoiSource(
-        s, eff, keepMarks.isEmpty ? null : keepMarks, keepFavs.isEmpty ? null : keepFavs);
+    final keepAvoided = <int>{};
+    for (final row in markAvoided) {
+      final i = eff.indexOfRoot(row);
+      if (i != null) keepAvoided.add(i);
+    }
+    return ResolvedPoiSource(s, eff, keepMarks.isEmpty ? null : keepMarks, keepFavs.isEmpty ? null : keepFavs,
+        keepAvoided.isEmpty ? null : keepAvoided);
   }
+}
+
+/// The ascending union of two ascending row lists (duplicates once).
+List<int> mergeSortedRows(List<int> a, List<int> b) {
+  if (b.isEmpty) return a;
+  if (a.isEmpty) return b;
+  final out = <int>[];
+  var i = 0, j = 0;
+  while (i < a.length || j < b.length) {
+    final int v;
+    if (j >= b.length || (i < a.length && a[i] < b[j])) {
+      v = a[i++];
+    } else if (i >= a.length || b[j] < a[i]) {
+      v = b[j++];
+    } else {
+      v = a[i++];
+      j++;
+    }
+    if (out.isEmpty || out.last != v) out.add(v);
+  }
+  return out;
 }
 
 /// A cached row lookup: whose data ([owner]: the log / user data), at which

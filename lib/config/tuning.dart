@@ -117,6 +117,15 @@ abstract final class MapTuning {
   /// S13: 4.5 → 6.5 (×1.43, same as the dot).
   static const double favouriteStarRadiusPx = 6.5;
 
+  /// POIs rated "avoid" (shown only with the "All" rating filter) are drawn
+  /// at this opacity…
+  static const double avoidedAlpha = 0.35;
+  /// …with a diagonal strike-through line of this stroke width (px) in the
+  /// full category colour…
+  static const double avoidedStrikeStrokePx = 1.8;
+  /// …reaching this far (px) beyond the dot's radius at each end.
+  static const double avoidedStrikeOverhangPx = 2;
+
   /// Single POIs get a text tag (reference / name) from this zoom up…
   static const double poiLabelMinZoom = 10;
   /// …but only while no more than this many single points are on screen.
@@ -162,7 +171,7 @@ abstract final class MapTuning {
   /// an app run). Web: no-op (the browser's HTTP cache applies).
   static const int onlineTileCacheBytes = 100 * 1000 * 1000;
 
-  /// A filtered POI view (activation filter, "Favourites only", restricted
+  /// A filtered POI view (activation filter, rating filter, restricted
   /// playgrounds hidden) of at most this many points gets a fresh cluster
   /// index (sorting a few thousand points is cheaper than walking the whole
   /// parent index)…

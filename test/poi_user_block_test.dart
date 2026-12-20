@@ -14,6 +14,7 @@ import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
 import 'package:qth_dashboard/theme/palette.dart';
 import 'package:qth_dashboard/utils/formatting.dart';
+import 'package:qth_dashboard/widgets/activation_filter_chip.dart';
 import 'package:qth_dashboard/widgets/city_detail_sheet.dart';
 import 'package:qth_dashboard/widgets/poi_user_block.dart';
 import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
@@ -222,5 +223,100 @@ void main() {
     await t.tap(find.byKey(const ValueKey('noteSave')));
     await t.pumpAndSettle();
     expect(svc.noteFor(PoiCategory.llota, ref), merged);
+  });
+
+  group('S15: 3-level rating control and rating filter chip', () {
+    bool pureRed(Color c) {
+      final v = c.toARGB32();
+      return ((v >> 8) & 0xFF) == 0 && (v & 0xFF) == 0;
+    }
+
+    Icon iconIn(WidgetTester t, String key) =>
+        t.widget<Icon>(find.descendant(of: find.byKey(ValueKey(key)), matching: find.byType(Icon)));
+
+    testWidgets('default → avoid → favourite → default; the levels exclude each other', (t) async {
+      await pumpRefSheet(t);
+      expect(svc.ratingFor(PoiCategory.llota, ref), PoiRating.none);
+      expect(find.byIcon(poiAvoidIcon), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('avoidToggle')));
+      await t.pump();
+      expect(svc.ratingFor(PoiCategory.llota, 'LLRO-0156'), PoiRating.avoid);
+      expect(GetStorage().read<List>(ActivationService.avoidKey), ['llota|LLRO-0156']);
+      expect(find.byType(AlertDialog), findsNothing, reason: 'no confirmation');
+
+      await t.tap(find.byKey(const ValueKey('favToggle')));
+      await t.pump();
+      expect(svc.ratingFor(PoiCategory.llota, ref), PoiRating.favourite, reason: 'favourite replaces avoid');
+      expect(GetStorage().read<List>(ActivationService.avoidKey), isEmpty);
+      expect(find.byIcon(Icons.star), findsOneWidget);
+
+      await t.tap(find.byKey(const ValueKey('avoidToggle')));
+      await t.pump();
+      expect(svc.ratingFor(PoiCategory.llota, ref), PoiRating.avoid, reason: 'avoid replaces favourite');
+      expect(find.byIcon(Icons.star_border), findsOneWidget);
+
+      await t.tap(find.byKey(const ValueKey('avoidToggle')));
+      await t.pump();
+      expect(svc.ratingFor(PoiCategory.llota, ref), PoiRating.none, reason: 'tapping the lit one clears it');
+    });
+
+    testWidgets('city / port sheet rates by name + coordinates', (t) async {
+      await pumpCitySheet(t);
+      await t.tap(find.byKey(const ValueKey('avoidToggle')));
+      await t.pump();
+      expect(svc.isAvoided(PoiCategory.port, helId), isTrue);
+    });
+
+    testWidgets('night: both rating buttons, on and off, stay pure red', (t) async {
+      await pumpRefSheet(t, day: false);
+      expect(pureRed(iconIn(t, 'avoidToggle').color!), isTrue);
+      expect(pureRed(iconIn(t, 'favToggle').color!), isTrue);
+      await svc.setAvoided(PoiCategory.llota, ref, true);
+      await t.pump();
+      expect(pureRed(iconIn(t, 'avoidToggle').color!), isTrue);
+      await svc.setFavourite(PoiCategory.llota, ref, true);
+      await t.pump();
+      expect(pureRed(iconIn(t, 'favToggle').color!), isTrue);
+    });
+
+    for (final day in [true, false]) {
+      testWidgets('rating filter chip (${day ? 'day' : 'night'}): menu of 3 modes, persisted, icon per mode',
+          (t) async {
+        Future<void> pump() => t.pumpWidget(MaterialApp(
+              home: Scaffold(
+                body: ValueListenableBuilder<int>(
+                  valueListenable: svc.revision,
+                  builder: (_, __, ___) => RatingFilterChip(dayMode: day),
+                ),
+              ),
+            ));
+        await pump();
+        expect(svc.ratingFilter, PoiRatingFilter.normal);
+        expect(find.byIcon(Icons.star_border), findsOneWidget);
+        await t.tap(find.byKey(const ValueKey('ratingFilterChip')));
+        await t.pumpAndSettle();
+        for (final f in PoiRatingFilter.values) {
+          expect(find.text(f.menuLabel), findsOneWidget);
+        }
+        if (!day) {
+          for (final f in PoiRatingFilter.values) {
+            final text = t.widget<Text>(find.text(f.menuLabel));
+            expect(pureRed(text.style!.color!), isTrue, reason: f.menuLabel);
+          }
+        }
+        await t.tap(find.byKey(const ValueKey('ratingFilter_all')));
+        await t.pumpAndSettle();
+        expect(svc.ratingFilter, PoiRatingFilter.all);
+        expect(GetStorage().read<String>(ActivationService.ratingFilterKey), 'all');
+        expect(find.byIcon(Icons.visibility_outlined), findsOneWidget);
+        if (!day) expect(pureRed(t.widget<Icon>(find.byIcon(Icons.visibility_outlined)).color!), isTrue);
+        await t.tap(find.byKey(const ValueKey('ratingFilterChip')));
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(const ValueKey('ratingFilter_favourites')));
+        await t.pumpAndSettle();
+        expect(svc.favouritesOnly, isTrue);
+        expect(find.byIcon(Icons.star), findsOneWidget);
+      });
+    }
   });
 }
