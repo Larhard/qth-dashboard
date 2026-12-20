@@ -28,7 +28,8 @@ fi
 # 4. Build the release APK and stamp the output filename.
 # One sideloadable APK for real phones (ARM only): x86_64 is emulator-only and
 # added ~23 MB. Debug builds and `flutter run` still cover emulators.
-flutter build apk --release --target-platform android-arm,android-arm64
+# Optional default catalogue URL baked into the build (e.g. your VPS): QTH_CATALOG_URL=...
+flutter build apk --release --target-platform android-arm,android-arm64 ${QTH_CATALOG_URL:+--dart-define=QTH_CATALOG_URL=$QTH_CATALOG_URL}
 mkdir -p dist
 cp build/app/outputs/flutter-apk/app-release.apk "dist/qth_dashboard-v${ver}+${bld}.apk"
 echo ""

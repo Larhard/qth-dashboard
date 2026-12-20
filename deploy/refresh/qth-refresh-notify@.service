@@ -1,0 +1,12 @@
+# Optional: e-mail when qth-refresh.service fails. Enable by uncommenting
+# `OnFailure=qth-refresh-notify@%n.service` in qth-refresh.service and
+# installing this file to /etc/systemd/system/. Needs a working `mail`
+# command (e.g. apt install bsd-mailx + an MTA / msmtp-mta).
+# Replace you@example.org. Any other notifier works the same way (curl to a
+# chat webhook, ntfy, ...): change ExecStart.
+[Unit]
+Description=QTH Dashboard: notify about failed %i
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'journalctl -u %i -n 80 --no-pager | mail -s "[qth] %i failed on %H" you@example.org'

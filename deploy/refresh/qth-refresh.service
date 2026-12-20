@@ -1,0 +1,43 @@
+# systemd service for the unattended POI pack refresh (docs/hosting.md §9).
+# Install:
+#   sudo cp deploy/refresh/qth-refresh.service deploy/refresh/qth-refresh.timer /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now qth-refresh.timer
+# Run once now:   sudo systemctl start qth-refresh.service
+# Logs:           journalctl -u qth-refresh.service
+
+[Unit]
+Description=QTH Dashboard: refresh POI packs (playgrounds, ...)
+Wants=network-online.target
+After=network-online.target docker.service
+# Optional failure notification (see qth-refresh-notify@.service):
+# OnFailure=qth-refresh-notify@%n.service
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+# Docker mode needs the docker group (remove for QTH_REFRESH_MODE=local).
+SupplementaryGroups=docker
+ExecStart=/opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh
+# A full refresh can take hours (polite Overpass pauses, Geofabrik downloads).
+TimeoutStartSec=12h
+# 75 = the previous run is still going: not an error.
+SuccessExitStatus=75
+# If the refresh tool's exit status 2 means "partly done, previous packs kept"
+# and you don't want a failure notification for it, add: SuccessExitStatus=2 75
+
+# Low priority: never slow down nginx.
+Nice=15
+IOSchedulingClass=idle
+CPUSchedulingPolicy=batch
+# Optional caps (systemd ≥ 240, cgroup v2). Docker mode runs the work inside
+# the Docker daemon's cgroup, so cap it with `docker run --memory` instead.
+# MemoryMax=2G
+# CPUQuota=100%
+
+# Hardening (local mode; harmless in docker mode).
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/opt/qth /var/www/qth/maps

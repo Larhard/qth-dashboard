@@ -1,0 +1,15 @@
+# Weekly POI pack refresh (docs/hosting.md §9). OSM playground data changes
+# slowly; weekly or monthly keeps load on the public Overpass servers fair.
+[Unit]
+Description=QTH Dashboard: weekly POI pack refresh
+
+[Timer]
+# Monday 03:30 local time, randomised by up to 2 h. Monthly instead:
+# OnCalendar=*-*-01 03:30
+OnCalendar=Mon *-*-* 03:30
+RandomizedDelaySec=2h
+# Catch up after the VPS was off at the scheduled time.
+Persistent=true
+
+[Install]
+WantedBy=timers.target

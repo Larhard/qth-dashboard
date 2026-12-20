@@ -38,7 +38,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | F2 | Map core fixes | done, verified (full suite 480 pass, analyze clean) |
 | S11 | Favourites + notes (+ leftovers: O4 attribution tap wiring, P11 BasemapStore.trim() call, activation lookups case-insensitive in service/sheet) | **next** |
 | S12a | Playground data (Europe bundled) + POI pack format + online fallback service | **in progress** |
-| H1 | VPS hosting: nginx config, deploy scripts, docs, build-time catalogue URL | **in progress** |
+| H1 | VPS hosting: nginx config (nginx -t OK), deploy scripts, systemd/cron refresh wrapper, docs/hosting.md, build-time QTH_CATALOG_URL | done, verified; refresh command placeholder until S12a; relative part URLs → S12a |
 | D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
 
 ## Next steps (in order)

@@ -1,0 +1,13 @@
+# Only for the cron variant (systemd logs to the journal). Install:
+#   sudo mkdir -p /var/log/qth && sudo chown deploy:deploy /var/log/qth
+#   sudo cp deploy/refresh/qth-refresh.logrotate /etc/logrotate.d/qth-refresh
+/var/log/qth/refresh.log {
+    monthly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    su deploy deploy
+    create 0644 deploy deploy
+}

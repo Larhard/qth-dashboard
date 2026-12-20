@@ -49,13 +49,7 @@
     For more details:
     * https://docs.flutter.dev/platform-integration/web/initialization
   -->
-  <script>
-    // Hide the loading message once Flutter has drawn its first frame.
-    window.addEventListener('flutter-first-frame', function () {
-      var el = document.getElementById('loading');
-      if (el) el.remove();
-    });
-  </script>
+  <script src="loading.js"></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>
 </html>

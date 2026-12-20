@@ -1,0 +1,8 @@
+# Cron alternative to qth-refresh.timer (docs/hosting.md §9). Install for the
+# refresh user:  sudo crontab -u deploy deploy/refresh/qth-refresh.cron
+# (this replaces that user's crontab). Weekly, Monday 03:30; monthly instead:
+# 30 3 1 * *
+# Output goes to a log file rotated by deploy/refresh/qth-refresh.logrotate.
+# MAILTO=you@example.org   # cron mails any output if an MTA is set up; the
+#                          # redirect below keeps it quiet: remove it to get mail
+30 3 * * 1  nice -n 15 ionice -c 3 /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /var/log/qth/refresh.log 2>&1

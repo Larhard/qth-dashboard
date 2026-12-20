@@ -1,0 +1,432 @@
+# Self-hosting — web planner and map / POI packs on your own server
+
+The phone app does not need a server: it works offline, and by default it
+downloads offline maps from this project's GitHub release. This page is for
+running your own copy on a VPS with **nginx**:
+
+- the **QTH Planner** web app at `https://qth.example.org/`;
+- a **pack store** at `https://qth.example.org/maps/`: `catalog.json` plus
+  the offline-map files (and POI packs) that the phone downloads with resume
+  (HTTP Range) and SHA-256 checks.
+
+Everything here is in `deploy/`:
+
+| file | what it is |
+|---|---|
+| `deploy/nginx/qth.conf` | nginx site: HTTPS, the planner, `/maps/`, caching, CORS, CSP |
+| `deploy/deploy.ps1`, `deploy/deploy.sh` | build + upload from your PC over ssh (Windows / Linux) |
+| `deploy/qth-remote.sh` | small helper the deploy scripts copy to the server and run there |
+| `deploy/refresh/` | unattended POI pack refresh on the server: systemd service + timer, cron line, logrotate, failure mail |
+
+`qth.example.org` stands for your domain throughout.
+
+## Contents
+1. [Server layout](#1-server-layout)
+2. [Set up the server](#2-set-up-the-server)
+3. [Deploy the web planner](#3-deploy-the-web-planner)
+4. [Publish map and POI packs](#4-publish-map-and-poi-packs)
+5. [GitHub Releases instead, or mixed](#5-github-releases-instead-or-mixed)
+6. [Point the app at your catalogue](#6-point-the-app-at-your-catalogue)
+7. [Bandwidth and disk](#7-bandwidth-and-disk)
+8. [Check and troubleshoot](#8-check-and-troubleshoot)
+9. [Refresh POI packs on the server automatically](#9-refresh-poi-packs-on-the-server-automatically)
+10. [Offline map renders: on the PC, or on a big VPS](#10-offline-map-renders-on-the-pc-or-on-a-big-vps)
+
+## 1. Server layout
+
+```
+/var/www/qth/
+├── web -> releases/web-20261220-101500    symlink to the live planner (switched atomically)
+├── releases/
+│   ├── web-20261220-101500/               one directory per deploy (newest 3 kept)
+│   └── web-20261218-090000/
+├── maps/                                  served at https://qth.example.org/maps/
+│   ├── catalog.json                       the catalogue (no-cache)
+│   └── v/
+│       ├── 2026-12-18/pl-country.mbtiles             files of one publication:
+│       └── 2026-12-20/pl-mountains.mbtiles.part1     never changed, cached forever
+└── .deploy/qth-remote.sh                  deploy helper
+/var/www/letsencrypt/                      certbot webroot (optional, see 2.3)
+```
+
+**Versioned pack names.** Pack files are cached by browsers and proxies for a
+year (`immutable`) when they are under `/maps/v/`. So never overwrite a file
+there: put each publication in a new directory named by date (add a short
+hash if you publish twice a day, e.g. `v/2026-12-20-3f9a1c2`). Only
+`catalog.json` is ever replaced, and it is served `no-cache`. Files directly
+under `/maps/` (outside `v/`) are cached for 1 hour only, for anyone who
+prefers flat, unversioned names.
+
+## 2. Set up the server
+
+Tested with `nginx -t` on nginx 1.30; any nginx ≥ 1.18 works (Debian 11+,
+Ubuntu 20.04+). Commands are for Debian / Ubuntu.
+
+### 2.1 DNS and packages
+Point an `A` (and `AAAA`) record for `qth.example.org` at the VPS, then:
+```bash
+sudo apt update
+sudo apt install nginx certbot python3-certbot-nginx
+```
+
+### 2.2 A deploy user and the directories
+The deploy scripts log in as an ordinary user with an ssh key; they never
+need root and store no password.
+```bash
+sudo adduser --disabled-password --gecos "" deploy
+sudo mkdir -p /var/www/qth/maps /var/www/qth/releases /var/www/letsencrypt
+sudo chown -R deploy:deploy /var/www/qth
+sudo -u deploy mkdir -p ~deploy/.ssh
+# paste your PC's public key (e.g. C:\Users\you\.ssh\id_ed25519.pub) into:
+sudo -u deploy nano ~deploy/.ssh/authorized_keys
+```
+nginx (`www-data`) only reads: the helper unpacks with `umask 022`, so files
+are world-readable. Nothing in `/var/www/qth` needs to be writable by nginx.
+
+On the PC, check `ssh deploy@qth.example.org true` works without a password
+prompt (ssh-agent, or a `Host` entry in `~/.ssh/config` with `IdentityFile`).
+
+### 2.3 Certificate (Let's Encrypt)
+Get the first certificate while the default nginx site still answers on
+port 80 (`certonly` does not touch your nginx files):
+```bash
+sudo certbot certonly --nginx -d qth.example.org \
+     --deploy-hook "systemctl reload nginx"
+```
+Renewal runs by itself (`systemctl list-timers | grep certbot`); the hook
+reloads nginx after each renewal. Check it with `sudo certbot renew --dry-run`.
+
+Alternatively, once the site below is running, the webroot method works
+too: `qth.conf` serves `/.well-known/acme-challenge/` from
+`/var/www/letsencrypt` on port 80:
+`sudo certbot certonly --webroot -w /var/www/letsencrypt -d qth.example.org`.
+
+### 2.4 Install the site
+From the repository (copy `deploy/nginx/qth.conf` to the server first, e.g.
+`scp deploy/nginx/qth.conf deploy@qth.example.org:`):
+```bash
+sed 's/qth\.example\.org/YOUR.DOMAIN/g' ~deploy/qth.conf | sudo tee /etc/nginx/sites-available/qth.conf >/dev/null
+sudo ln -s ../sites-available/qth.conf /etc/nginx/sites-enabled/qth.conf
+sudo rm /etc/nginx/sites-enabled/default        # it also listens on port 80
+sudo nginx -t && sudo systemctl reload nginx
+```
+(On distributions without `sites-*`, put it in `/etc/nginx/conf.d/qth.conf`.)
+
+What `nginx -t` may say:
+- `the "listen ... http2" directive is deprecated` (nginx ≥ 1.25.1) — harmless;
+  the file explains the modern form.
+- `duplicate extension "…"` — your `mime.types` already has a type the file
+  adds; harmless.
+
+Options in the file, commented out:
+- **HSTS** (`Strict-Transport-Security`). Enable it once HTTPS works for good.
+- **Per-IP limits** for `/maps/` (`limit_conn`, `limit_rate`) to protect a
+  small VPS or its traffic quota.
+
+**Planner on a sub-path** (e.g. `https://example.org/qth/` next to another
+site): build with `--base-href /qth/` and, in `qth.conf`, serve it with
+`location /qth/ { alias /var/www/qth/web/; }` instead of `root`. Adjust the
+`map $uri` patterns if `/maps/` moves too.
+
+## 3. Deploy the web planner
+
+```powershell
+# Windows (PowerShell, from the repo root; uses the built-in OpenSSH client)
+.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Web
+.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Web -DryRun     # show the steps only
+```
+```bash
+# Linux / macOS / Git Bash
+./deploy/deploy.sh --host deploy@qth.example.org --web
+```
+
+What it does:
+1. Builds the planner with `scripts/build_web.* --base-href / --local-canvaskit`
+   (`-SkipBuild` / `--skip-build` deploys the existing `build/web`).
+   `--local-canvaskit` serves Flutter's renderer (CanvasKit, WebAssembly) from
+   your server instead of Google's CDN, so the browser talks only to your
+   server, the map tile servers and Google Fonts (Flutter's fallback fonts).
+2. Checks the build against the CSP in `deploy/nginx/qth.conf` (CanvasKit
+   location, hash of the inline script in `index.html`) and warns if the
+   server would block something.
+3. Uploads one `.tgz`, unpacks it into `releases/web-<UTC time>/`, writes
+   `.gz` copies of text files for nginx's `gzip_static`, then switches the
+   `web` symlink in one step: visitors never see a half-uploaded site.
+4. Keeps the newest 3 releases (`-Keep` / `--keep`).
+
+**Roll back** to an older release on the server:
+```bash
+cd /var/www/qth && ls releases/
+ln -sfn releases/web-20261218-090000 web.next && mv -Tf web.next web
+```
+
+Settings can also come from the environment: `QTH_DEPLOY_HOST`,
+`QTH_DEPLOY_PORT`, `QTH_DEPLOY_ROOT` (default `/var/www/qth`),
+`QTH_DEPLOY_IDENTITY` (a key file).
+
+**Caching.** Flutter's web output has no content hashes in its file names
+(`main.dart.js`, `canvaskit/canvaskit.wasm`, `assets/…` keep their names
+between builds), and those files must all come from the same build. So
+nginx serves the planner with `Cache-Control: no-cache`: browsers keep their
+copy and revalidate it with the ETag on each visit. Unchanged files cost a
+tiny `304 Not Modified`, a new deploy is picked up immediately, and an old
+CanvasKit is never mixed with a new app. Icons are cached for a day.
+
+## 4. Publish map and POI packs
+
+### 4.1 Build and package
+Render and package as in [offline-maps.md](offline-maps.md) (sections 2–4),
+with `--base-url` set to where the files will be served:
+```powershell
+.\scripts\offline_maps\package_region.ps1 pl-mountains --base-url https://qth.example.org/maps/v/2026-12-20
+```
+The result is in `dist/offline-maps/release/`: the map file (or its
+`.partN` pieces), `<id>.package.json` and `catalog.json`. POI packs, once
+built by their tool, are entries of the same `catalog.json` and are
+published the same way.
+
+Check the catalogue before uploading:
+```bash
+dart tool/build_map_catalog.dart --check dist/offline-maps/release/catalog.json
+```
+
+### 4.2 Upload
+```powershell
+.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -Subdir v/2026-12-20 -Verify
+```
+```bash
+./deploy/deploy.sh --host deploy@qth.example.org --maps --subdir v/2026-12-20 --verify
+```
+- Every file of the pack directory except `catalog.json` and
+  `*.package.json` goes to `/var/www/qth/maps/v/2026-12-20/`. Files already
+  on the server with the same size are skipped, so an interrupted upload is
+  simply re-run.
+- `-Verify` / `--verify` compares the SHA-256 of every uploaded file on the
+  server with your copy (slow for GB files: it reads them all). On a mismatch
+  the catalogue is **not** published.
+- `catalog.json` goes **last**, uploaded under a temporary name and renamed
+  in one step, so phones never see a catalogue that points at missing
+  files.
+- `-MapsDir` / `--maps DIR` uploads another directory.
+- At the end the script lists where the catalogue's part URLs point. They
+  should all be under `https://qth.example.org/maps/v/…/` (or GitHub, if
+  you mix on purpose).
+
+**One catalogue, two writers.** If the server also refreshes POI packs by
+itself (section 9), its `catalog.json` contains entries your PC copy lacks.
+Before packaging a map region, fetch the live catalogue into the release
+directory, so the upload doesn't drop them:
+`curl -fo dist/offline-maps/release/catalog.json https://qth.example.org/maps/catalog.json`
+(Windows: `curl.exe`). And don't run a map upload while the refresh is running.
+
+The catalogue builder keeps the other regions in `catalog.json` with their
+old URLs. Keep their old `v/<date>/` directories on the server as long as
+the catalogue lists them; delete a directory only when no region points into
+it any more.
+
+The phone checks each part's SHA-256 after download, and the whole map's at
+the end, so a damaged file on the server can never be installed: the user
+gets a "checksum mismatch" message instead.
+
+## 5. GitHub Releases instead, or mixed
+
+- **Only GitHub.** The default: publish as in
+  [offline-maps.md §5](offline-maps.md#5-publish). Anyone can do the same on
+  a fork: package with
+  `--base-url https://github.com/<owner>/<repo>/releases/download/<tag>`,
+  upload all files to that release, and use
+  `https://github.com/<owner>/<repo>/releases/download/<tag>/catalog.json`
+  as the catalogue address. GitHub limits each file to 2 GiB (the packager
+  splits larger maps into parts).
+- **Catalogue on your server, files on GitHub.** Package with the GitHub
+  `--base-url`, upload the map files to the GitHub release, and deploy only
+  `catalog.json` to the server (put it alone in a directory and run
+  `deploy … --maps <that dir>`). You control the catalogue; GitHub carries
+  the traffic.
+- **Catalogue on GitHub, files on your server** works the same way round.
+
+Part URLs in `catalog.json` are always **full URLs** (relative URLs are not
+supported by the app yet), so each region can point anywhere that serves
+HTTP Range.
+
+## 6. Point the app at your catalogue
+
+- **On the phone:** Settings → **Offline maps…** → the pencil next to the
+  catalogue → enter e.g. `https://qth.example.org/maps/catalog.json`. Empty
+  = the default. Any `http(s)://` address works, including GitHub
+  `…/releases/download/<tag>/catalog.json`.
+- **As the build's default** (your own APK, every install uses your server
+  unless the user enters another address):
+  ```bash
+  flutter build apk --release --dart-define=QTH_CATALOG_URL=https://qth.example.org/maps/catalog.json
+  ```
+  `MapDownloadTuning.catalogUrl` in `lib/config/tuning.dart` uses it; without
+  the define it is this project's GitHub release.
+
+The phone only contacts the catalogue address when you tap **Load
+catalogue** / **Refresh** or start a download.
+
+## 7. Bandwidth and disk
+
+- A region is about 0.3–1.8 GB (see [offline-maps.md §7](offline-maps.md#7-sizes-and-times-measured)).
+  Every phone that installs it downloads that much; resumed downloads only
+  fetch the missing bytes.
+- At 100 Mbit/s a 1.5 GB map takes about 2 minutes per client. Check your
+  VPS plan's traffic quota; the commented `limit_rate` / `limit_conn` lines
+  in `qth.conf` cap what one client can take.
+- Disk: the live pack set, plus the older `v/<date>/` directories still
+  referenced by the catalogue, plus 3 planner releases (about 40 MB each).
+- The planner itself is about 10 MB on the first visit (CanvasKit ≈ 7 MB
+  of it, gzip-compressed on the wire), then only revalidation requests.
+
+## 8. Check and troubleshoot
+
+```bash
+# The catalogue: 200, JSON, no-cache, CORS
+curl -sI https://qth.example.org/maps/catalog.json
+#   content-type: application/json; charset=utf-8
+#   cache-control: no-cache
+#   access-control-allow-origin: *
+
+# Resume works: 206 with a Content-Range, NO Content-Encoding
+curl -s -r 0-99 -D - -o /dev/null https://qth.example.org/maps/v/2026-12-20/pl-mountains.mbtiles.part1
+#   HTTP/2 206
+#   content-range: bytes 0-99/1999999999
+
+# CORS preflight from another web site: 204 with the Allow-* headers
+curl -s -X OPTIONS -H "Origin: https://other.example" -H "Access-Control-Request-Headers: range" \
+     -D - -o /dev/null https://qth.example.org/maps/catalog.json
+
+# Planner: WebAssembly MIME type and the CSP header
+curl -sI https://qth.example.org/canvaskit/canvaskit.wasm | grep -i content-type    # application/wasm
+curl -sI https://qth.example.org/ | grep -i content-security-policy
+```
+(Windows: use `curl.exe`, not PowerShell's `curl` alias.)
+
+| symptom | cause / fix |
+|---|---|
+| Planner stays on "Loading QTH Planner…" | Open the browser console. "Refused to … because it violates the Content Security Policy": a build that loads CanvasKit from `www.gstatic.com` (deploy with `--local-canvaskit`, the default of the deploy scripts), or an inline-script hash missing from `script-src` (the deploy script prints the hash to add; edit `web/index.html` → new hash). |
+| `canvaskit.wasm` served as `application/octet-stream` | Very old `mime.types`: add `application/wasm wasm;` to the `types` block in `qth.conf`. |
+| Phone: "No catalogue published at this address yet (HTTP 404)" | Wrong address, or `catalog.json` not uploaded (`ls /var/www/qth/maps`). |
+| Phone: "checksum mismatch" for a part | The file on the server differs from the catalogue: re-run the upload with `--verify`; never overwrite files under `v/` (caches keep the old one), publish to a new `v/<date>/` instead. |
+| `206` missing, always `200` | Something in front (CDN / proxy) strips Range, or gzip was enabled for `/maps/`: keep `gzip off` there. |
+| `403 Forbidden` on files | Permissions: `chmod -R a+rX /var/www/qth/maps`. |
+| certbot fails | DNS not pointing at the VPS yet, or port 80 closed in the firewall (`sudo ufw allow 'Nginx Full'`). |
+| Upload asks for a password every step | Set up an ssh key + agent (or `-Identity` / `--identity`). |
+
+## 9. Refresh POI packs on the server automatically
+
+The POI packs (playgrounds, …) are built from OpenStreetMap by a headless,
+deterministic Dart tool: the same input gives the same pack, it only
+re-fetches countries older than its maximum age, keeps previous pack versions
+for a while, and replaces `catalog.json` atomically. So it can run unattended
+on the VPS and write straight into `/var/www/qth/maps`; phones see the new
+packs the next time someone taps **Refresh** in the app.
+
+> **Command placeholder.** The exact tool command is set in
+> `/etc/qth-refresh.env` (`QTH_REFRESH_CMD`). The example uses
+> `tool/fetch_playgrounds.dart`; check [playgrounds.md](playgrounds.md) for
+> the final entry point and options before enabling the timer.
+
+### 9.1 Install
+As root on the VPS (the refresh runs as the same unprivileged `deploy` user
+that owns `/var/www/qth`):
+```bash
+sudo mkdir -p /opt/qth && sudo chown deploy:deploy /opt/qth
+sudo -u deploy git clone https://github.com/Larhard/qth-dashboard.git /opt/qth/qth-dashboard
+sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.env.example /etc/qth-refresh.env
+sudo nano /etc/qth-refresh.env            # paths, mode, the refresh command
+```
+Pick how the tool runs (`QTH_REFRESH_MODE`):
+- **`docker`** (default): in the Flutter image `ghcr.io/cirruslabs/flutter`
+  (about 2 GB, pulled once). Install Docker (`apt install docker.io`) and
+  `sudo usermod -aG docker deploy`. Membership of `docker` is root-equivalent:
+  use a dedicated VPS or the local mode if that matters to you.
+- **`local`**: install the Flutter SDK for the `deploy` user (it must be on
+  that user's `PATH`; the tool reuses the app's code, and the project needs
+  Flutter to resolve its packages).
+
+Then schedule it, **systemd timer** (preferred):
+```bash
+cd /opt/qth/qth-dashboard/deploy/refresh
+sudo cp qth-refresh.service qth-refresh.timer /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now qth-refresh.timer
+```
+or **cron**:
+```bash
+sudo mkdir -p /var/log/qth && sudo chown deploy:deploy /var/log/qth
+sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.logrotate /etc/logrotate.d/qth-refresh
+sudo crontab -u deploy /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.cron   # replaces deploy's crontab
+```
+
+What a run does (`deploy/refresh/qth-refresh.sh`): takes a lock (a second
+run while one is going exits with 75 and is not an error), `git pull
+--ff-only` (turn off with `QTH_GIT_PULL=0`), runs the tool at low priority
+(`nice 15`, idle I/O class), logs the result and the new `catalog.json`
+size. The tool's own exit status is passed through: 0 ok, non-zero failed
+(the previous packs stay published).
+
+### 9.2 Schedule
+The timer runs **weekly** (Monday 03:30, randomised by up to 2 h, caught up
+after downtime). Playground data changes slowly: **weekly or monthly** is
+plenty, and keeps the load on the free public Overpass servers fair (they
+ask for no heavy automated use). Monthly: `OnCalendar=*-*-01 03:30` in the
+timer (`sudo systemctl edit --full qth-refresh.timer`), or `30 3 1 * *` in
+cron. Don't run it daily.
+
+### 9.3 First run and checking results
+```bash
+sudo systemctl start qth-refresh.service      # first run (may take hours; returns when done)
+systemctl status qth-refresh.service          # last result
+systemctl list-timers qth-refresh.timer       # next run
+journalctl -u qth-refresh.service -n 100      # log (cron: /var/log/qth/refresh.log)
+ls -l /var/www/qth/maps/                      # new pack files + catalog.json
+curl -s https://qth.example.org/maps/catalog.json | head -c 600
+```
+The first run fetches every country and is the slow one; later runs only
+re-fetch what is older than the tool's maximum age. Its download cache lives
+in the checkout (`/opt/qth/qth-dashboard/.playgrounds_cache`).
+
+**Failure notification (optional).** Install
+`deploy/refresh/qth-refresh-notify@.service` to `/etc/systemd/system/`, set
+your address in it, and uncomment `OnFailure=` in `qth-refresh.service`. It
+mails the last 80 log lines (needs a working `mail` command); swap the
+`ExecStart` for a `curl` to a chat webhook or ntfy if you prefer. With cron,
+set `MAILTO=` and drop the log redirect.
+
+### 9.4 Disk and RAM
+- **RAM:** about 0.5–1 GB while the tool runs (the Dart VM plus one
+  country's data in memory); 2 GB total on the VPS is comfortable.
+- **Disk:** the Flutter image (≈ 2 GB, docker mode) or SDK (≈ 2 GB), the
+  download cache (tens of MB with Overpass; several GB if the tool falls
+  back to Geofabrik extracts, which it deletes after filtering unless told
+  to keep them), and the packs themselves (≈ 1–30 MB each) plus the
+  previous versions the tool keeps.
+- **CPU:** mostly idle — the run is dominated by polite pauses between
+  Overpass requests.
+
+## 10. Offline map renders: on the PC, or on a big VPS
+
+Rendering offline **maps** (QGIS in Docker, [offline-maps.md](offline-maps.md))
+is a different, much heavier job: 1–2 GB of RAM per render worker, several
+GB of downloads and cache, about 1 GB of output per region, and hours of
+CPU. The default is: **render on the PC, upload with `deploy … --maps`**
+(section 4).
+
+On a VPS with **at least 8 GB of RAM** and **50+ GB free disk**, the same
+scripts work there too (they only need Docker and bash):
+```bash
+cd /opt/qth/qth-dashboard
+./scripts/offline_maps/make_region.sh pl-mountains --threads 2        # ~1.5–2 GB RAM per thread
+./scripts/offline_maps/package_region.sh pl-mountains --base-url https://qth.example.org/maps/v/$(date +%F)
+mkdir -p /var/www/qth/maps/v/$(date +%F)
+cp dist/offline-maps/release/pl-mountains.mbtiles* /var/www/qth/maps/v/$(date +%F)/
+cp dist/offline-maps/release/catalog.json /var/www/qth/maps/.catalog.json.upload && \
+  mv -f /var/www/qth/maps/.catalog.json.upload /var/www/qth/maps/catalog.json
+```
+(Fetch the live `catalog.json` into `dist/offline-maps/release/` first, as in
+section 4.2, so POI entries are kept.) Run it by hand, with `nice`, when
+the server is quiet: a monthly map refresh is a manual job, not a timer —
+OSM data for a region changes little month to month, and a render can take
+the VPS's CPU for hours.
