@@ -54,6 +54,9 @@ class PoiSceneHit {
 class PoiScene {
   final MapViewport area;
   final int level;
+
+  /// Cluster grid cell (screen px) this scene was built with.
+  final double cellPx;
   final List<PoiSource> sources;
 
   // Parallel arrays, one entry per drawn item (cluster or single), in drawing
@@ -64,21 +67,25 @@ class PoiScene {
   /// [ActivationMark.index] of each single point (0 = none; clusters 0).
   final Uint8List mark;
 
-  PoiScene._(this.area, this.level, this.sources, this.lat, this.lon, this.x, this.y, this.count,
+  PoiScene._(this.area, this.level, this.cellPx, this.sources, this.lat, this.lon, this.x, this.y, this.count,
       this.sourceIx, this.index, this.mark);
 
   int get length => count.length;
 
-  static int levelFor(double zoom) => ClusterIndex.levelFor(zoom, cellPx: MapTuning.clusterCellPx);
+  /// Cluster grid level at [zoom] for cells of [cellPx] screen pixels.
+  static int levelFor(double zoom, {double cellPx = MapTuning.clusterCellPx}) =>
+      ClusterIndex.levelFor(zoom, cellPx: cellPx);
 
-  /// True when this scene can still serve [view] at [zoom].
-  bool serves(MapViewport view, double zoom) => levelFor(zoom) == level && area.contains(view);
+  /// True when this scene can still serve [view] at [zoom] (same cell size).
+  bool serves(MapViewport view, double zoom, {double cellPx = MapTuning.clusterCellPx}) =>
+      cellPx == this.cellPx && levelFor(zoom, cellPx: cellPx) == level && area.contains(view);
 
   /// Queries each (source, index) pair for [view] grown by the query padding.
   /// [marks] (parallel to [data], entries may be null) gives activated rows per
   /// source; single points among them get their [ActivationMark] in [mark].
+  /// [cellPx] is the cluster grid cell in screen pixels (larger = coarser).
   static PoiScene build(List<(PoiSource, ClusterIndex)> data, MapViewport view, double zoom,
-      {List<Map<int, ActivationMark>?>? marks}) {
+      {List<Map<int, ActivationMark>?>? marks, double cellPx = MapTuning.clusterCellPx}) {
     final area = view.padded(MapTuning.queryPadFraction);
     final parts = <List<PointCluster>>[];
     var n = 0;
@@ -89,7 +96,7 @@ class PoiScene {
           north: area.north,
           east: area.east,
           zoom: zoom,
-          cellPx: MapTuning.clusterCellPx);
+          cellPx: cellPx);
       parts.add(q);
       n += q.length;
     }
@@ -111,7 +118,7 @@ class PoiScene {
         k++;
       }
     }
-    return PoiScene._(area, levelFor(zoom), [for (final (s, _) in data) s], lat, lon, x, y, count,
+    return PoiScene._(area, levelFor(zoom, cellPx: cellPx), cellPx, [for (final (s, _) in data) s], lat, lon, x, y, count,
         src, index, mark);
   }
 
@@ -166,6 +173,23 @@ String clusterCountLabel(int n) {
 Color activationMarkColor(Color color, ActivationMark mark) =>
     mark == ActivationMark.old ? color.withValues(alpha: MapTuning.activatedOldAlpha) : color;
 
+/// Text styles of a POI label: [halo] (an outline stroke in
+/// [Palette.mapLabelHalo], painted first) under [fill] ([Palette.mapLabel]),
+/// so tags stay readable on light online tiles as well as on the dark
+/// basemap. Night: pure red text on a black halo.
+({TextStyle fill, TextStyle halo}) poiLabelStyles(Palette p) => (
+      fill: TextStyle(color: p.mapLabel, fontSize: 11, height: 1),
+      halo: TextStyle(
+        fontSize: 11,
+        height: 1,
+        foreground: Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = MapTuning.poiLabelHaloPx
+          ..strokeJoin = StrokeJoin.round
+          ..color = p.mapLabelHalo,
+      ),
+    );
+
 /// The POI layer (a flutter_map child). Rebuilds with the camera and when a
 /// cluster index finishes building.
 class PoiLayer extends StatefulWidget {
@@ -178,12 +202,17 @@ class PoiLayer extends StatefulWidget {
   /// Null = nothing activated.
   final PoiActivation? activation;
 
+  /// Cluster grid cell in screen pixels: [MapTuning.clusterCellPx] on the
+  /// phone; the desktop planner passes a coarser one.
+  final double clusterCellPx;
+
   const PoiLayer({
     super.key,
     required this.sources,
     required this.dayMode,
     this.holder,
     this.activation,
+    this.clusterCellPx = MapTuning.clusterCellPx,
   });
 
   @override
@@ -193,7 +222,8 @@ class PoiLayer extends StatefulWidget {
 class _PoiLayerState extends State<PoiLayer> {
   PoiScene? _scene;
   List<Object> _sceneKey = const [];
-  final _labels = _TextCache(400);
+  final _labels = _LabelCache(400);
+  ({TextStyle fill, TextStyle halo})? _labelStyles;
   final _counts = _TextCache(300);
   bool? _labelsDay;
   final _pending = <PoiSource>{};
@@ -256,15 +286,17 @@ class _PoiLayerState extends State<PoiLayer> {
     final view = MapViewport.fromPixels(origin.dx, origin.dy, camera.size.width, camera.size.height, ww);
     final key = [for (final (s, ix, m) in ready) ...[s.category, ix, m ?? _noMarks]];
     var scene = _scene;
-    if (scene == null || !_sameKey(key) || !scene.serves(view, camera.zoom)) {
+    final cell = widget.clusterCellPx;
+    if (scene == null || !_sameKey(key) || !scene.serves(view, camera.zoom, cellPx: cell)) {
       scene = _scene = PoiScene.build([for (final (s, ix, _) in ready) (s, ix)], view, camera.zoom,
-          marks: [for (final (_, _, m) in ready) m]);
+          marks: [for (final (_, _, m) in ready) m], cellPx: cell);
       _sceneKey = key;
     }
     widget.holder?.scene = scene;
-    if (_labelsDay != widget.dayMode) {
+    if (_labelsDay != widget.dayMode || _labelStyles == null) {
       _labels.clear();
       _labelsDay = widget.dayMode;
+      _labelStyles = poiLabelStyles(Palette.of(widget.dayMode));
     }
     if (scene.length == 0) return const SizedBox.shrink();
     return MobileLayerTransformer(
@@ -280,6 +312,7 @@ class _PoiLayerState extends State<PoiLayer> {
           rim: _rim,
           ring: _ring,
           labels: _labels,
+          labelStyles: _labelStyles!,
           counts: _counts,
         ),
       ),
@@ -322,13 +355,42 @@ class _TextCache {
   }
 }
 
+/// [_TextCache] for labels: a halo and a fill painter per label (same layout).
+class _LabelCache {
+  final int cap;
+  final _map = <Object, (TextPainter, TextPainter)>{};
+  _LabelCache(this.cap);
+
+  (TextPainter, TextPainter) get(Object key, String text, ({TextStyle fill, TextStyle halo}) styles) {
+    final hit = _map[key];
+    if (hit != null) return hit;
+    if (_map.length >= cap) clear();
+    TextPainter lay(TextStyle st) => TextPainter(
+          text: TextSpan(text: text, style: st),
+          textDirection: TextDirection.ltr,
+          maxLines: 1,
+        )..layout();
+    return _map[key] = (lay(styles.halo), lay(styles.fill));
+  }
+
+  void clear() {
+    for (final (h, f) in _map.values) {
+      h.dispose();
+      f.dispose();
+    }
+    _map.clear();
+  }
+}
+
 class _PoiPainter extends CustomPainter {
   final PoiScene scene;
   final MapViewport view;
   final double zoom;
   final Palette pal;
   final Paint fill, rim, ring;
-  final _TextCache labels, counts;
+  final _LabelCache labels;
+  final ({TextStyle fill, TextStyle halo}) labelStyles;
+  final _TextCache counts;
 
   _PoiPainter({
     required this.scene,
@@ -339,6 +401,7 @@ class _PoiPainter extends CustomPainter {
     required this.rim,
     required this.ring,
     required this.labels,
+    required this.labelStyles,
     required this.counts,
   });
 
@@ -388,7 +451,6 @@ class _PoiPainter extends CustomPainter {
       }
     }
     if (zoom < MapTuning.poiLabelMinZoom || singles > MapTuning.poiMaxLabels) return;
-    final labelStyle = TextStyle(color: pal.mapLabel, fontSize: 11, height: 1);
     for (var i = 0; i < scene.length; i++) {
       if (scene.count[i] != 1) continue;
       final x = scene.x[i];
@@ -397,9 +459,11 @@ class _PoiPainter extends CustomPainter {
       if (k0 > k1 || sy < 0 || sy > size.height) continue;
       final src = scene.sources[scene.sourceIx[i]];
       final row = scene.index[i];
-      final tp = labels.get((src, row), src.label(row), labelStyle);
+      final (halo, tp) = labels.get((src, row), src.label(row), labelStyles);
       for (var k = k0; k <= k1; k++) {
-        tp.paint(canvas, Offset((x + k - view.x0) * w + MapTuning.poiDotRadiusPx + 3, sy - tp.height / 2));
+        final at = Offset((x + k - view.x0) * w + MapTuning.poiDotRadiusPx + 3, sy - tp.height / 2);
+        halo.paint(canvas, at);
+        tp.paint(canvas, at);
       }
     }
   }

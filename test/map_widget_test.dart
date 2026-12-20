@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/map_tiles.dart';
 import 'package:qth_dashboard/map/nav_layers.dart';
@@ -192,6 +193,34 @@ void main() {
     expect(tester.takeException(), isNull);
     await tapCentre(tester);
     expect(hit?.ref?.ref, isNull, reason: 'SP/TA-001 is hidden; SP/TA-002 is ~40 px away');
+  });
+
+  testWidgets('clusterCellPx is passed to the POI layer (coarser grid clusters more)', (tester) async {
+    PoiHit? hit;
+    PoiClusterTap? tap;
+    Widget map(double cell, LatLng at) => QthMap(
+          key: ValueKey(cell),
+          dayMode: false, // labels drawn with halo at night too
+          initialCenter: at,
+          initialZoom: 17,
+          showBasemap: false,
+          poiSources: [sota],
+          clusterCellPx: cell,
+          onTapPoi: (h) => hit = h,
+          onTapCluster: (t) => tap = t,
+        );
+    await pumpMap(tester, map(MapTuning.clusterCellPx, center));
+    expect(tester.takeException(), isNull);
+    await tapCentre(tester);
+    expect(hit?.ref?.ref, 'SP/TA-001');
+    expect(tap, isNull);
+
+    hit = null;
+    // Centred between the two summits: where their bubble's centroid is.
+    await pumpMap(tester, map(400, const LatLng(49.2322, 19.9819)));
+    await tapCentre(tester);
+    expect(hit, isNull);
+    expect(tap?.count, 2, reason: '~40 px apart → one bubble on a 400 px grid');
   });
 
   testWidgets('tap on a cluster zooms in by default, or calls onTapCluster', (tester) async {

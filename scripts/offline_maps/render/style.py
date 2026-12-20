@@ -195,6 +195,10 @@ def label(expr, fmt, placement, priority=5, priority_expr=None, dist=0.0, repeat
         s.quadOffset = Qgis.LabelQuadrantPosition.Below
         s.yOffset = 2
         s.offsetUnits = PX
+    if placement not in (Qgis.LabelPlacement.OverPoint, Qgis.LabelPlacement.AroundPoint):
+        # Lines/areas (roads, rivers, contours, parks, lakes) must not act as
+        # label obstacles, or town and peak names in dense areas get dropped.
+        s.obstacleSettings().setIsObstacle(False)
     if priority_expr:
         prop = getattr(QgsPalLayerSettings.Property, 'Priority', None) \
             if hasattr(QgsPalLayerSettings, 'Property') else QgsPalLayerSettings.Priority
@@ -280,7 +284,9 @@ def build_project(path, src, cfg):
     if src.get('contours'):
         iv = src['contourInterval']
         idx = max(iv * 5, 50)
-        ct = vec('contours', 'contours', gpkg=src['contours'])
+        # elev > 0: the DEM is a surface model, so sea/harbour noise around 0 m
+        # would draw rings of "0" contours offshore.
+        ct = vec('contours', 'contours', '"elev" > 0', gpkg=src['contours'])
         rules(ct, [
             (line(CONTOUR, 0.9, opacity=0.8), 12, 13, f'"elev" % {idx} = 0'),
             (line(CONTOUR, 0.55, opacity=0.75), 14, None, f'"elev" % {idx} <> 0'),
@@ -402,19 +408,19 @@ def build_project(path, src, cfg):
     peak_label = f"\"name\" || if({ele} IS NOT NULL, '\\n' || round({ele}), '')"
     peak_noname = f"round({ele})"
     labels(pts, [
-        (label(peak_label, text(10, PEAK, bold=True), Qgis.LabelPlacement.OverPoint, 6,
+        (label(peak_label, text(10, PEAK, bold=True), Qgis.LabelPlacement.AroundPoint, 6,
                f"min(10, coalesce({ele}, 0) / 250)", dist=2),
          12, None, "natural IN ('peak','volcano') AND name IS NOT NULL"),
-        (label(peak_noname, text(9, PEAK), Qgis.LabelPlacement.OverPoint, 3, dist=2),
+        (label(peak_noname, text(9, PEAK), Qgis.LabelPlacement.AroundPoint, 3, dist=2),
          14, None, f"natural IN ('peak','volcano') AND name IS NULL AND {ele} IS NOT NULL"),
-        (label(peak_label, text(10, PEAK, bold=True), Qgis.LabelPlacement.OverPoint, 6,
+        (label(peak_label, text(10, PEAK, bold=True), Qgis.LabelPlacement.AroundPoint, 6,
                f"min(10, coalesce({ele}, 0) / 250)", dist=2),
          10, 11, f"natural IN ('peak','volcano') AND name IS NOT NULL AND {ele} >= 1200"),
-        (label('"name"', text(9, PEAK, italic=True), Qgis.LabelPlacement.OverPoint, 3, dist=2),
+        (label('"name"', text(9, PEAK, italic=True), Qgis.LabelPlacement.AroundPoint, 3, dist=2),
          14, None, "(natural = 'saddle' OR mountain_pass = 'yes') AND name IS NOT NULL"),
-        (label('"name"', text(9, '#b03a1a', bold=True), Qgis.LabelPlacement.OverPoint, 5, dist=2),
+        (label('"name"', text(9, '#b03a1a', bold=True), Qgis.LabelPlacement.AroundPoint, 5, dist=2),
          13, None, "(tourism IN ('alpine_hut','wilderness_hut') OR amenity = 'shelter') AND name IS NOT NULL"),
-        (label('"name"', text(10, '#1d4f8c', bold=True), Qgis.LabelPlacement.OverPoint, 5, dist=2),
+        (label('"name"', text(10, '#1d4f8c', bold=True), Qgis.LabelPlacement.AroundPoint, 5, dist=2),
          12, None, "(man_made = 'lighthouse' OR leisure = 'marina') AND name IS NOT NULL"),
     ])
 

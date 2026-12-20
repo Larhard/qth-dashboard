@@ -70,6 +70,10 @@ class QthMap extends StatefulWidget {
   /// and counts, shown ones are drawn as rings. Null = nothing activated.
   final PoiActivation? activation;
 
+  /// POI cluster grid cell (screen px). Phone: [MapTuning.clusterCellPx]; the
+  /// desktop planner uses a coarser grid (bigger screen, mouse pointer).
+  final double clusterCellPx;
+
   /// Position, heading, waypoints, active target, MOB, anchor circle.
   final NavOverlay nav;
 
@@ -106,6 +110,7 @@ class QthMap extends StatefulWidget {
     this.basemapStore,
     this.poiSources = const [],
     this.activation,
+    this.clusterCellPx = MapTuning.clusterCellPx,
     this.nav = const NavOverlay(),
     this.onTapPoi,
     this.onTapWaypoint,
@@ -235,7 +240,8 @@ class _QthMapState extends State<QthMap> {
               sources: widget.poiSources,
               dayMode: widget.dayMode,
               holder: _poiHolder,
-              activation: widget.activation),
+              activation: widget.activation,
+              clusterCellPx: widget.clusterCellPx),
         NavLayer(nav: widget.nav, dayMode: widget.dayMode),
         ...widget.children,
         if (attribution.isNotEmpty) MapAttribution(text: attribution, dayMode: widget.dayMode),

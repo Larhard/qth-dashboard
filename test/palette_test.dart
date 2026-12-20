@@ -47,7 +47,7 @@ void main() {
         'mapRiver': p.mapRiver, 'mapCoast': p.mapCoast, 'mapBorder': p.mapBorder,
         'mapPosition': p.mapPosition, 'mapAccuracy': p.mapAccuracy,
         'mapRoute': p.mapRoute, 'mapWaypoint': p.mapWaypoint, 'mapAnchor': p.mapAnchor,
-        'mapLabel': p.mapLabel, 'mapClusterText': p.mapClusterText,
+        'mapLabel': p.mapLabel, 'mapLabelHalo': p.mapLabelHalo, 'mapClusterText': p.mapClusterText,
         'mapAttributionBg': p.mapAttributionBg, 'mapAttributionText': p.mapAttributionText,
         // Nearby-POI category colours (every city tier and ham program).
         for (final c in PoiCategory.values) ...{

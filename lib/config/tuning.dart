@@ -112,6 +112,9 @@ abstract final class MapTuning {
   static const double poiLabelMinZoom = 10;
   /// …but only while no more than this many single points are on screen.
   static const int poiMaxLabels = 150;
+  /// POI tags get a dark outline (halo) this wide (px) so they stay readable
+  /// on light online tiles (OSM / OpenTopoMap) as well as on the dark basemap.
+  static const double poiLabelHaloPx = 3;
 
   /// Extra touch slop (px) around dots, bubbles and waypoints.
   static const double tapSlopPx = 14;
@@ -142,12 +145,21 @@ abstract final class MapTuning {
 
 /// Web planner (lib/planner/, PC browsers; online tiles allowed).
 abstract final class PlannerTuning {
+  /// POI cluster grid cell (px) on the desktop planner — coarser than the
+  /// phone's [MapTuning.clusterCellPx]: a big window shows far more points,
+  /// and fewer drawn items keep pans smooth at low zoom.
+  static const double clusterCellPx = 36;
+
   /// Waypoint side panel width (px). With the panel open the map keeps
   /// ≥ 700 px on a 1024 px wide window.
   static const double panelWidth = 320;
 
   /// The panel starts collapsed below this window width (px).
   static const double panelAutoCollapseWidth = 900;
+
+  /// Below this window width (px) the toolbar's "Show: …" activation filter
+  /// is icon-only (its label moves to the tooltip) so the toolbar never overflows.
+  static const double showLabelMinWidth = 1100;
 
   /// Search: at most this many results are listed.
   static const int searchMaxResults = 30;

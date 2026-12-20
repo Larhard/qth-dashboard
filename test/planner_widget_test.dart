@@ -5,13 +5,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/planner/planner_app.dart';
 import 'package:qth_dashboard/planner/planner_controller.dart';
 import 'package:qth_dashboard/planner/poi_details.dart';
+import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
 
@@ -234,5 +237,74 @@ void main() {
     await tester.tap(find.byTooltip('Show waypoints'));
     await settle(tester);
     expect(find.textContaining('Waypoints ('), findsOneWidget);
+  });
+
+  testWidgets('Show filter: persisted, passed to the map, legend counts hidden POIs', (tester) async {
+    final act = ActivationService.instance;
+    await GetStorage().remove(ActivationService.filterKey);
+    await GetStorage().write(ActivationService.activationsKey, {
+      'sota|SP/BZ-005': [dayKey(DateTime.now())],
+    });
+    act.init();
+    addTearDown(() async {
+      await act.setFilter(ActivationFilter.all);
+      await act.clearActivations(PoiCategory.sota, 'SP/BZ-005');
+    });
+    await pumpPlanner(tester);
+    QthMap map() => tester.widget<QthMap>(find.byType(QthMap));
+    expect(map().clusterCellPx, PlannerTuning.clusterCellPx);
+    expect(map().activation?.filter, ActivationFilter.all);
+    expect(find.text('Show: All'), findsOneWidget);
+    expect(find.text('2'), findsOneWidget); // legend SOTA count, nothing hidden
+
+    await tester.tap(find.byKey(const ValueKey('planner_show_menu')));
+    await settle(tester);
+    // Same labels as the phone's Nearby list.
+    for (final f in ActivationFilter.values) {
+      expect(find.text(f.label), findsWidgets);
+    }
+    await tester.tap(find.text(ActivationFilter.notLast12Months.label).last);
+    await settle(tester);
+    expect(act.filter, ActivationFilter.notLast12Months);
+    expect(GetStorage().read<String>(ActivationService.filterKey), ActivationFilter.notLast12Months.id);
+    expect(map().activation?.filter, ActivationFilter.notLast12Months);
+    expect(identical(map().activation?.log, act.log), isTrue);
+    expect(find.text('Show: ${ActivationFilter.notLast12Months.label}'), findsOneWidget);
+    expect(find.text('1 (1 hidden)'), findsOneWidget);
+
+    // Marking from the sheet bumps the revision the map is rebuilt with.
+    final rev = map().activation!.revision;
+    await act.addActivation(PoiCategory.sota, 'SP/BZ-001', DateTime.now());
+    await tester.pump();
+    expect(map().activation!.revision, greaterThan(rev));
+    expect(find.text('0 (2 hidden)'), findsOneWidget);
+    await act.clearActivations(PoiCategory.sota, 'SP/BZ-001');
+
+    // A fresh start reads the persisted filter.
+    act.init();
+    expect(act.filter, ActivationFilter.notLast12Months);
+  });
+
+  testWidgets('narrow window with a long Show label lays out without overflow', (tester) async {
+    tester.view.physicalSize = const Size(800, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final act = ActivationService.instance;
+    await act.setFilter(ActivationFilter.notThisCalendarYear);
+    addTearDown(() => act.setFilter(ActivationFilter.all));
+    await GetStorage().write(PlannerController.tilesKey, PlannerTiles.basemap.name);
+    controller = PlannerController(data: FakePlannerData(tables: {PoiCategory.sota: fakeTable([])}));
+    await tester.pumpWidget(PlannerApp(controller: controller, basemapStore: _basemap()));
+    await settle(tester);
+    expect(find.text('Show: Not this calendar year'), findsNothing, reason: 'icon only when narrow');
+    expect(find.byTooltip('Show: Not this calendar year'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+ 
+    // Just wide enough for labels: both long labels still fit.
+    tester.view.physicalSize = const Size(PlannerTuning.showLabelMinWidth, 700);
+    await settle(tester);
+    expect(find.text('Show: Not this calendar year'), findsOneWidget);
+    expect(find.text(PlannerTiles.basemap.label), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

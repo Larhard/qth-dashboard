@@ -16,6 +16,7 @@ import 'package:get_storage/get_storage.dart';
 import 'planner/planner_app.dart';
 import 'planner/planner_controller.dart';
 import 'planner/planner_data.dart';
+import 'services/activation_service.dart';
 import 'services/reference_service.dart';
 import 'services/waypoint_service.dart';
 
@@ -25,6 +26,7 @@ Future<void> main() async {
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();
   await GetStorage.init(); // localStorage on web
   WaypointService.instance.load();
+  ActivationService.instance.init(); // activation dates + "Show" filter (localStorage)
   await ReferenceService.instance.init(); // bundled manifest only on web
   runApp(PlannerApp(controller: PlannerController(data: ServicePlannerData())));
 }

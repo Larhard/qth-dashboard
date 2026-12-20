@@ -27,13 +27,14 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S7 | PC tooling for offline map files (`scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | **in progress** |
 | S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | done, verified (47 tests) |
 | S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density / label halo | **in progress** |
-| S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto) | **in progress** |
+| S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto; several maps, one active) | done, verified (51 tests; APK 81.2 MB per report) |
+| S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | **in progress** |
 
 ## Next steps (in order)
 1. Wait for S5, S6, S7, S9; verify each (analyze, tests, spot-check claims); commit after each.
 2. S9 phase 2: "Mark activated" + dates in RefDetailSheet; Show-filter on phone map, Nearby list, web planner.
 3. S10: activations import/export (JSON both ways; ADIF import; SOTA/POTA CSV only with real sample files from the user).
-4. Planner: add GUGiK orthophoto online layer (reuse S6's tile provider).
+4. Planner (after S9b): GUGiK orthophoto online layer (`GugikOrtho.tiles` in lib/services/gugik_tiles.dart) + activation import/export buttons.
 5. Docs slice: README, CONSTITUTION (network policy now "usable offline; online allowed when connected"),
    LicenseRegistry entries (Natural Earth, OSM tiles, OpenTopoMap, GUGiK, Copernicus/SRTM).
 6. Tester: full suite + `flutter build apk --release` + `flutter build web -t lib/main_planner.dart`.

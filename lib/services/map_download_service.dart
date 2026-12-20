@@ -258,7 +258,7 @@ class MapDownloadService {
   Future<OfflineMapInfo?> _start(DownloadJob job, {bool resuming = false}) async {
     if (_running) throw const MapDownloadException('Another map is downloading — wait or cancel it first.');
     final current = status.value.job;
-    if (!resuming && current != null && current.key != job.key) {
+    if (!resuming && current != null && current.key != job.key && status.value.resumable) {
       throw MapDownloadException('"${current.name}" is paused — resume or cancel it first.');
     }
     _running = true;

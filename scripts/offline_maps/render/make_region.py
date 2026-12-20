@@ -199,22 +199,48 @@ def count_tiles(bboxes, zmin, zmax):
     return len(seen)
 
 
-def strips(bbox, zmax, k):
-    """Split bbox into ≤k vertical strips on max-zoom tile boundaries, inset by
-    a hair so neighbouring strips never claim the same max-zoom tile."""
-    w, s, e, n = bbox
-    x0, x1 = int(tile_x(w, zmax)), int(math.ceil(tile_x(e, zmax)))
-    cols = max(1, x1 - x0)
-    k = max(1, min(k, cols))
+METATILE = 4  # tiles per metatile side (labels are placed per metatile)
+
+
+def render_jobs(bboxes, zmin, zmax, k):
+    """Split the render into (zoom, W,S,E,N, tile estimate) jobs.
+
+    Every job covers ONE zoom level and a vertical strip whose edges lie on
+    the metatile grid of that zoom, so QGIS always renders whole metatiles.
+    (A strip cut through a metatile makes a narrow metatile, and labels near
+    its edge are dropped: e.g. a town name missing at z12.) Strips are inset
+    by a hair so neighbours never claim the same tile.
+    """
+    total = count_tiles(bboxes, zmin, zmax)
+    target = max(200, total // (k * 4))  # ~4 jobs per worker for load balance
     eps = 1e-7
-    out = []
-    for i in range(k):
-        a = x0 + cols * i // k
-        b = x0 + cols * (i + 1) // k
-        lw = max(w, tile_lon(a, zmax)) + (eps if i else 0)
-        le = min(e, tile_lon(b, zmax)) - (eps if i < k - 1 else 0)
-        out.append([lw, s, le, n])
-    return out
+    jobs = []
+    for z in range(zmin, zmax + 1):
+        for w, s, e, n in bboxes:
+            x0, x1 = int(tile_x(w, z)), int(math.ceil(tile_x(e, z)))
+            rows = int(math.ceil(tile_y(s, z))) - int(tile_y(n, z))
+            m0, m1 = x0 // METATILE, (x1 + METATILE - 1) // METATILE
+            per_meta_col = METATILE * rows
+            chunk = max(1, target // max(1, per_meta_col))
+            for m in range(m0, m1, chunk):
+                a_x, b_x = m * METATILE, min(m1, m + chunk) * METATILE
+                lw = max(w, tile_lon(a_x, z) + eps)
+                le = min(e, tile_lon(b_x, z) - eps)
+                if lw >= le:
+                    continue
+                tiles = (min(x1, b_x) - max(x0, a_x)) * rows
+                jobs.append((z, [lw, s, le, n], tiles))
+    return jobs
+
+
+def balance(jobs, k):
+    """Longest-processing-time-first assignment of jobs to k workers."""
+    bins = [[0, []] for _ in range(k)]
+    for job in sorted(jobs, key=lambda j: -j[2]):
+        bins.sort(key=lambda b: b[0])
+        bins[0][0] += job[2]
+        bins[0][1].append(job)
+    return [b[1] for b in bins if b[1]]
 
 
 # ── pipeline steps ───────────────────────────────────────────────────────────
@@ -363,33 +389,39 @@ def render(cfg, sources, work, out, threads):
     app.initQgis()
     style.configure_qgis()
     style.build_project(project, sources, cfg)
-    jobs = []
     k = max(1, threads)
-    for i, b in enumerate(cfg['bboxes']):
-        for j, st in enumerate(strips(b, cfg['maxZoom'], k)):
-            jobs.append((st, os.path.join(work, f'strip_{i}_{j}.mbtiles')))
-    log(f'render: {len(jobs)} strip job(s) on {k} worker(s), z{cfg["minZoom"]}–{cfg["maxZoom"]}')
+    jobs = render_jobs(cfg['bboxes'], cfg['minZoom'], cfg['maxZoom'], k)
+    batches = balance(jobs, k)
+    log(f'render: {len(jobs)} job(s) (one zoom × metatile-aligned strip each) on {len(batches)} worker(s), '
+        f'z{cfg["minZoom"]}–{cfg["maxZoom"]}')
     t0 = time.time()
 
-    def work_one(job):
-        st, path = job
-        if os.path.exists(path):
-            os.remove(path)
-        cmd = [sys.executable, os.path.join(HERE, 'render_worker.py'), project,
-               ','.join(repr(v) for v in st), str(cfg['minZoom']), str(cfg['maxZoom']),
-               cfg['format'], str(cfg['jpegQuality']), style.BACKGROUND, path]
-        r = subprocess.run(cmd, capture_output=True, text=True)
+    def work_batch(bi):
+        spec_path = os.path.join(work, f'batch_{bi}.json')
+        outs = []
+        spec = []
+        for ji, (z, st, _) in enumerate(batches[bi]):
+            path = os.path.join(work, f'part_{bi}_{ji}.mbtiles')
+            if os.path.exists(path):
+                os.remove(path)
+            outs.append(path)
+            spec.append({'zoom': z, 'bbox': st, 'out': path})
+        with open(spec_path, 'w') as f:
+            json.dump({'project': project, 'format': cfg['format'], 'quality': cfg['jpegQuality'],
+                       'background': style.BACKGROUND, 'jobs': spec}, f)
+        r = subprocess.run([sys.executable, os.path.join(HERE, 'render_worker.py'), spec_path],
+                           capture_output=True, text=True)
         if r.returncode != 0:
-            raise RuntimeError(f'worker failed for strip {st}:\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
-        return path
+            raise RuntimeError(f'worker {bi} failed:\n{r.stdout[-3000:]}\n{r.stderr[-3000:]}')
+        os.remove(spec_path)
+        return [p for p in outs if os.path.exists(p)]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=k) as ex:
-        done = 0
-        paths = []
-        for p in ex.map(work_one, jobs):
-            done += 1
-            paths.append(p)
-            log(f'  strip {done}/{len(jobs)} done ({time.time() - t0:.0f} s)')
+    paths = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(batches)) as ex:
+        futures = [ex.submit(work_batch, i) for i in range(len(batches))]
+        for done, fut in enumerate(concurrent.futures.as_completed(futures), 1):
+            paths.extend(fut.result())
+            log(f'  worker {done}/{len(batches)} done ({time.time() - t0:.0f} s)')
     merge_mbtiles(paths, out)
     return time.time() - t0
 

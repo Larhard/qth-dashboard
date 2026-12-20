@@ -4,6 +4,7 @@ library;
 
 import 'package:flutter/material.dart';
 
+import '../models/poi_category.dart';
 import '../models/waypoint.dart';
 import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart' show formatLat, formatLon, maidenhead;
@@ -77,10 +78,14 @@ class _Dot extends StatelessWidget {
 
 // ── Legend ───────────────────────────────────────────────────────────────────
 
-/// Compact legend of what's on the map: colour, tag, number of points loaded.
+/// Compact legend of what's on the map: colour, tag, number of points shown
+/// (loaded minus those the activation filter hides, see [hiddenCount]).
 class MapLegend extends StatelessWidget {
   final PlannerController controller;
-  const MapLegend({super.key, required this.controller});
+
+  /// POIs of a category hidden by the activation filter (default none).
+  final int Function(PoiCategory)? hiddenCount;
+  const MapLegend({super.key, required this.controller, this.hiddenCount});
 
   @override
   Widget build(BuildContext context) {
@@ -114,7 +119,7 @@ class MapLegend extends StatelessWidget {
                         ? 'loading…'
                         : c.isEmpty(cat)
                             ? 'no data'
-                            : _count(c.pointCount(cat)),
+                            : _shown(c.pointCount(cat), hiddenCount?.call(cat) ?? 0),
                     style: TextStyle(color: p.textDim, fontSize: 11),
                   ),
                 ]),
@@ -123,6 +128,12 @@ class MapLegend extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  static String _shown(int total, int hidden) {
+    if (hidden <= 0) return _count(total);
+    final shown = total - hidden;
+    return '${_count(shown < 0 ? 0 : shown)} (${_count(hidden)} hidden)';
   }
 
   static String _count(int n) {

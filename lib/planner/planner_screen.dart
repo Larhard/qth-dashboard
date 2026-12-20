@@ -11,12 +11,15 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import '../config/tuning.dart';
 import '../map/basemap_layer.dart';
 import '../map/nav_layers.dart';
+import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
+import '../models/activation_log.dart';
 import '../models/city.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../refdata/ref_table.dart';
+import '../services/activation_service.dart';
 import '../theme/palette.dart';
 import 'planner_controller.dart';
 import 'planner_gpx.dart';
@@ -45,6 +48,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
   LatLng? _pendingAdd;
 
   PlannerController get c => widget.controller;
+  ActivationService get _act => ActivationService.instance;
 
   // Save the map view right away when the tab is hidden / closed.
   late final _lifecycle = AppLifecycleListener(onHide: c.flushView, onInactive: c.flushView);
@@ -205,6 +209,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
     return ListenableBuilder(listenable: c, builder: (context, _) => _build(context));
   }
 
+  /// POIs of [cat] the activation filter hides (refs in the log — few; no table scan).
+  int _hiddenCount(PoiCategory cat) =>
+      !cat.isReference || _act.filter == ActivationFilter.all ? 0 : _act.hiddenRefs(cat).length;
+
   Widget _build(BuildContext context) {
     final p = Palette.of(c.dayMode);
     final width = MediaQuery.sizeOf(context).width;
@@ -224,6 +232,11 @@ class _PlannerScreenState extends State<PlannerScreen> {
             titleSpacing: 12,
             title: Text('QTH Planner', style: TextStyle(color: p.textPrimary, fontSize: 18)),
             actions: [
+              ValueListenableBuilder<int>(
+                valueListenable: _act.revision,
+                builder: (_, __, ___) => _ShowMenu(
+                    dayMode: c.dayMode, service: _act, compact: width < PlannerTuning.showLabelMinWidth),
+              ),
               _TilesMenu(controller: c),
               IconButton(
                 tooltip: 'Open GPX (adds its waypoints)',
@@ -285,24 +298,29 @@ class _PlannerScreenState extends State<PlannerScreen> {
             child: Listener(
               onPointerDown: _onPointerDown,
               onPointerUp: _onPointerUp,
-              child: QthMap(
-                dayMode: c.dayMode,
-                controller: _map,
-                initialCenter: LatLng(_startView.lat, _startView.lon),
-                initialZoom: _startView.zoom,
-                onPositionChanged: (cam, _) =>
-                    c.viewChanged(cam.center.latitude, cam.center.longitude, cam.zoom),
-                tiles: c.tiles.tiles,
-                showBasemap: c.tiles.showBasemap,
-                basemapStore: widget.basemapStore,
-                poiSources: c.sources,
-                nav: NavOverlay(waypoints: c.waypoints, target: c.active),
-                onTapPoi: _onTapPoi,
-                onTapWaypoint: (w) {
-                  c.selectWaypoint(w.id);
-                  _openPanel();
-                },
-                onLongPress: _addAt,
+              child: ValueListenableBuilder<int>(
+                valueListenable: _act.revision,
+                builder: (_, rev, __) => QthMap(
+                  dayMode: c.dayMode,
+                  controller: _map,
+                  initialCenter: LatLng(_startView.lat, _startView.lon),
+                  initialZoom: _startView.zoom,
+                  onPositionChanged: (cam, _) =>
+                      c.viewChanged(cam.center.latitude, cam.center.longitude, cam.zoom),
+                  tiles: c.tiles.tiles,
+                  showBasemap: c.tiles.showBasemap,
+                  basemapStore: widget.basemapStore,
+                  poiSources: c.sources,
+                  activation: PoiActivation(log: _act.log, filter: _act.filter, revision: rev),
+                  clusterCellPx: PlannerTuning.clusterCellPx,
+                  nav: NavOverlay(waypoints: c.waypoints, target: c.active),
+                  onTapPoi: _onTapPoi,
+                  onTapWaypoint: (w) {
+                    c.selectWaypoint(w.id);
+                    _openPanel();
+                  },
+                  onLongPress: _addAt,
+                ),
               ),
             ),
           ),
@@ -321,8 +339,58 @@ class _PlannerScreenState extends State<PlannerScreen> {
             right: 10,
             child: AddModeBanner(dayMode: c.dayMode, onCancel: () => c.setAddMode(false)),
           ),
-        Positioned(left: 10, bottom: 22, child: MapLegend(controller: c)),
+        Positioned(
+          left: 10,
+          bottom: 22,
+          child: ValueListenableBuilder<int>(
+            valueListenable: _act.revision,
+            builder: (_, __, ___) => MapLegend(controller: c, hiddenCount: _hiddenCount),
+          ),
+        ),
       ],
+    );
+  }
+}
+
+/// "Show: …" — which POIs the map shows by activation date (same choices and
+/// labels as the phone's Nearby list; persisted in [ActivationService]).
+class _ShowMenu extends StatelessWidget {
+  final bool dayMode;
+  final ActivationService service;
+
+  /// Narrow window: icon only (highlighted when filtering; label in the tooltip).
+  final bool compact;
+  const _ShowMenu({required this.dayMode, required this.service, this.compact = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final f = service.filter;
+    final on = f != ActivationFilter.all;
+    return PopupMenuButton<ActivationFilter>(
+      key: const ValueKey('planner_show_menu'),
+      tooltip: compact ? 'Show: ${f.label}' : 'Show POIs by activation',
+      initialValue: f,
+      onSelected: service.setFilter,
+      itemBuilder: (_) => [
+        for (final v in ActivationFilter.values)
+          CheckedPopupMenuItem(value: v, checked: v == f, child: Text(v.label, style: TextStyle(color: p.textPrimary))),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          Icon(on ? Icons.filter_alt : Icons.filter_alt_outlined, color: on ? p.textPrimary : p.textSecondary),
+          if (!compact) ...[
+            const SizedBox(width: 6),
+            Text('Show: ${f.label}',
+                style: TextStyle(
+                    color: on ? p.textPrimary : p.textSecondary,
+                    fontSize: 13,
+                    fontWeight: on ? FontWeight.w700 : FontWeight.w400)),
+          ],
+          Icon(Icons.arrow_drop_down, color: p.textSecondary),
+        ]),
+      ),
     );
   }
 }
@@ -341,9 +409,7 @@ class _TilesMenu extends StatelessWidget {
       itemBuilder: (_) => [
         for (final t in PlannerTiles.values)
           CheckedPopupMenuItem(
-              value: t,
-              checked: t == controller.tiles,
-              child: Text(t.label, style: TextStyle(color: p.textPrimary))),
+              value: t, checked: t == controller.tiles, child: Text(t.label, style: TextStyle(color: p.textPrimary))),
       ],
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),

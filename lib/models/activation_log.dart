@@ -279,3 +279,20 @@ class ActivationLog {
     return n;
   }
 }
+
+/// Human age of an activation on [last] as of [today] (calendar days):
+/// "today", "yesterday", "12 days ago", "5 months ago", "2 years ago".
+/// Up to 30 days in days, then whole calendar months, from 12 months in
+/// whole years. A [last] after [today] reads "today".
+String activationAgeText(DateTime last, DateTime today) {
+  final l = dayOf(last), t = dayOf(today);
+  // Calendar-day difference (DST-safe: compare UTC midnights).
+  final days = DateTime.utc(t.year, t.month, t.day).difference(DateTime.utc(l.year, l.month, l.day)).inDays;
+  if (days <= 0) return 'today';
+  if (days == 1) return 'yesterday';
+  final months = (t.year - l.year) * 12 + (t.month - l.month) - (t.day < l.day ? 1 : 0);
+  if (days <= 30 || months < 1) return '$days days ago';
+  if (months < 12) return months == 1 ? '1 month ago' : '$months months ago';
+  final years = months ~/ 12;
+  return years == 1 ? '1 year ago' : '$years years ago';
+}

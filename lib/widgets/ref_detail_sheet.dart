@@ -14,10 +14,12 @@ import '../utils/coordinate_utils.dart';
 import '../utils/formatting.dart';
 import '../utils/mgrs_utils.dart';
 import 'poi_widgets.dart';
+import 'ref_activation_block.dart';
 
 /// Detail sheet for an amateur-radio reference: identity, location in the user's
-/// coordinate format, activation essentials (+ the GPS zone estimate and its
-/// caveat), and actions — the reference's own program page, copy coordinates,
+/// coordinate format, the user's own activations ([RefActivationBlock]: last
+/// date, mark activated, history), activation essentials (+ the GPS zone
+/// estimate and its caveat), and actions — the reference's own program page, copy coordinates,
 /// open in a map app, open the rules.
 class RefDetailSheet extends StatelessWidget {
   final PoiHit hit;
@@ -132,6 +134,9 @@ class RefDetailSheet extends StatelessWidget {
                 child: Text('${hit.bearingDeg.round()}°  ·  ${formatDistanceUnit(hit.distKm, speedUnit)}',
                     style: TextStyle(fontSize: 14, color: pal.poiSub(hit.category))),
               ),
+
+            if (hit.category.isReference)
+              RefActivationBlock(category: hit.category, ref: ref.ref, dayMode: dayMode),
 
             section('Location'),
             row('Latitude', formatLatF(ref.lat, coordFormat), onTap: () => _copy(ctx, hit.coordsText)),

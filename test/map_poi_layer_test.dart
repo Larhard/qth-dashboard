@@ -1,6 +1,8 @@
 import 'dart:typed_data';
 
+import 'package:flutter/painting.dart' show PaintingStyle;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/map_projection.dart';
 import 'package:qth_dashboard/map/nav_layers.dart';
 import 'package:qth_dashboard/map/poi_layer.dart';
@@ -10,6 +12,7 @@ import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/waypoint.dart';
 import 'package:qth_dashboard/refdata/poi_cluster.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
+import 'package:qth_dashboard/theme/palette.dart';
 
 RefTable _table(List<(String, double, double)> rows) => RefTable.fromColumns(
       [for (final r in rows) '${r.$1}\tName ${r.$1}\t${r.$2}\t${r.$3}\t1000\t4'],
@@ -116,6 +119,44 @@ void main() {
       expect(s.serves(v, 10), isFalse);
       final far = MapViewport(v.x0 + v.width * 3, v.y0, v.x1 + v.width * 3, v.y1, v.worldWidth);
       expect(s.serves(far, 9), isFalse);
+    });
+
+    test('cluster cell size: coarser grid at the same zoom; scenes are per cell size', () async {
+      final d = await data();
+      expect(PoiScene.levelFor(9, cellPx: PlannerTuning.clusterCellPx), lessThan(PoiScene.levelFor(9)));
+      // z17: the two Tatra summits (~50 m ≈ 40 px apart) are separate dots on
+      // the phone grid, one bubble on a 400 px grid.
+      final v = _view(49.2322, 19.9819, 0.01, 17);
+      final fine = PoiScene.build(d, v, 17);
+      final coarse = PoiScene.build(d, v, 17, cellPx: 400);
+      expect([for (var i = 0; i < fine.length; i++) fine.count[i]], [1, 1]);
+      expect([for (var i = 0; i < coarse.length; i++) coarse.count[i]], [2]);
+      expect(fine.cellPx, MapTuning.clusterCellPx);
+      expect(coarse.cellPx, 400);
+      expect(coarse.serves(v, 17, cellPx: 400), isTrue);
+      expect(coarse.serves(v, 17), isFalse, reason: 'a scene of another cell size is rebuilt');
+    });
+
+    test('labels: light text on a dark halo by day; pure red on black at night', () {
+      for (final day in [true, false]) {
+        final p = Palette(day);
+        final st = poiLabelStyles(p);
+        final halo = st.halo.foreground!;
+        expect(halo.style, PaintingStyle.stroke);
+        expect(halo.strokeWidth, MapTuning.poiLabelHaloPx);
+        expect(halo.color, p.mapLabelHalo);
+        expect(st.fill.color, p.mapLabel);
+        expect(st.halo.fontSize, st.fill.fontSize, reason: 'same layout under and over');
+        // Contrast: the halo is darker than the text (by day: much darker).
+        expect(halo.color.computeLuminance() + (day ? 0.3 : 0.01), lessThan(st.fill.color!.computeLuminance()));
+        if (!day) {
+          for (final c in [halo.color, st.fill.color!]) {
+            final argb = c.toARGB32();
+            expect((argb >> 8) & 0xFF, 0, reason: 'night label green channel');
+            expect(argb & 0xFF, 0, reason: 'night label blue channel');
+          }
+        }
+      }
     });
 
     test('bubble radius grows with count; labels are compact', () {

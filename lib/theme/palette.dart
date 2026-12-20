@@ -239,6 +239,7 @@ class Palette {
   Color get mapWaypoint => day ? kDNavL : kN2;
   Color get mapAnchor   => day ? kDAmb : kN2;        // anchor swing circle
   Color get mapLabel    => day ? kDFg1 : kN2;        // waypoint / POI tags
+  Color get mapLabelHalo => Colors.black;            // outline under POI tags (readable on light tiles)
   Color get mapClusterText => Colors.black;          // count inside a POI bubble
   Color get mapAttributionBg => day ? kDSheetBg : kNSheet;
   Color get mapAttributionText => day ? kDFg2 : kN3;
