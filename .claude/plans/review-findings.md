@@ -85,3 +85,18 @@
 - U2-2 [low] map_screen.dart:725-737, nearby_poi_screen.dart:206-210 filter chips (Show/★/Private) before category chips push categories off-screen at 360 dp. Fix: categories first, filters last (or compact Show).
 - U2-3 [low] playground_widgets.dart:450-452 PlaygroundList tap = details vs Nearby tap = copy / long-press = details. Fix: same gesture meaning as Nearby.
 - (cross-lane, unverified) offline_maps_screen.dart: Remove enabled while that pack's update downloads → race.
+### Tests (reviewer-tests)
+- T2-1 [high] reference_service.dart:248-290 pack selection ("never both" bundled + installed Europe) untested; extract pure selectPackSources() in refdata/poi_pack.dart + tests (a)-(f).
+- T2-2 [medium] poi_user_data.dart:162-165,262 merged note can exceed maxNoteLength; editor/setNote then silently truncate → text loss. Pick policy + tests.
+- T2-3 [medium] ref_storage_io.dart:66-107 installPack/loadMerged untested with real files (gzip, .part rename, bad category leaves old file).
+- T2-4 [medium] playground_tool_test.dart:197-202 --min-free-disk skip condition (substring 'df') unreliable; inject QTH_FAKE_FREE_BYTES.
+- T2-5 [medium] fetch_playgrounds.dart territory clipping untested; extract clipTerritory + box sanity guard test.
+- T2-6 [low] playground_online.dart:174-177 bbox not clamped at ±180 → Overpass 400 near antimeridian.
+- T2-7 [low] playground_online timeout / 4xx / 429 branches untested; inject timeout.
+- T2-8 [low] playground_bench_test wall-clock + data-dependent asserts in default suite → tag 'bench'.
+- T2-9 [low] offline_maps_poi_packs_test fixed real-time poll → await a Completer.
+- T2-10 [low] poiPackState 'changed' negative cases.
+- T2-11 [low] phone export with favourites only + v2 import widget test.
+- T2-12 [low] importResultText / userSummary branches.
+- T2-13 [low, uncertain] reference_service.dart:180-186 pack load throwing hides bundled table → fall back to bundled-only.
+- (out of lane) deploy scripts: shellcheck + dry-run checks.
