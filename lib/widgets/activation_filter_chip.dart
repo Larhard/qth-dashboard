@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../models/activation_log.dart';
+import '../models/poi_category.dart';
 import '../services/activation_service.dart';
 import '../theme/palette.dart';
 
@@ -145,6 +146,53 @@ class RestrictedPlaygroundsChip extends StatelessWidget {
           side: BorderSide(color: on ? p.textSecondary : p.divider),
         ),
       ),
+    );
+  }
+}
+
+/// The same "private playgrounds" setting as [RestrictedPlaygroundsChip], as a
+/// Settings switch row (under the dashboard's Playgrounds category): on =
+/// playgrounds with restricted access are shown too — on the dashboard, the
+/// map, the Nearby list and the planner ([ActivationService.showRestricted]).
+/// Rebuilds itself on [ActivationService.revision].
+class RestrictedPlaygroundsSwitchTile extends StatelessWidget {
+  final bool dayMode;
+
+  /// Defaults to [ActivationService.instance].
+  final ActivationService? service;
+
+  const RestrictedPlaygroundsSwitchTile({super.key, required this.dayMode, this.service});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final svc = service ?? ActivationService.instance;
+    return ValueListenableBuilder<int>(
+      valueListenable: svc.revision,
+      builder: (context, _, __) {
+        final on = svc.showRestricted;
+        return SwitchListTile(
+          key: const ValueKey('restrictedPlaygroundsSwitch'),
+          contentPadding: const EdgeInsets.only(left: 44, right: 16),
+          secondary: Icon(on ? Icons.lock_open : Icons.lock_outline, size: 18, color: on ? p.textPrimary : p.textDim),
+          title: Text('Private playgrounds', style: TextStyle(fontSize: 14, color: p.textPrimary)),
+          subtitle: Text(
+              on
+                  ? 'Shown too (private, customers or residents only…)'
+                  : 'Hidden — playgrounds with restricted access are skipped',
+              style: TextStyle(fontSize: 12, color: p.textDim)),
+          value: on,
+          onChanged: svc.setShowRestricted,
+          // Pinned to the palette — Material's grey defaults would leak
+          // non-red light in night mode.
+          thumbColor: WidgetStateProperty.resolveWith(
+              (s) => s.contains(WidgetState.selected) ? p.textPrimary : p.textFaint),
+          trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected)
+              ? p.poi(PoiCategory.playground).withValues(alpha: 0.5)
+              : p.tileBg),
+          trackOutlineColor: WidgetStateProperty.all(p.border),
+        );
+      },
     );
   }
 }

@@ -29,3 +29,6 @@ Add every new class of real finding. Each real finding gets a regression test.
 - Night mode must be pure red: colours from Palette only, including photos/tiles via filters.
 - Dialogs with text fields in landscape + keyboard: `scrollable: true`.
 - Same gesture meaning across similar lists; destructive actions confirmed.
+
+## Shared settings
+- A screen that caches a value derived from a shared setting (e.g. the dashboard's nearest playground vs the Private toggle) must re-query when the setting changes elsewhere.

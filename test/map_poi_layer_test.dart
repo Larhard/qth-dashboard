@@ -1,6 +1,6 @@
 import 'dart:typed_data';
 
-import 'package:flutter/painting.dart' show PaintingStyle;
+import 'package:flutter/painting.dart' show Offset, PaintingStyle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/map_projection.dart';
@@ -168,6 +168,28 @@ void main() {
       expect(clusterCountLabel(1234), '1.2k');
       expect(clusterCountLabel(12345), '12k');
       expect(clusterCountLabel(171234), '171k');
+    });
+
+    test('S13: bigger dots (5 px); hit radius, bubbles and star follow the tuning', () async {
+      expect(MapTuning.poiDotRadiusPx, greaterThanOrEqualTo(5), reason: 'dots were too small at 3.5 px');
+      expect(PoiScene.radiusPx(1), MapTuning.poiDotRadiusPx);
+      expect(PoiScene.radiusPx(2), MapTuning.clusterMinRadiusPx);
+      expect(PoiScene.radiusPx(2), greaterThan(PoiScene.radiusPx(1) * 1.5), reason: 'bubbles stay distinct from dots');
+      // Neighbouring bubbles on the cluster grid overlap at most a little.
+      expect(PoiScene.radiusPx(20) * 2, lessThanOrEqualTo(MapTuning.clusterCellPx * 1.4));
+      // The star sits beside the dot (touching its rim), not on top of it.
+      final c = favouriteStarCentre(Offset.zero);
+      expect(c.distance, greaterThan(MapTuning.poiDotRadiusPx));
+      expect(c.distance, lessThan(MapTuning.poiDotRadiusPx + MapTuning.favouriteStarRadiusPx + 2));
+
+      // Tap target = drawn radius + slop, measured on a lone single point.
+      final d = await data();
+      final hv = _view(45.9369, 7.8668, 0.005, 18);
+      final hs = PoiScene.build(d, hv, 18);
+      final i = [for (var k = 0; k < hs.length; k++) k].firstWhere((k) => hs.count[k] == 1);
+      const edge = MapTuning.poiDotRadiusPx + MapTuning.tapSlopPx;
+      expect(hs.hitTest(hs.x[i] + (edge - 0.5) / hv.worldWidth, hs.y[i], hv.worldWidth), isNotNull);
+      expect(hs.hitTest(hs.x[i] + (edge + 0.5) / hv.worldWidth, hs.y[i], hv.worldWidth), isNull);
     });
   });
 

@@ -16,6 +16,7 @@ import 'package:qth_dashboard/refdata/playgrounds.dart';
 import 'package:qth_dashboard/refdata/playgrounds.dart' as pg show scanPlaygroundsNear;
 import 'package:qth_dashboard/refdata/poi_pack.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
+import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/poi_service.dart';
 import 'package:qth_dashboard/services/ref_storage.dart';
 import 'package:qth_dashboard/services/reference_service.dart';
@@ -129,6 +130,23 @@ void main() {
     expect(fake.deleted, isEmpty);
     expect(rs.packSources(_play).useBundled, isFalse);
   }, skip: skip);
+
+  test('S13: the dashboard\'s nearest playground follows the shared "Private playgrounds" setting', () async {
+    await GetStorage().write(_key, [_record('playground-na')]);
+    // A private playground right here, a public one ~1 km away.
+    final t = RefTable.fromTsv(encodePlaygroundFile(DateTime.utc(2026, 12, 1), const [
+      Playground(type: OsmType.node, osmId: 1, lat: 10, lon: 10, flags: PlaygroundFlags(restricted: true)),
+      Playground(type: OsmType.node, osmId: 2, lat: 10.01, lon: 10),
+    ]));
+    fake.merged = (_, __) async => (t, restrictedPlaygroundRows(t));
+    await rs.load(_play).timeout(const Duration(seconds: 60));
+    final act = ActivationService.instance..init();
+    addTearDown(() => act.setShowRestricted(false));
+    await act.setShowRestricted(false);
+    expect(PoiService.instance.nearestIn(_play, 10, 10)!.ref!.ref, 'n2', reason: 'private one hidden');
+    await act.setShowRestricted(true);
+    expect(PoiService.instance.nearestIn(_play, 10, 10)!.ref!.ref, 'n1', reason: 'private one shown');
+  });
 
   group('P2-1: "Playgrounds within X m" never loads the playground table', () {
     test('switched off in Settings → no line, no work', () async {

@@ -96,20 +96,26 @@ abstract final class MapTuning {
   static const double clusterCellPx = 20;
 
   /// Bubble radius (px) for a cluster of 2 points; grows with log10(count)…
-  static const double clusterMinRadiusPx = 7;
-  /// …by this many pixels per decade of points.
-  static const double clusterRadiusPerDecadePx = 2.5;
+  /// (S13: 7 → 9 with the bigger dots; kept under half [clusterCellPx] + a
+  /// little so neighbouring bubbles barely touch.)
+  static const double clusterMinRadiusPx = 9;
+  /// …by this many pixels per decade of points (S13: 2.5 → 3).
+  static const double clusterRadiusPerDecadePx = 3;
 
-  /// Radius (px) of a single POI dot.
-  static const double poiDotRadiusPx = 3.5;
+  /// Radius (px) of a single POI dot. S13: 3.5 → 5 ("dots a bit too small");
+  /// the hit radius, picture margins, label offset and favourite-star offset
+  /// all derive from it.
+  static const double poiDotRadiusPx = 5;
 
   /// Activated POIs are drawn as hollow rings of this stroke width (px)…
-  static const double activatedRingStrokePx = 2;
+  /// (S13: 2 → 2.5 with the bigger dots.)
+  static const double activatedRingStrokePx = 2.5;
   /// …at this opacity when the last activation is older than 12 months.
   static const double activatedOldAlpha = 0.45;
 
   /// Outer radius (px) of the star drawn beside a favourite POI's dot.
-  static const double favouriteStarRadiusPx = 4.5;
+  /// S13: 4.5 → 6.5 (×1.43, same as the dot).
+  static const double favouriteStarRadiusPx = 6.5;
 
   /// Single POIs get a text tag (reference / name) from this zoom up…
   static const double poiLabelMinZoom = 10;

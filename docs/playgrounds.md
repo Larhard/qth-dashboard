@@ -246,7 +246,8 @@ table and file format, same entry kind `poi`.
 - **Bundled baseline:** Europe ships in the app; every app release refreshes
   it (§4).
 - **Checking** happens only when the user opens / refreshes the catalogue
-  (explicit network; never in the background). For each pack entry
+  or taps **Settings → Reference data → Playgrounds → Update** (explicit
+  network; never in the background). For each pack entry
   `poiPackState(...)` (`lib/refdata/poi_pack.dart`) compares the entry's
   `version`/`updated`/`sha256` with the installed pack and, for Europe, the
   bundled table: `notInstalled` · `upToDate` · `updateAvailable` (show
@@ -283,9 +284,23 @@ table and file format, same entry kind `poi`.
   layer on (map, planner) or a list opens (Nearby, dashboard).
 - **Playground sheet**: name (else "Playground"), access, ages, fee,
   wheelchair, coordinates, OpenStreetMap link, ★ + note, Navigate here.
+- **Settings → Nearby POI categories**: with Playgrounds on, a **Private
+  playgrounds** switch — the same persisted setting as the map / Nearby chip
+  and the planner lock; the dashboard's nearest playground follows it (it
+  re-queries when the setting changes).
+- **Settings → Reference data → Playgrounds** (`PlaygroundDataTile`, S13): the
+  data in use ("560,030 places · built in 2026-12-20 · + 1 pack"; "updated"
+  when a downloaded Europe copy replaces the built-in one). **Update** fetches
+  the catalogue and installs newer copies of the packs this phone uses (the
+  built-in Europe pack and every installed pack — `planPackUpdates` in
+  `lib/services/poi_pack_updater.dart`) through the same verified, resumable
+  POI-pack download as Offline maps; otherwise "up to date (data …)".
+  Packs for other regions are not offered there: the globe button opens
+  Offline maps scrolled to **POI packs**. Offline / no catalogue: a message.
 - **Offline maps → POI packs**: catalogue entries of kind `poi` with size and
-  data date; Download / "Update available (date)" / Remove; Europe shows
-  "Built into the app" until a newer download replaces it.
+  data date; Download / "Update available (date)" / Remove (disabled while
+  that pack's own download runs); Europe shows "Built into the app" until a
+  newer download replaces it.
 
 ## 8. Measured (2026-12-20)
 

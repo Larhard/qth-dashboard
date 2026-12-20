@@ -22,9 +22,13 @@ import 'package:qth_dashboard/services/reference_service.dart';
 class _Http implements DownloadHttp {
   final files = <String, Uint8List>{};
   int calls = 0;
+
+  /// When set, every request waits for it (a download "in flight").
+  Completer<void>? gate;
   @override
   Future<DownloadResponse> get(Uri url, {int rangeStart = 0}) async {
     calls++;
+    if (gate != null) await gate!.future;
     final d = files[url.toString()];
     if (d == null) return DownloadResponse(statusCode: 404, body: const Stream.empty());
     return DownloadResponse(statusCode: 200, contentLength: d.length, body: Stream.value(d));
@@ -107,13 +111,15 @@ void main() {
         },
       );
 
-  Future<void> pump(WidgetTester tester, MapCatalog cat, {bool dayMode = true}) async {
+  Future<void> pump(WidgetTester tester, MapCatalog cat, {bool dayMode = true, bool showPoiPacks = false,
+      Size size = const Size(420, 3200)}) async {
     await GetStorage().erase();
     OfflineMapService.instance.resetForTest();
     await GetStorage().write(MapDownloadService.catalogCacheKey, cat.encode());
-    await tester.binding.setSurfaceSize(const Size(420, 3200));
+    await tester.binding.setSurfaceSize(size);
     addTearDown(() => tester.binding.setSurfaceSize(null));
-    await tester.pumpWidget(MaterialApp(home: OfflineMapsScreen(dayMode: dayMode, downloads: dl(), packs: reg)));
+    await tester.pumpWidget(MaterialApp(
+        home: OfflineMapsScreen(dayMode: dayMode, downloads: dl(), packs: reg, showPoiPacks: showPoiPacks)));
     await tester.pumpAndSettle();
   }
 
@@ -219,5 +225,68 @@ void main() {
       final c = i.color!;
       expect(((c.g * 255).round(), (c.b * 255).round()), (0, 0), reason: 'icon ${i.icon} must be pure red');
     }
+  });
+
+  testWidgets('S13: Remove is disabled while that pack\'s own update downloads', (tester) async {
+    reg.packs
+      ..add(_inst('playground-oceania', DateTime.utc(2026, 12, 20), 2026122012))
+      ..add(_inst('playground-north-america', DateTime.utc(2026, 12, 20), 2026122012));
+    http.files['https://x/playground-oceania.tsv'] = _data;
+    http.gate = Completer<void>();
+    await pump(tester, cat);
+    IconButton btn(String key) => tester.widget<IconButton>(find.byKey(ValueKey(key)));
+    expect(btn('poiPackRemove_playground-oceania').onPressed, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('poiPackUpdate_playground-oceania')));
+    for (var i = 0; i < 20 && !_svc!.status.value.active; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
+    expect(_svc!.status.value.active, isTrue, reason: 'the update job is in flight');
+    await tester.pump();
+    expect(btn('poiPackRemove_playground-oceania').onPressed, isNull, reason: 'its own job runs');
+    expect(btn('poiPackRemove_playground-north-america').onPressed, isNotNull, reason: 'other packs stay removable');
+    // Let the job finish; Remove comes back.
+    final done = Completer<void>();
+    void onStatus() {
+      if (!_svc!.status.value.active && !done.isCompleted) done.complete();
+    }
+
+    _svc!.status.addListener(onStatus);
+    addTearDown(() => _svc!.status.removeListener(onStatus));
+    http.gate!.complete();
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (!done.isCompleted && DateTime.now().isBefore(deadline)) {
+      await tester.runAsync(() => Future.any([done.future, Future<void>.delayed(const Duration(milliseconds: 5))]));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(installed, ['playground-oceania']);
+    expect(btn('poiPackRemove_playground-oceania').onPressed, isNotNull);
+  });
+
+  testWidgets('S13: showPoiPacks opens scrolled to the POI packs section', (tester) async {
+    final many = MapCatalog(
+      regions: [
+        for (var i = 0; i < 30; i++)
+          MapCatalogRegion(
+            id: 'r$i',
+            name: 'Region $i',
+            bounds: const MapBounds(0, 0, 1, 1),
+            minZoom: 0,
+            maxZoom: 10,
+            format: 'png',
+            attribution: 'x',
+            bytes: 1000,
+            sha256: _sha,
+            parts: [MapCatalogPart(url: 'https://x/r.mbtiles', bytes: 1000, sha256: _sha)],
+          ),
+      ],
+      poiPacks: cat.poiPacks,
+    );
+    await pump(tester, many, showPoiPacks: true, size: const Size(420, 800));
+    final header = find.text('POI PACKS');
+    expect(header, findsOneWidget);
+    final y = tester.getTopLeft(header).dy;
+    expect(y, inInclusiveRange(0, 800), reason: 'the section header is on screen');
   });
 }

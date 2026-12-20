@@ -10,27 +10,11 @@ import '../services/gugik_tiles.dart';
 import '../services/map_download_service.dart';
 import '../services/offline_map_service.dart';
 import '../services/ortho_downloader.dart';
+import '../services/poi_pack_updater.dart';
 import '../services/reference_service.dart';
 import '../theme/palette.dart';
 
-/// What the POI-pack list shows for one catalogue entry: compares the entry's
-/// `updated` / `version` / `sha256` with the installed pack of the same id and,
-/// for the bundled table's pack (Europe), the built-in data ([poiPackState]).
-PoiPackState poiPackStateFor(MapCatalogPoiPack e, PoiPackRegistry reg) {
-  final cat = PoiCategory.byId(e.category);
-  if (cat == null) return PoiPackState.notInstalled;
-  InstalledPoiPack? inst;
-  for (final p in reg.installedPacks(cat)) {
-    if (p.id == e.id) inst = p;
-  }
-  final b = reg.bundledPack(cat);
-  return poiPackState(
-    catalog: (date: DateTime.tryParse(e.updated) ?? DateTime.utc(1970), version: e.version),
-    catalogSha256: e.sha256,
-    installed: inst,
-    bundled: b != null && b.packId == e.id ? b.stamp : null,
-  );
-}
+export '../services/poi_pack_updater.dart' show poiPackStateFor;
 
 /// Offline maps (phone): installed maps, the download in progress, the
 /// catalogue (map regions and POI packs), download from a link, the Polish
@@ -51,8 +35,18 @@ class OfflineMapsScreen extends StatefulWidget {
   final OfflineMapService? maps;
   final PoiPackRegistry? packs;
 
+  /// Opens scrolled to the "POI packs" section (Settings → Playgrounds →
+  /// other regions).
+  final bool showPoiPacks;
+
   const OfflineMapsScreen(
-      {super.key, required this.dayMode, this.viewBounds, this.downloads, this.maps, this.packs});
+      {super.key,
+      required this.dayMode,
+      this.viewBounds,
+      this.downloads,
+      this.maps,
+      this.packs,
+      this.showPoiPacks = false});
 
   @override
   State<OfflineMapsScreen> createState() => _OfflineMapsScreenState();
@@ -70,6 +64,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   bool _importBusy = false;
   MapBounds? _area;
   int _orthoMaxZoom = MapDownloadTuning.orthoMaxZoom;
+  final _scroll = ScrollController();
+  final _poiPacksKey = GlobalKey();
 
   @override
   void initState() {
@@ -82,6 +78,24 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     _svc.ensureLoaded().then((_) => _refresh());
     _catalog = _dl.cachedCatalog;
     _area = widget.viewBounds;
+    if (widget.showPoiPacks) WidgetsBinding.instance.addPostFrameCallback((_) => _scrollToPoiPacks());
+  }
+
+  /// Scrolls the (lazily built) list until the "POI packs" header exists,
+  /// then brings it to the top. Bounded: one viewport per frame.
+  Future<void> _scrollToPoiPacks() async {
+    for (var i = 0; i < 20 && mounted; i++) {
+      final ctx = _poiPacksKey.currentContext;
+      if (ctx != null) {
+        await Scrollable.ensureVisible(ctx);
+        return;
+      }
+      if (!_scroll.hasClients) return;
+      final pos = _scroll.position;
+      if (pos.pixels >= pos.maxScrollExtent) return;
+      _scroll.jumpTo((pos.pixels + pos.viewportDimension).clamp(0.0, pos.maxScrollExtent));
+      await WidgetsBinding.instance.endOfFrame;
+    }
   }
 
   @override
@@ -95,6 +109,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     _dl.status.removeListener(_refresh);
     _svc.revision.removeListener(_refresh);
     _packs.revision.removeListener(_refresh);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -535,8 +550,10 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
             iconButton('poiPackUpdate_${e.id}', 'Update', Icons.system_update_alt,
                 busy ? null : () => _downloadPack(e)),
           if (canRemove)
+            // Disabled while this pack's own download / update runs (the job
+            // would re-install it a moment later).
             iconButton('poiPackRemove_${e.id}', 'Remove', Icons.delete_outline,
-                () => _removePack(cat, e.id, e.name, replacesBuiltIn: isBundledPack)),
+                _packJobActive(e.id) ? null : () => _removePack(cat, e.id, e.name, replacesBuiltIn: isBundledPack)),
         ]),
       ));
     }
@@ -547,13 +564,18 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
         subtitle: Text('${cat.label} · ${_n(p.count)} places · ${formatMapBytes(p.bytes)} · data ${_ymd(p.date)}',
             style: _sub),
         trailing: iconButton('poiPackRemove_${p.id}', 'Remove', Icons.delete_outline,
-            () => _removePack(cat, p.id, p.id, replacesBuiltIn: _packs.bundledPack(cat)?.packId == p.id)),
+            _packJobActive(p.id)
+                ? null
+                : () => _removePack(cat, p.id, p.id, replacesBuiltIn: _packs.bundledPack(cat)?.packId == p.id)),
       ));
     }
     return [
-      _section('POI packs',
+      KeyedSubtree(
+        key: _poiPacksKey,
+        child: _section('POI packs',
           'Extra points of interest for the map and lists — e.g. playgrounds outside Europe (Europe is built '
           'in). Updates are checked only when you refresh the catalogue.'),
+      ),
       if (rows.isEmpty)
         ListTile(
             title: Text(
@@ -564,6 +586,13 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   }
 
   static String _ymd(DateTime d) => d.toIso8601String().substring(0, 10);
+
+  /// True while a POI-pack job for [packId] is downloading / verifying /
+  /// installing.
+  bool _packJobActive(String packId) {
+    final s = _dl.status.value;
+    return s.active && s.job?.kind == JobKind.poi && s.job?.regionId == packId;
+  }
 
   List<Widget> _orthoSection() {
     final area = _area;
@@ -621,6 +650,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: _pal.textDim)),
       ),
       body: ListView(
+        controller: _scroll,
         padding: const EdgeInsets.only(bottom: 32),
         children: [
           _section('Installed',

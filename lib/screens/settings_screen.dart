@@ -8,7 +8,9 @@ import '../services/poi_service.dart';
 import '../services/ref_updater.dart';
 import '../services/reference_service.dart';
 import '../theme/palette.dart';
+import '../widgets/activation_filter_chip.dart';
 import '../widgets/activation_transfer_section.dart';
+import '../widgets/playground_data_tile.dart';
 import 'offline_maps_screen.dart';
 
 /// App settings, reached from the Waypoints screen menu (deliberately NOT from
@@ -16,8 +18,10 @@ import 'offline_maps_screen.dart';
 /// driving).
 ///
 /// • Nearby POI categories — which categories the dashboard cycles through.
+///   With Playgrounds on: the shared "Private playgrounds" switch.
 /// • Reference data — re-download amateur-radio reference lists from the
-///   programs' official sources (the app's only network access).
+///   programs' official sources, and update the playground data from the
+///   offline-map catalogue ([PlaygroundDataTile]); network only on a tap.
 /// • Offline maps — entry to [OfflineMapsScreen] (installed maps, downloads, import).
 /// • Activations — import (ADIF log / backup), export backup, clear
 ///   ([ActivationTransferSection]).
@@ -129,9 +133,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (ok == true) _updateAll();
   }
 
-  Future<void> _openOfflineMaps() async {
-    await Navigator.push(
-        context, MaterialPageRoute(builder: (_) => OfflineMapsScreen(dayMode: widget.dayMode)));
+  Future<void> _openOfflineMaps({bool poiPacks = false}) async {
+    await Navigator.push(context,
+        MaterialPageRoute(builder: (_) => OfflineMapsScreen(dayMode: widget.dayMode, showPoiPacks: poiPacks)));
     final m = await OfflineMapService.instance.ensureLoaded();
     if (mounted) setState(() => _map = m);
   }
@@ -148,7 +152,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               : 'Shown: ${m.name}${n > 1 ? ' · $n installed' : ''}',
           style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.35)),
       trailing: Icon(Icons.chevron_right, color: _pal.textDim),
-      onTap: _openOfflineMaps,
+      onTap: () => _openOfflineMaps(),
     );
   }
 
@@ -251,7 +255,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'Long-press it to cycle through the categories enabled here; tap it to '
               'copy its coordinates. Categories without data are skipped.'),
           _section('Places'),
-          ...places.map(_categoryTile),
+          for (final c in places) ...[
+            _categoryTile(c),
+            // Same persisted setting as the map / Nearby "Private" chip.
+            if (c == PoiCategory.playground && PoiService.instance.isEnabled(c))
+              RestrictedPlaygroundsSwitchTile(dayMode: widget.dayMode),
+          ],
           _section('Amateur radio — on the air'),
           ...ham.map(_categoryTile),
           Divider(color: _pal.divider, height: 32),
@@ -270,6 +279,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   side: BorderSide(color: _pal.border), overlayColor: _pal.rippleMuted),
             ),
           ),
+          _section('Playgrounds',
+              'Europe is built into the app. Update checks the offline-map catalogue for newer '
+              'data (network only when you tap Update); other regions are POI packs in Offline maps.'),
+          PlaygroundDataTile(dayMode: widget.dayMode, onOpenPoiPacks: () => _openOfflineMaps(poiPacks: true)),
           Divider(color: _pal.divider, height: 32),
           _section('Offline maps',
               'Detailed raster maps (MBTiles) under the waypoints and POIs: download from the '

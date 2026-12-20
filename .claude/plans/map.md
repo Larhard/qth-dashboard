@@ -252,3 +252,4 @@ Hosted as a release asset under the fixed tag `offline-maps`:
 - **VPS limits (user, 2026-12-20):** 4 GB RAM, ≤ 10 GB disk, shared with other services. → Mixed hosting: VPS serves
   planner + catalogue + POI packs; offline map files default to GitHub Releases (absolute URLs). Renders PC-only.
   Refresh capped (MemoryMax 768M, CPUQuota 50%), plain Dart runner, disk budget + min-free checks, bounded retention.
+- **Settings → Playgrounds → Update (S13, 2026-12-20):** explicit tap fetches the catalogue; updates only the built-in pack id (playground-europe) and installed packs via the existing POI download path; other regions from Offline maps → POI packs.
