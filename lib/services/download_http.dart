@@ -24,6 +24,9 @@ class DownloadResponse {
   /// Raw `Content-Range` header, e.g. `bytes 100-999/1000`.
   final String? contentRange;
   final String? contentType;
+
+  /// Raw `Retry-After` header (seconds or an HTTP date), sent with 429 / 503.
+  final String? retryAfter;
   final Stream<List<int>> body;
 
   const DownloadResponse({
@@ -32,7 +35,23 @@ class DownloadResponse {
     this.contentLength,
     this.contentRange,
     this.contentType,
+    this.retryAfter,
   });
+
+  /// [retryAfter] as a delay from [now] (null when absent or unparsable;
+  /// never negative).
+  Duration? retryAfterDelay([DateTime? now]) {
+    final v = retryAfter?.trim();
+    if (v == null || v.isEmpty) return null;
+    final s = int.tryParse(v);
+    if (s != null) return Duration(seconds: s < 0 ? 0 : s);
+    try {
+      final d = HttpDate.parse(v).difference(now ?? DateTime.now());
+      return d.isNegative ? Duration.zero : d;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// Total size of the resource from `Content-Range` (`…/1000`), else null.
   int? get rangeTotal {
@@ -77,6 +96,7 @@ class IoDownloadHttp implements DownloadHttp {
       contentLength: res.contentLength < 0 ? null : res.contentLength,
       contentRange: res.headers.value(HttpHeaders.contentRangeHeader),
       contentType: res.headers.contentType?.mimeType,
+      retryAfter: res.headers.value(HttpHeaders.retryAfterHeader),
       // No bytes for idleTimeoutS → TimeoutException (the download pauses, resumable).
       body: res.timeout(const Duration(seconds: MapDownloadTuning.idleTimeoutS)),
     );

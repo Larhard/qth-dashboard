@@ -177,6 +177,12 @@ abstract final class PlannerTuning {
   /// camera stops moving — never per frame.
   static const int cameraSaveDelayMs = 600;
 
+  /// Web only (no isolates there): long data work — reference-table parse,
+  /// search-key build — runs in slices of about this many ms, yielding to the
+  /// browser in between, so no single task blocks the page long enough to
+  /// drop frames or delay input (browser "long task" threshold: 50 ms).
+  static const int webWorkSliceMs = 8;
+
   /// Start view (central Europe) when nothing is saved.
   static const double startLat = 50;
   static const double startLon = 15;
@@ -232,9 +238,17 @@ abstract final class MapDownloadTuning {
   static const int orthoMaxZoom = 17;
   static const int orthoMinZoom = 8;
 
-  /// Parallel tile requests and the polite pause after each request (ms).
+  /// Parallel tile requests (workers) and the polite pause after each request (ms).
   static const int orthoParallel = 2;
   static const int orthoDelayMs = 100;
+
+  /// Back-off after a failed tile request: [orthoBackoffBaseMs] × 2^(attempt−1),
+  /// capped at [orthoBackoffMaxS]. HTTP 429 / 503 honour `Retry-After` (same
+  /// cap) and pause EVERY worker; at most [orthoThrottleRetries] such answers
+  /// per tile before the download pauses with an error (resumable).
+  static const int orthoBackoffBaseMs = 2000;
+  static const int orthoBackoffMaxS = 60;
+  static const int orthoThrottleRetries = 6;
 
   /// Size estimate per aerial tile (JPEG 256 px; measured 6–14 kB at z15–17).
   static const int orthoAvgTileBytes = 12000;

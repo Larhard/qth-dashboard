@@ -20,6 +20,15 @@ class RefInfo {
   const RefInfo(this.origin, this.date, this.count);
 }
 
+/// What [checkImportAgainstTables] needs from the reference tables — an
+/// interface so tests can inject small fake tables. [ReferenceService] is the
+/// real implementation.
+abstract interface class RefTableLoader {
+  bool isLoaded(PoiCategory c);
+  Future<RefTable?> load(PoiCategory c);
+  void unload(PoiCategory c);
+}
+
 /// Loads and caches the amateur-radio reference tables.
 ///
 /// Two possible copies per program:
@@ -31,9 +40,10 @@ class RefInfo {
 /// copy: [RefStorage] is a stub there, so this file stays free of dart:io.
 ///
 /// Tables are loaded lazily (only categories that are actually shown) and parsed
-/// in a background isolate, so the UI never janks on SOTA's ~170k rows. Only the
+/// in a background isolate (on web, where there are none, in short time slices),
+/// so the UI never janks on SOTA's ~170k rows. Only the
 /// tables in use stay in memory (see [retainOnly]).
-class ReferenceService {
+class ReferenceService implements RefTableLoader {
   ReferenceService._();
   static final instance = ReferenceService._();
 
@@ -84,10 +94,12 @@ class ReferenceService {
   }
 
   bool hasData(PoiCategory c) => info(c) != null;
+  @override
   bool isLoaded(PoiCategory c) => _tables.containsKey(c);
   RefTable? table(PoiCategory c) => _tables[c];
 
   /// Loads (once) and returns the table for [c]; null if there's no data.
+  @override
   Future<RefTable?> load(PoiCategory c) {
     final t = _tables[c];
     if (t != null) return Future.value(t);
@@ -111,7 +123,10 @@ class ReferenceService {
         table = await _storage!.load(c.id);
       } else {
         final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
-        table = await compute(RefTable.fromBytes, bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes));
+        final bytes = bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
+        // Web has no isolates (compute() would block the page for ~1 s on
+        // SOTA): parse in short slices on the main thread instead.
+        table = kIsWeb ? await RefTable.fromBytesAsync(bytes) : await compute(RefTable.fromBytes, bytes);
       }
       if (table.isEmpty) throw const FormatException('empty table');
       _tables[c] = table;
@@ -128,6 +143,7 @@ class ReferenceService {
   }
 
   /// Frees memory for a category the user disabled.
+  @override
   void unload(PoiCategory c) => _tables.remove(c);
 
   /// Frees every loaded table except [keep]. A table costs about its file size

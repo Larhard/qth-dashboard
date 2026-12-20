@@ -134,16 +134,67 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         if (requestCode != REQUEST_PICK_FILE) return
         val pending = filePickerResult ?: return
         filePickerResult = null
-        if (resultCode == Activity.RESULT_OK && data?.data != null) {
-            try {
-                val bytes = contentResolver.openInputStream(data.data!!)?.use { it.readBytes() }
-                pending.success(bytes?.toString(Charsets.UTF_8))
-            } catch (e: Exception) {
-                pending.error("READ_ERROR", e.message, null)
-            }
+        val uri = data?.data
+        if (resultCode == Activity.RESULT_OK && uri != null) {
+            readPickedText(uri, pending)
         } else {
             pending.success(null)
         }
+    }
+
+    // ── Text file import (pickTextFile: GPX, activation .adi / .json) ─────────
+    // The picker shows any file for activation import, so the user may pick a
+    // video or a map. The size is checked first (OpenableColumns.SIZE, then a
+    // bounded read for providers that don't report it) and the file is read on
+    // a background thread: a big file never blocks the UI thread (ANR) or runs
+    // the process out of memory (which would also stop the anchor watch).
+    // Result posted on the main thread. The error message is shown to the user
+    // as is by the Dart callers ("Could not read file: <message>").
+    private fun readPickedText(uri: Uri, result: MethodChannel.Result) {
+        val main = Handler(Looper.getMainLooper())
+        val tooLarge = "The file is too large (over ${MAX_TEXT_FILE_BYTES / (1024 * 1024)} MB)."
+        Thread {
+            try {
+                var size = -1L
+                try {
+                    contentResolver.query(uri, null, null, null, null)?.use { c ->
+                        if (c.moveToFirst()) {
+                            val si = c.getColumnIndex(android.provider.OpenableColumns.SIZE)
+                            if (si >= 0 && !c.isNull(si)) size = c.getLong(si)
+                        }
+                    }
+                } catch (_: Exception) {} // size unknown: the bounded read still caps it
+                if (size > MAX_TEXT_FILE_BYTES) {
+                    main.post { result.error("TOO_LARGE", tooLarge, null) }
+                    return@Thread
+                }
+                var overCap = false
+                val bytes = contentResolver.openInputStream(uri)?.use { input ->
+                    val out = java.io.ByteArrayOutputStream(
+                        if (size in 1..MAX_TEXT_FILE_BYTES) size.toInt() else 64 * 1024)
+                    val buf = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_TEXT_FILE_BYTES) { overCap = true; break }
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                } ?: throw java.io.IOException("Cannot open the file")
+                if (overCap) {
+                    main.post { result.error("TOO_LARGE", tooLarge, null) }
+                    return@Thread
+                }
+                val text = bytes.toString(Charsets.UTF_8)
+                main.post { result.success(text) }
+            } catch (e: Throwable) { // incl. OutOfMemoryError: never crash the process
+                val msg = if (e is OutOfMemoryError) tooLarge else (e.message ?: "Cannot read the file")
+                val code = if (e is OutOfMemoryError) "TOO_LARGE" else "READ_ERROR"
+                main.post { result.error(code, msg, null) }
+            }
+        }.start()
     }
 
     // ── Pocket-lock / proximity detection ─────────────────────────────────────
@@ -527,6 +578,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     companion object {
         private const val REQUEST_PICK_FILE = 1001
         private const val REQUEST_PICK_MAP = 1002
+        // Largest text file pickTextFile reads (GPX / ADIF / JSON); bigger → TOO_LARGE.
+        private const val MAX_TEXT_FILE_BYTES = 50L * 1024 * 1024
     }
 }
 

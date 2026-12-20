@@ -71,12 +71,7 @@ class CityService {
   List<City> allForMode(CityMode mode) {
     final cached = _flat[mode];
     if (cached != null) return cached;
-    final grid = switch (mode) {
-      CityMode.large => _largeGrid,
-      CityMode.precise => _preciseGrid,
-      CityMode.detailed => _detailedGrid,
-      CityMode.port => _portGrid,
-    };
+    final grid = _gridOf(mode);
     final all = List<City>.unmodifiable([for (final cell in grid.values) ...cell]);
     if (all.isNotEmpty) _flat[mode] = all;
     return all;
@@ -86,46 +81,64 @@ class CityService {
 
   // ── Loading ────────────────────────────────────────────────────────────────
 
+  /// Phone start-up: the large list (awaited), then the other lists in the
+  /// background — ready before the user first taps.
   Future<void> load() async {
     if (loaded) return;
-    try {
-      _largeGrid = _buildGrid(await _parseTsv('assets/cities.tsv'));
-      loaded = true;
-      // Load larger datasets in background — ready before the user first taps.
-      _loadPrecise();
-      _loadDetailed();
-      _loadPorts();
-    } catch (_) {
-      loaded = false;
-    }
+    if (!await loadMode(CityMode.large)) return;
+    loadMode(CityMode.precise);
+    loadMode(CityMode.detailed);
+    loadMode(CityMode.port);
   }
 
-  Future<void> _loadPrecise() async {
-    try {
-      if (_preciseGrid.isEmpty) {
-        _preciseGrid = _buildGrid(await _parseTsv('assets/cities_precise.tsv'));
+  static String _asset(CityMode m) => switch (m) {
+        CityMode.large => 'assets/cities.tsv',
+        CityMode.precise => 'assets/cities_precise.tsv',
+        CityMode.detailed => 'assets/cities_detailed.tsv',
+        CityMode.port => 'assets/ports.tsv',
+      };
+
+  final Map<CityMode, Future<bool>> _modeLoads = {};
+
+  /// Loads only [mode]'s list (once) — the web planner parses a list on the
+  /// main thread, so it loads just the modes whose chips are on. Concurrent
+  /// callers share one load. Completes with false if the list could not be
+  /// read; a failed load is not remembered, so the next call retries.
+  Future<bool> loadMode(CityMode mode) {
+    if (_gridOf(mode).isNotEmpty) return Future.value(true);
+    return _modeLoads[mode] ??= () async {
+      try {
+        final grid = _buildGrid(await _parseTsv(_asset(mode)));
+        switch (mode) {
+          case CityMode.large:
+            _largeGrid = grid;
+            loaded = true;
+          case CityMode.precise:
+            _preciseGrid = grid;
+          case CityMode.detailed:
+            _detailedGrid = grid;
+          case CityMode.port:
+            _portGrid = grid;
+        }
+        return true;
+      } catch (_) {
+        _modeLoads.remove(mode); // retry on the next call
+        return false;
       }
-    } catch (_) {}
+    }();
   }
 
-  Future<void> _loadDetailed() async {
-    try {
-      if (_detailedGrid.isEmpty) {
-        _detailedGrid = _buildGrid(await _parseTsv('assets/cities_detailed.tsv'));
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _loadPorts() async {
-    try {
-      if (_portGrid.isEmpty) {
-        _portGrid = _buildGrid(await _parseTsv('assets/ports.tsv'));
-      }
-    } catch (_) {}
-  }
+  Map<int, List<City>> _gridOf(CityMode mode) => switch (mode) {
+        CityMode.large => _largeGrid,
+        CityMode.precise => _preciseGrid,
+        CityMode.detailed => _detailedGrid,
+        CityMode.port => _portGrid,
+      };
 
   static Future<List<City>> _parseTsv(String asset) async {
-    final raw = await rootBundle.loadString(asset);
+    // rootBundle.loadString caches the String for the app's lifetime; this
+    // file is parsed once, so skip the cache.
+    final raw = await rootBundle.loadString(asset, cache: false);
     final lines = raw.split('\n');
     final cities = <City>[];
     for (var i = 1; i < lines.length; i++) {

@@ -39,12 +39,27 @@ class SensorLifecycle {
   );
 
   // ── Compass ────────────────────────────────────────────────────────────────
+  bool _compassStarted = false;
+
   void startCompass() {
+    _compassStarted = true;
     _compassSub ??= FlutterCompass.events?.listen(onCompass);
   }
 
-  void pauseCompass() => _compassSub?.pause();
-  void resumeCompass() => _compassSub?.resume();
+  /// Stops compass events. Cancels (not `pause`s) the subscription: the compass
+  /// is a broadcast EventChannel stream, so a paused subscription keeps the
+  /// native sensor registered and BUFFERS every event until resumed. Cancelling
+  /// the last listener unregisters the sensor.
+  void pauseCompass() {
+    _compassSub?.cancel();
+    _compassSub = null;
+  }
+
+  /// Restarts compass events after [pauseCompass] — only if [startCompass] ran
+  /// (e.g. not before the location permission was granted).
+  void resumeCompass() {
+    if (_compassStarted) _compassSub ??= FlutterCompass.events?.listen(onCompass);
+  }
 
   // ── 1 Hz tick ────────────────────────────────────────────────────────────────
   void ensureTimer() => _timer ??= Timer.periodic(_tick, (_) => onTick());

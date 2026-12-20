@@ -264,14 +264,20 @@ class MapDownloadService {
     _running = true;
     _cancelRequested = false;
     _deleteOnStop = false;
-    final dir = await _workDir();
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    await _store.write(jobKey, job.toJson());
-    status.value = DownloadStatus(job: job, phase: DownloadPhase.downloading, done: job.doneHint, total: job.totalHint);
-    _http = _httpFactory();
+    // Everything after `_running = true` is inside the try, so a failure here
+    // (work dir, storage) can never leave downloads blocked until a restart.
     try {
+      status.value =
+          DownloadStatus(job: job, phase: DownloadPhase.downloading, done: job.doneHint, total: job.totalHint);
+      final dir = await _workDir();
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      await _store.write(jobKey, job.toJson());
+      _http = _httpFactory();
       await _checkSpace(job, dir);
       final path = job.kind == JobKind.ortho ? await _runOrtho(job, dir) : await _runFile(job, dir);
+      // A Pause / Cancel during the last verification is honoured here, not
+      // after the map is already installed.
+      if (_cancelRequested) throw const DownloadCancelled();
       status.value = status.value.copyWith(phase: DownloadPhase.installing);
       final info = await _install(path,
           displayName: job.name, fallbackAttribution: job.attribution.isEmpty ? null : job.attribution);
@@ -297,8 +303,12 @@ class MapDownloadService {
       throw MapDownloadException(e.message);
     } catch (e) {
       final msg = e is MapDownloadException ? e.message : (e is OrthoDownloadException ? e.message : networkMessage(e));
-      await _store.write(jobKey, job.toJson());
-      status.value = status.value.copyWith(phase: DownloadPhase.failed, error: msg, bytesPerSec: 0);
+      status.value = status.value.job == job
+          ? status.value.copyWith(phase: DownloadPhase.failed, error: msg, bytesPerSec: 0)
+          : DownloadStatus(job: job, phase: DownloadPhase.failed, error: msg);
+      try {
+        await _store.write(jobKey, job.toJson());
+      } catch (_) {} // storage itself failing must not hide the real error
       throw MapDownloadException(msg);
     } finally {
       _http?.close();
@@ -353,7 +363,7 @@ class MapDownloadService {
     if (plan == null) throw const MapDownloadException('The area is outside the aerial photo coverage (Poland).');
     final path = '${dir.path}/${job.key}.mbtiles';
     _speed.reset();
-    await downloadOrtho(
+    final r = await downloadOrtho(
       plan: plan,
       path: path,
       http: _http!,
@@ -367,6 +377,11 @@ class MapDownloadService {
       },
     );
     if (_cancelRequested) throw const DownloadCancelled();
+    if (r.inFile == 0) {
+      // Every tile was skipped (sea / outside the imagery): an empty map must
+      // not be installed and made active. Nothing to resume → files deleted.
+      throw const OfflineMapException('No aerial photo tiles were received for this area.');
+    }
     return path;
   }
 
@@ -473,9 +488,13 @@ Future<int> downloadToFile({
     file.deleteSync();
     throw const MapDownloadException('The server sent an unexpected range — tap Resume to start again.');
   } else if (res.statusCode == 416 && have > 0) {
-    // Range not satisfiable: the file is complete (unknown size) or the remote changed.
+    // Range not satisfiable. With an unknown size, a local file as long as the
+    // remote one (or a server that does not say) is complete. With a known
+    // size the local file is short here (complete files returned above), so a
+    // 416 means the remote changed — never return a short file as done.
     await res.cancel();
-    if (expectedBytes == 0 || res.rangeTotal == have) return have;
+    final remote = res.rangeTotal;
+    if (expectedBytes == 0 && (remote == null || remote == have)) return have;
     file.deleteSync();
     throw const MapDownloadException('The file on the server changed — tap Resume to start it again.');
   } else {
@@ -484,9 +503,10 @@ Future<int> downloadToFile({
         ? 'File not found on the server (HTTP 404).'
         : 'The server answered HTTP ${res.statusCode}.');
   }
-  if (expectedBytes > 0 && res.rangeTotal != null && res.rangeTotal != expectedBytes) {
+  final remoteSize = res.rangeTotal ?? (res.statusCode == 200 ? res.contentLength : null);
+  if (expectedBytes > 0 && remoteSize != null && remoteSize != expectedBytes) {
     await res.cancel();
-    throw MapDownloadException('Size mismatch: the server has ${res.rangeTotal} bytes, expected $expectedBytes.');
+    throw MapDownloadException('Size mismatch: the server has $remoteSize bytes, expected $expectedBytes.');
   }
 
   final sink = file.openWrite(mode: mode);
@@ -509,8 +529,11 @@ Future<int> downloadToFile({
     await sink.close();
   }
   if (cancelled) throw const DownloadCancelled();
-  if (expectedBytes > 0 && have != expectedBytes) {
-    throw MapDownloadException('Connection closed early ($have of $expectedBytes bytes) — tap Resume.');
+  // Unknown expected size: the response's own size (Content-Range total /
+  // Content-Length) still tells a truncated body from a complete one.
+  final want = expectedBytes > 0 ? expectedBytes : total;
+  if (want > 0 && have != want) {
+    throw MapDownloadException('Connection closed early ($have of $want bytes) — tap Resume.');
   }
   return have;
 }
@@ -571,9 +594,12 @@ Future<File> runFileJob({
 
   // Reconcile the output with the persisted count (a crash may have stopped
   // an append half-way: the part file is only deleted after the count is saved).
+  // A link of unknown size has parts[0].bytes == 0: its learned size lives in
+  // job.bytes ([DownloadJob.partBytes]) — else a Resume after a failed install
+  // would truncate the finished file to 0.
   var expected = 0;
-  for (var i = 0; i < job.appended; i++) {
-    expected += parts[i].bytes;
+  for (var i = 0; i < job.appended && i < parts.length; i++) {
+    expected += job.partBytes(i);
   }
   final outLen = out.existsSync() ? out.lengthSync() : 0;
   if (outLen > expected && job.appended > 0) {
@@ -688,12 +714,19 @@ class DownloadJob {
     this.maxZoom,
   });
 
+  /// Size of part [i]: its catalogue size, or for a single-part link of
+  /// unknown size the size learned when it finished ([bytes]).
+  int partBytes(int i) {
+    final b = parts[i].bytes;
+    return b > 0 || parts.length != 1 ? b : bytes;
+  }
+
   /// Bytes (region / link) or tiles (ortho) done when (re)starting.
   int get doneHint {
     if (kind == JobKind.ortho) return done;
     var s = 0;
     for (var i = 0; i < appended && i < parts.length; i++) {
-      s += parts[i].bytes;
+      s += partBytes(i);
     }
     return s;
   }

@@ -106,15 +106,49 @@ class OrthoDownloadException implements Exception {
   String toString() => message;
 }
 
+/// Back-off before retry [attempt] (1-based): base × 2^(attempt−1), capped.
+/// A server's `Retry-After` ([retryAfter]) wins when longer, also capped.
+Duration orthoBackoff(int attempt, {Duration? retryAfter}) {
+  const cap = Duration(seconds: MapDownloadTuning.orthoBackoffMaxS);
+  final exp = MapDownloadTuning.orthoBackoffBaseMs * (1 << (attempt - 1).clamp(0, 16));
+  var d = Duration(milliseconds: exp);
+  if (retryAfter != null && retryAfter > d) d = retryAfter;
+  return d > cap ? cap : d;
+}
+
+/// The server asked us to slow down (HTTP 429 / 503).
+class _Throttled implements Exception {
+  final int status;
+  final Duration? retryAfter;
+  const _Throttled(this.status, this.retryAfter);
+  @override
+  String toString() => 'HTTP $status';
+}
+
+Future<void> _defaultSleep(Duration d) => Future<void>.delayed(d);
+
 /// Downloads a [plan] into the MBTiles at [path] (created or resumed: tiles
 /// already in the file are skipped). [OrthoPlan.overCap] plans are refused.
 ///
+/// Usage terms (Geoportal.gov.pl / GUGiK ORTOFOTOMAPA WMTS), verified
+/// 2026-12-19: the service's GetCapabilities declares AccessConstraints
+/// "brak ograniczeń" (no restrictions); the Geoportal Regulamin §3 ust. 2
+/// requires citing the source — hence [GugikOrtho.attribution] in the file's
+/// metadata, shown on the map. No published rate limit, so we stay polite:
 /// [MapDownloadTuning.orthoParallel] workers, each pausing
-/// [MapDownloadTuning.orthoDelayMs] after a request (polite to the server).
+/// [MapDownloadTuning.orthoDelayMs] after a request, a per-job tile cap
+/// ([MapDownloadTuning.orthoMaxTiles]), exponential back-off on failures and,
+/// on HTTP 429 / 503, a pause of ALL workers honouring `Retry-After`
+/// ([orthoBackoff]).
+///
 /// Answers that are not JPEG (the server sends an XML ExceptionReport outside
-/// its coverage) are skipped, not stored. [onProgress] gets (tiles handled,
-/// total, bytes received). [isCancelled] is checked between tiles.
-Future<({int stored, int skipped})> downloadOrtho({
+/// its coverage) are skipped, not stored; so is a 404. [onProgress] gets
+/// (tiles handled, total, bytes received). [isCancelled] is checked between
+/// tiles and during back-off. [sleep] is a test seam.
+///
+/// Returns the tiles stored by this run, the tiles skipped, and [inFile]: the
+/// tiles now in the file (including those from earlier runs).
+Future<({int stored, int skipped, int inFile})> downloadOrtho({
   required OrthoPlan plan,
   required String path,
   required DownloadHttp http,
@@ -122,6 +156,7 @@ Future<({int stored, int skipped})> downloadOrtho({
   required bool Function() isCancelled,
   int delayMs = MapDownloadTuning.orthoDelayMs,
   String Function(int z, int x, int y) urlOf = GugikOrtho.tileUrl,
+  Future<void> Function(Duration) sleep = _defaultSleep,
 }) async {
   if (plan.overCap) {
     throw OrthoDownloadException('Too many tiles (${plan.tileCount} > ${MapDownloadTuning.orthoMaxTiles}).');
@@ -143,6 +178,21 @@ Future<({int stored, int skipped})> downloadOrtho({
     final it = plan.tiles().iterator;
     Object? failure;
 
+    // Shared "nobody requests before this" (set by a 429 / 503) — every worker
+    // honours it, so a throttled server gets a real pause, not the other worker.
+    final clock = Stopwatch()..start();
+    var notBeforeMs = 0;
+
+    // Sleeps [d] in short slices so Pause / Cancel stay responsive.
+    Future<void> wait(Duration d) async {
+      var left = d.inMilliseconds;
+      while (left > 0 && !isCancelled()) {
+        final step = left > 500 ? 500 : left;
+        await sleep(Duration(milliseconds: step));
+        left -= step;
+      }
+    }
+
     Future<void> worker() async {
       while (failure == null && !isCancelled()) {
         if (!it.moveNext()) return; // single-threaded event loop: no race
@@ -152,7 +202,11 @@ Future<({int stored, int skipped})> downloadOrtho({
           continue;
         }
         Uint8List? data;
-        for (var attempt = 1; data == null; attempt++) {
+        var errors = 0, throttles = 0;
+        while (data == null) {
+          final hold = notBeforeMs - clock.elapsedMilliseconds;
+          if (hold > 0) await wait(Duration(milliseconds: hold));
+          if (isCancelled() || failure != null) return;
           try {
             final res = await http.get(Uri.parse(urlOf(z, x, y)));
             final b = BytesBuilder(copy: false);
@@ -160,6 +214,9 @@ Future<({int stored, int skipped})> downloadOrtho({
               b.add(c);
             }
             if (res.statusCode == 404) break; // no tile here
+            if (res.statusCode == 429 || res.statusCode == 503) {
+              throw _Throttled(res.statusCode, res.retryAfterDelay());
+            }
             if (res.statusCode != 200) throw HttpException('HTTP ${res.statusCode}');
             data = b.takeBytes();
             bytes += data.length;
@@ -167,13 +224,23 @@ Future<({int stored, int skipped})> downloadOrtho({
               data = null;
               break; // outside the imagery
             }
-          } catch (e) {
-            if (attempt >= MapDownloadTuning.orthoRetries) {
+          } on _Throttled catch (e) {
+            if (++throttles >= MapDownloadTuning.orthoThrottleRetries) {
               failure = e;
               return;
             }
+            final until = clock.elapsedMilliseconds + orthoBackoff(throttles, retryAfter: e.retryAfter).inMilliseconds;
+            if (until > notBeforeMs) notBeforeMs = until;
+            continue;
+          } catch (e) {
+            if (++errors >= MapDownloadTuning.orthoRetries) {
+              failure = e;
+              return;
+            }
+            await wait(orthoBackoff(errors));
+            continue;
           }
-          if (delayMs > 0) await Future<void>.delayed(Duration(milliseconds: delayMs));
+          if (delayMs > 0) await sleep(Duration(milliseconds: delayMs));
         }
         if (data != null) {
           w.put(z, x, y, data);
@@ -187,13 +254,17 @@ Future<({int stored, int skipped})> downloadOrtho({
     }
 
     await Future.wait([for (var i = 0; i < MapDownloadTuning.orthoParallel; i++) worker()]);
-    if (failure != null) {
-      throw OrthoDownloadException(failure is SocketException || failure is TimeoutException
-          ? 'Network problem — check the connection and resume.'
-          : 'Download stopped: $failure');
+    final f = failure;
+    if (f != null) {
+      throw OrthoDownloadException(switch (f) {
+        SocketException() || TimeoutException() => 'Network problem — check the connection and resume.',
+        _Throttled(:final status) =>
+          'The aerial photo server is busy (HTTP $status) — try again later with Resume.',
+        _ => 'Download stopped: $f',
+      });
     }
     onProgress(done, total, bytes);
-    return (stored: stored, skipped: skipped);
+    return (stored: stored, skipped: skipped, inFile: have.length + stored);
   } finally {
     w.close();
   }

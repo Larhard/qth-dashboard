@@ -21,6 +21,11 @@ class CityDetailSheet extends StatelessWidget {
   final CoordFormat coordFormat;
   final LocatorType locatorType;
 
+  /// Extra empty space after the last row for an action floating over the
+  /// sheet (see [RefDetailSheet.bottomInset]); the system navigation-bar inset
+  /// is always added on top.
+  final double bottomInset;
+
   const CityDetailSheet({
     required this.nc,
     required this.dayMode,
@@ -28,6 +33,7 @@ class CityDetailSheet extends StatelessWidget {
     required this.speedUnit,
     required this.coordFormat,
     required this.locatorType,
+    this.bottomInset = 0,
   });
 
   bool get _isPort => nc.city.portType.isNotEmpty;
@@ -365,7 +371,7 @@ class CityDetailSheet extends StatelessWidget {
           Expanded(
             child: ListView(
               controller: ctrl,
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 32),
+              padding: EdgeInsets.fromLTRB(20, 0, 20, 32 + bottomInset + MediaQuery.paddingOf(ctx).bottom),
               children: [
                 // Header — long-press copies the name
                 GestureDetector(

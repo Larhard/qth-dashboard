@@ -72,3 +72,9 @@
 - F3 phone screens + theme: main.dart theme, new lib/theme/material_theme.dart (shared full Palette ColorScheme), planner_app.dart theme only, home_screen.dart, map_screen.dart, nearby_poi_screen.dart, ref_detail_sheet.dart, planner/poi_details.dart → U1, U5, U6, U3, U4, U7, U8, B1, B2/P10, B3, P11 call, docs wording for O2 (docs/offline-maps.md, data_licences.dart, CONSTITUTION, README).
 - F4 web data perf: lib/refdata/ref_table.dart, reference_service.dart, city_service.dart, activation_transfer.dart, planner/planner_data.dart, planner_search.dart (+ tests incl. T6) → P6, P7, P8, C9, T4.
 - Overlord: P1 (release scripts, ABI split).
+
+## tester (2026-12-20)
+- Green: analyze (only the pre-existing flutter_lints include warning), 410 tests ×2 no flakes, APK 81.4 MB (before ARM-only change), web build 98 MB (canvaskit 37.6 MB, assets 58 MB), web-safety import graph clean, browser smoke OK (tiles, chips, clusters, legend, JO90 search).
+- X1 → F4: web startup fetches ALL refs TSVs (~37 MB) + all city lists — should fetch only enabled chips.
+- X2 low: ActivationJudge sweep test 13.3 s → trim (later).
+- X3 low: flutter_lints missing from dev_dependencies (pre-existing on master) — offer to fix.

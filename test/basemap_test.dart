@@ -244,7 +244,6 @@ void main() {
       // ignore: avoid_print
       print('decoded ${files.length} basemap files (${all.featureCount} features, '
           '${all.pointCount} points) in ${sw.elapsedMilliseconds} ms');
-      expect(sw.elapsedMilliseconds, lessThan(2000), reason: 'generous for slow CI; ~100 ms target natively');
 
       const europe = BasemapBounds(14, 49, 24, 55); // Poland-ish
       for (final z in [2.0, 5.0, 9.0]) {

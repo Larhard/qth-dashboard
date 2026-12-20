@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/activation_log.dart';
 import '../models/poi_category.dart';
 import '../services/activation_service.dart';
+import '../theme/material_theme.dart';
 import '../theme/palette.dart';
 
 /// "Your activations" block of the reference detail sheet (phone + web
@@ -182,50 +183,12 @@ class _RefActivationBlockState extends State<RefActivationBlock> {
   }
 }
 
-/// Theme for the activation date picker: every colour from [Palette] (night:
-/// strict pure red on black — nothing from Material's default scheme leaks).
+/// Theme for the activation date picker: the shared Palette theme
+/// ([paletteTheme]) on the sheet surface (night: strict pure red on black —
+/// nothing from Material's default scheme leaks).
 ThemeData activationPickerTheme(Palette p) {
-  final scheme = ColorScheme(
-    brightness: Brightness.dark,
-    primary: p.nav,
-    onPrimary: Colors.black,
-    primaryContainer: p.nav,
-    onPrimaryContainer: Colors.black,
-    secondary: p.nav,
-    onSecondary: Colors.black,
-    secondaryContainer: p.sheetBg,
-    onSecondaryContainer: p.textPrimary,
-    tertiary: p.nav,
-    onTertiary: Colors.black,
-    tertiaryContainer: p.sheetBg,
-    onTertiaryContainer: p.textPrimary,
-    error: p.emergency,
-    onError: Colors.black,
-    errorContainer: p.sheetBg,
-    onErrorContainer: p.emergency,
-    surface: p.sheetBg,
-    onSurface: p.textPrimary,
-    onSurfaceVariant: p.textSecondary,
-    surfaceDim: p.sheetBg,
-    surfaceBright: p.sheetBg,
-    surfaceContainerLowest: p.sheetBg,
-    surfaceContainerLow: p.sheetBg,
-    surfaceContainer: p.sheetBg,
-    surfaceContainerHigh: p.sheetBg,
-    surfaceContainerHighest: p.sheetBg,
-    outline: p.border,
-    outlineVariant: p.divider,
-    shadow: Colors.black,
-    scrim: Colors.black,
-    inverseSurface: p.textPrimary,
-    onInverseSurface: Colors.black,
-    inversePrimary: p.nav,
-    surfaceTint: Colors.transparent,
-  );
-  final base = ThemeData.from(colorScheme: scheme, useMaterial3: true);
+  final base = paletteTheme(p, surface: p.sheetBg);
   return base.copyWith(
-    textTheme: base.textTheme.apply(bodyColor: p.textPrimary, displayColor: p.textPrimary),
-    dialogTheme: DialogThemeData(backgroundColor: p.sheetBg, surfaceTintColor: Colors.transparent),
     datePickerTheme: DatePickerThemeData(
       backgroundColor: p.sheetBg,
       surfaceTintColor: Colors.transparent,

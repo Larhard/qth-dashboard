@@ -29,6 +29,15 @@ class RefDetailSheet extends StatelessWidget {
   final CoordFormat coordFormat;
   final LocatorType locatorType;
 
+  /// Extra empty space after the last row, for an action button floating over
+  /// the bottom of the sheet (e.g. "Navigate here") so it never covers the
+  /// sheet's own rows or buttons. Use [floatingActionInset]. The system
+  /// navigation-bar inset is always added on top (edge-to-edge screens).
+  final double bottomInset;
+
+  /// [bottomInset] that clears one floating 40 dp button at 16 dp from the edge.
+  static const double floatingActionInset = 72;
+
   const RefDetailSheet({
     super.key,
     required this.hit,
@@ -37,6 +46,7 @@ class RefDetailSheet extends StatelessWidget {
     required this.speedUnit,
     required this.coordFormat,
     required this.locatorType,
+    this.bottomInset = 0,
   });
 
   void _copy(BuildContext ctx, String text) {
@@ -109,7 +119,7 @@ class RefDetailSheet extends StatelessWidget {
         ),
         child: ListView(
           controller: ctrl,
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 32),
+          padding: EdgeInsets.fromLTRB(20, 10, 20, 32 + bottomInset + MediaQuery.paddingOf(ctx).bottom),
           children: [
             Center(
               child: Container(width: 36, height: 4,

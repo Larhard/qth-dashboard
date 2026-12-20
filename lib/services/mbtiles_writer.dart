@@ -14,6 +14,13 @@ import '../models/map_catalog.dart' show MapBounds;
 ///
 /// Re-opening an existing file keeps its tiles, so an interrupted download
 /// resumes by skipping the tiles already present ([has] / [existing]).
+///
+/// While open the database runs in WAL mode with `synchronous=NORMAL` (one
+/// cheap append per batch instead of rollback-journal fsyncs; a crash loses at
+/// most the last batch, which a resume downloads again). [close] checkpoints
+/// and switches back to `journal_mode=DELETE`, so the finished file is a single
+/// self-contained database — no `-wal` / `-shm` sidecars — that can be moved,
+/// installed and opened read-only.
 class MbtilesWriter {
   final Database _db;
   late final PreparedStatement _put;
@@ -22,6 +29,8 @@ class MbtilesWriter {
   final int batch;
 
   MbtilesWriter._(this._db, this.batch) {
+    _db.execute('PRAGMA journal_mode=WAL');
+    _db.execute('PRAGMA synchronous=NORMAL');
     _db.execute('CREATE TABLE IF NOT EXISTS metadata (name TEXT, value TEXT)');
     _db.execute('CREATE UNIQUE INDEX IF NOT EXISTS metadata_name ON metadata (name)');
     _db.execute('CREATE TABLE IF NOT EXISTS tiles '
@@ -91,11 +100,20 @@ class MbtilesWriter {
     _pending = 0;
   }
 
-  /// Commits pending tiles and closes the file.
+  /// Commits pending tiles, folds the WAL back into the file and closes it.
   void close() {
-    _flush();
-    _put.close();
-    _has.close();
-    _db.close();
+    try {
+      _flush();
+    } finally {
+      _put.close();
+      _has.close();
+      try {
+        _db.execute('PRAGMA wal_checkpoint(TRUNCATE)');
+        _db.execute('PRAGMA journal_mode=DELETE'); // removes -wal / -shm
+      } catch (_) {
+        // Best effort: SQLite also checkpoints when the last connection closes.
+      }
+      _db.close();
+    }
   }
 }

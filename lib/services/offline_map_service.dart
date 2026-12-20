@@ -61,9 +61,42 @@ class OfflineMapService {
   String? pathOf(OfflineMapInfo? m) => m == null || _dir == null ? null : '${_dir!.path}/${m.fileName}';
 
   /// Reads the persisted list and checks the files are still there.
-  /// Lazy (first map / settings visit) so app start pays nothing.
+  /// Lazy (first map / settings visit) so app start pays nothing. Concurrent
+  /// callers share one load (an install never races the orphan clean-up).
   Future<OfflineMapInfo?> ensureLoaded() async {
     if (_loaded) return info;
+    final f = _loading ??= _load();
+    try {
+      return await f;
+    } finally {
+      if (identical(_loading, f)) _loading = null;
+    }
+  }
+
+  Future<OfflineMapInfo?>? _loading;
+
+  /// Installed map files and their SQLite sidecars (`-wal`, `-shm`, `-journal`).
+  static final _mapFileName = RegExp(r'^(map_.*\.mbtiles)(-wal|-shm|-journal)?$');
+
+  /// Deletes files left by a kill at a bad moment: a map moved in but never
+  /// listed (install interrupted before it was saved) and a stale `import.tmp`.
+  /// Runs once per load, before any install can start (installs await the load).
+  void _deleteOrphans(Iterable<OfflineMapInfo> listed) {
+    final dir = _dir!;
+    if (!dir.existsSync()) return;
+    final keep = {for (final m in listed) m.fileName};
+    for (final f in dir.listSync().whereType<File>()) {
+      final n = f.uri.pathSegments.last;
+      final m = _mapFileName.firstMatch(n);
+      if (n == 'import.tmp' || (m != null && !keep.contains(m[1]))) {
+        try {
+          f.deleteSync();
+        } catch (_) {}
+      }
+    }
+  }
+
+  Future<OfflineMapInfo?> _load() async {
     _dir ??= Directory('${(await getApplicationSupportDirectory()).path}/$_dirName');
     final list = <OfflineMapInfo>[];
     var dirty = false;
@@ -78,6 +111,7 @@ class OfflineMapService {
     }
     final before = list.length;
     list.removeWhere((m) => !File('${_dir!.path}/${m.fileName}').existsSync());
+    _deleteOrphans(list);
     _maps
       ..clear()
       ..addAll(list);
@@ -211,6 +245,7 @@ class OfflineMapService {
   @visibleForTesting
   void resetForTest() {
     _loaded = false;
+    _loading = null;
     _maps.clear();
     _active = null;
   }
@@ -304,7 +339,8 @@ String formatBytes(int b) {
 }
 
 /// Raw facts read from an MBTiles file: the metadata table as strings plus the
-/// keys `_hasTiles` ('1' if a `tiles` table/view exists), `_tileMagic` (hex of
+/// keys `_hasTiles` ('1' if a `tiles` table/view exists), `_anyTile` ('1' if it
+/// has at least one row, only when `_hasTiles`), `_tileMagic` (hex of
 /// the first bytes of one tile, only when `format` is missing) and
 /// `_minZoom`/`_maxZoom` from the tiles (only when the metadata lacks them).
 ///
@@ -324,6 +360,7 @@ Map<String, String> readMbtilesMetadata(String path) {
     final hasTiles = db.select("SELECT 1 FROM sqlite_master WHERE name = 'tiles'").isNotEmpty;
     out['_hasTiles'] = hasTiles ? '1' : '0';
     if (hasTiles) {
+      out['_anyTile'] = db.select('SELECT 1 FROM tiles LIMIT 1').isEmpty ? '0' : '1';
       if (!out.containsKey('format')) {
         final r = db.select('SELECT substr(tile_data, 1, 12) AS head FROM tiles LIMIT 1');
         final head = r.isEmpty ? null : r.first['head'];
@@ -367,7 +404,7 @@ String? normaliseFormat(String? f) => switch (f?.trim().toLowerCase()) {
 
 /// Validates facts from [readMbtilesMetadata]. Throws [FormatException] with a
 /// user-facing message for vector (pbf) files, unknown formats or files
-/// without tiles.
+/// without tiles (no table, or an empty one).
 OfflineMapInfo validateMbtiles(
   Map<String, String> meta, {
   required String fileName,
@@ -376,6 +413,9 @@ OfflineMapInfo validateMbtiles(
 }) {
   if (meta['_hasTiles'] != '1') {
     throw const FormatException('This file has no map tiles — is it an MBTiles file?');
+  }
+  if (meta['_anyTile'] == '0') {
+    throw const FormatException('This map file is empty — it contains no tiles.');
   }
   final format = normaliseFormat(meta['format']) ??
       (meta['_tileMagic'] == null ? null : sniffTileFormat(meta['_tileMagic']!));

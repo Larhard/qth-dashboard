@@ -84,7 +84,11 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
         size.width, size.height - 140);
   }
 
-  void _snack(String msg) => ScaffoldMessenger.of(context)
+  void _snack(String msg) => _snackTo(ScaffoldMessenger.of(context), msg);
+
+  /// Shows [msg] on [m] — captured BEFORE a long await, so the outcome of a
+  /// download still shows (on the previous screen) after the user left this one.
+  void _snackTo(ScaffoldMessengerState m, String msg) => m
     ..clearSnackBars()
     ..showSnackBar(SnackBar(
       content: Text(msg, style: TextStyle(color: _pal.textSecondary, fontSize: 13)),
@@ -112,13 +116,15 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
 
   /// Runs a download; reports the outcome. Errors also stay on the status card.
   Future<void> _run(Future<OfflineMapInfo?> Function() start) async {
+    // The download can take minutes; the screen may be gone when it ends.
+    final messenger = ScaffoldMessenger.of(context);
     try {
       final m = await start();
-      if (m != null) _snack('Offline map installed: ${m.name}');
+      if (m != null) _snackTo(messenger, 'Offline map installed: ${m.name}');
     } on MapDownloadException catch (e) {
-      _snack(e.message);
+      _snackTo(messenger, e.message);
     } catch (e) {
-      _snack('Download failed — $e');
+      _snackTo(messenger, 'Download failed — $e');
     }
   }
 
@@ -146,6 +152,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
             'and resumed; keep the app open while it runs.', 'Download')) {
       return;
     }
+    if (!mounted) return;
     await _run(() => _dl.startRegion(r));
   }
 
@@ -161,12 +168,12 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
         action: 'Save',
       ),
     ).then((v) => v?.first);
-    if (url == null) return;
+    if (url == null || !mounted) return;
     try {
       await _dl.setCustomCatalogUrl(url);
-      setState(() => _catalog = null);
+      if (mounted) setState(() => _catalog = null);
     } on MapDownloadException catch (e) {
-      _snack(e.message);
+      if (mounted) _snack(e.message);
     }
   }
 
@@ -185,7 +192,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
         action: 'Download',
       ),
     );
-    if (v == null) return;
+    if (v == null || !mounted) return;
     await _run(() => _dl.startLink(v[0], sha256: v[1]));
   }
 
@@ -196,7 +203,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
         'Download ${_n(plan.tileCount)} tiles (~${formatMapBytes(plan.estimatedBytes)})?',
         'Aerial photo of the shown area, zoom ${plan.minZoom}–${plan.maxZoom}, from Geoportal.gov.pl '
             '(GUGiK). Wi-Fi recommended; keep the app open while it runs.',
-        'Download')) {
+        'Download') || !mounted) {
       return;
     }
     await _run(() => _dl.startOrtho(plan));
@@ -206,13 +213,14 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
 
   Future<void> _import() async {
     setState(() => _importBusy = true);
+    final messenger = ScaffoldMessenger.of(context);
     try {
       final m = await _svc.import();
-      if (m != null) _snack('Offline map installed: ${m.name}');
+      if (m != null) _snackTo(messenger, 'Offline map installed: ${m.name}');
     } on OfflineMapException catch (e) {
-      _snack(e.message);
+      _snackTo(messenger, e.message);
     } catch (e) {
-      _snack('Import failed — $e');
+      _snackTo(messenger, 'Import failed — $e');
     } finally {
       if (mounted) setState(() => _importBusy = false);
     }
@@ -220,11 +228,13 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
 
   Future<void> _remove(OfflineMapInfo m) async {
     if (!await _confirm('Remove offline map?',
-        'Deletes "${m.name}" (${m.sizeText}) from the phone. The basic world map stays.', 'Remove')) {
+        'Deletes "${m.name}" (${m.sizeText}) from the phone. The basic world map stays.', 'Remove') ||
+        !mounted) {
       return;
     }
+    final messenger = ScaffoldMessenger.of(context);
     await _svc.remove(m.fileName);
-    _snack('Offline map removed');
+    _snackTo(messenger, 'Offline map removed');
   }
 
   // ── UI ──────────────────────────────────────────────────────────────────────
@@ -317,6 +327,9 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
       DownloadPhase.idle => '',
     };
     final running = _dl.isRunning;
+    // Checking / installing can't be stopped half-way (the file is being
+    // hashed or moved): Pause / Cancel are disabled, not silently ignored.
+    final locked = s.phase == DownloadPhase.verifying || s.phase == DownloadPhase.installing;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
       child: DecoratedBox(
@@ -334,19 +347,24 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
             Text(line, style: _sub),
             Row(mainAxisAlignment: MainAxisAlignment.end, children: [
               if (running)
-                TextButton(onPressed: _dl.pause, child: Text('Pause', style: TextStyle(color: _pal.textSecondary)))
+                TextButton(
+                    onPressed: locked ? null : _dl.pause,
+                    child: Text('Pause', style: TextStyle(color: locked ? _pal.textFaint : _pal.textSecondary)))
               else if (s.resumable)
                 TextButton(
                     onPressed: () => _run(_dl.resume),
                     child: Text('Resume', style: TextStyle(color: _pal.textPrimary))),
               if (s.phase != DownloadPhase.done)
                 TextButton(
-                  onPressed: () async {
-                    if (await _confirm('Cancel the download?', 'The partly downloaded data is deleted.', 'Delete')) {
-                      await _dl.cancel();
-                    }
-                  },
-                  child: Text('Cancel', style: TextStyle(color: _pal.textDim)),
+                  onPressed: locked
+                      ? null
+                      : () async {
+                          if (await _confirm(
+                              'Cancel the download?', 'The partly downloaded data is deleted.', 'Delete')) {
+                            await _dl.cancel();
+                          }
+                        },
+                  child: Text('Cancel', style: TextStyle(color: locked ? _pal.textFaint : _pal.textDim)),
                 )
               else
                 TextButton(

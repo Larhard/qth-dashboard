@@ -17,6 +17,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../config/tuning.dart';
 import '../models/ham_ref.dart';
 import '../utils/geo_utils.dart';
 
@@ -44,28 +45,53 @@ class RefTable {
   HamRef row(int i) =>
       HamRef.fromTsv(utf8.decode(Uint8List.sublistView(_data, _start[i], _end[i]), allowMalformed: true))!;
 
+  /// Raw UTF-8 bytes of the file (read-only). Row i is
+  /// `rawBytes[rowStart(i) .. rowEnd(i))`, without the line break. For
+  /// allocation-free scans over the columns (e.g. the planner's search keys).
+  Uint8List get rawBytes => _data;
+  int rowStart(int i) => _start[i];
+  int rowEnd(int i) => _end[i];
+
   /// Rows whose reference code (first column, verbatim) is in [refs], ascending.
   /// One pass over the raw bytes with no per-row allocation: each row's code
   /// is hashed in place and compared byte-wise only on a hash match.
-  Int32List rowsWithRefs(Set<String> refs) {
+  Int32List rowsWithRefs(Set<String> refs) => _rowsWithRefs(refs, false);
+
+  /// [rowsWithRefs] ignoring ASCII letter case ("llro-0156" matches
+  /// "LLRO-0156"; non-ASCII bytes must match exactly). Same single pass, no
+  /// per-row allocation: bytes are folded while hashing / comparing.
+  Int32List rowsWithRefsIgnoreCase(Set<String> refs) => _rowsWithRefs(refs, true);
+
+  Int32List _rowsWithRefs(Set<String> refs, bool fold) {
     if (refs.isEmpty || isEmpty) return Int32List(0);
     final byHash = <int, List<Uint8List>>{};
     for (final r in refs) {
       final b = utf8.encode(r);
-      (byHash[_hashBytes(b, 0, b.length)] ??= []).add(b);
+      if (fold) {
+        for (var k = 0; k < b.length; k++) {
+          b[k] = _upper(b[k]);
+        }
+      }
+      (byHash[_hashBytes(b, 0, b.length, false)] ??= []).add(b);
     }
     final out = <int>[];
     for (var i = 0; i < length; i++) {
       final s = _start[i], e = _end[i];
       final t = _indexOf(_data, 0x09, s, e);
       final end = t < 0 ? e : t;
-      final cands = byHash[_hashBytes(_data, s, end)];
+      final cands = byHash[_hashBytes(_data, s, end, fold)];
       if (cands == null) continue;
       for (final c in cands) {
         if (c.length != end - s) continue;
         var k = 0;
-        while (k < c.length && _data[s + k] == c[k]) {
-          k++;
+        if (fold) {
+          while (k < c.length && _upper(_data[s + k]) == c[k]) {
+            k++;
+          }
+        } else {
+          while (k < c.length && _data[s + k] == c[k]) {
+            k++;
+          }
         }
         if (k == c.length) {
           out.add(i);
@@ -76,12 +102,16 @@ class RefTable {
     return Int32List.fromList(out);
   }
 
-  /// FNV-1a over bytes [from, to), 26-bit so the product stays exact in a JS
-  /// double (same result on VM and web).
-  static int _hashBytes(Uint8List b, int from, int to) {
+  /// ASCII upper case of one byte (others unchanged).
+  static int _upper(int c) => c >= 0x61 && c <= 0x7A ? c - 0x20 : c;
+
+  /// FNV-1a over bytes [from, to) (ASCII-upper-cased first when [fold]),
+  /// 26-bit so the product stays exact in a JS double (same result on VM and
+  /// web).
+  static int _hashBytes(Uint8List b, int from, int to, bool fold) {
     var h = 0x811C9DC5 & 0x3FFFFFF;
     for (var i = from; i < to; i++) {
-      h = ((h ^ b[i]) * 0x01000193) & 0x3FFFFFF;
+      h = ((h ^ (fold ? _upper(b[i]) : b[i])) * 0x01000193) & 0x3FFFFFF;
     }
     return h;
   }
@@ -91,59 +121,23 @@ class RefTable {
 
   /// Builds a table from the UTF-8 bytes of a normalized reference file.
   /// The table keeps [bytes]; don't modify them afterwards.
-  factory RefTable.fromBytes(Uint8List bytes) {
-    const nl = 0x0A, cr = 0x0D, tab = 0x09, hash = 0x23;
-    RefFileHeader? header;
-    // Rows ≈ bytes / 60 for every current program; the lists grow if needed.
-    var cap = bytes.length ~/ 40 + 16, n = 0;
-    var starts = Int32List(cap), ends = Int32List(cap);
-    var la = Float64List(cap), lo = Float64List(cap);
+  factory RefTable.fromBytes(Uint8List bytes) => (_Builder(bytes)..run(null)).table();
 
-    var pos = 0;
-    final len = bytes.length;
-    while (pos < len) {
-      var eol = pos;
-      while (eol < len && bytes[eol] != nl) {
-        eol++;
-      }
-      final next = eol + 1;
-      if (eol > pos && bytes[eol - 1] == cr) eol--;
-      if (eol == pos) {
-        pos = next;
-        continue;
-      }
-      if (bytes[pos] == hash) {
-        header ??= RefFileHeader.parse(utf8.decode(Uint8List.sublistView(bytes, pos, eol), allowMalformed: true));
-        pos = next;
-        continue;
-      }
-      // Columns: ref, name, lat, lon, … — only the coordinates are parsed now.
-      final t1 = _indexOf(bytes, tab, pos, eol);
-      final t2 = t1 < 0 ? -1 : _indexOf(bytes, tab, t1 + 1, eol);
-      final t3 = t2 < 0 ? -1 : _indexOf(bytes, tab, t2 + 1, eol);
-      if (t3 >= 0) {
-        final t4 = _indexOf(bytes, tab, t3 + 1, eol);
-        final lat = _parseNum(bytes, t2 + 1, t3);
-        final lon = _parseNum(bytes, t3 + 1, t4 < 0 ? eol : t4);
-        if (lat != null && lon != null) {
-          if (n == cap) {
-            cap *= 2;
-            starts = _grow(starts, cap);
-            ends = _grow(ends, cap);
-            la = _growF(la, cap);
-            lo = _growF(lo, cap);
-          }
-          starts[n] = pos;
-          ends[n] = eol;
-          la[n] = lat;
-          lo[n] = lon;
-          n++;
-        }
-      }
-      pos = next;
+  /// [fromBytes] for the web, where there are no isolates: the same work cut
+  /// into slices of about [sliceMs], yielding to the event loop between them,
+  /// so the page keeps painting and taking input while SOTA (~1 s of work in
+  /// a browser) loads. The result is identical to [fromBytes].
+  static Future<RefTable> fromBytesAsync(Uint8List bytes,
+      {int sliceMs = PlannerTuning.webWorkSliceMs}) async {
+    final b = _Builder(bytes);
+    final sw = Stopwatch()..start();
+    final budgetUs = sliceMs * 1000;
+    bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
+    while (!b.run(timeUp)) {
+      await Future<void>.delayed(Duration.zero);
+      sw.reset();
     }
-    return RefTable._build(bytes, Int32List.sublistView(starts, 0, n), Int32List.sublistView(ends, 0, n),
-        Float64List.sublistView(la, 0, n), Float64List.sublistView(lo, 0, n), header);
+    return b.table();
   }
 
   /// For tests: a table from already-split rows and their coordinates.
@@ -157,27 +151,7 @@ class RefTable {
       ends[i] = b.length;
       b.addByte(0x0A);
     }
-    return RefTable._build(b.takeBytes(), starts, ends, lats, lons, header);
-  }
-
-  static RefTable _build(Uint8List data, Int32List starts, Int32List ends, Float64List lats,
-      Float64List lons, RefFileHeader? header) {
-    // Two-pass bucket fill: count per cell, then place indices — no growable lists.
-    final keys = Int32List(lats.length);
-    final counts = <int, int>{};
-    for (var i = 0; i < lats.length; i++) {
-      final k = keys[i] = _key(_latBin(lats[i]), _lonBin(lons[i]));
-      counts[k] = (counts[k] ?? 0) + 1;
-    }
-    final grid = {for (final e in counts.entries) e.key: Int32List(e.value)};
-    final fill = <int, int>{};
-    for (var i = 0; i < keys.length; i++) {
-      final k = keys[i];
-      final at = fill[k] ?? 0;
-      grid[k]![at] = i;
-      fill[k] = at + 1;
-    }
-    return RefTable._(data, starts, ends, lats, lons, grid, header);
+    return (_Builder.columns(b.takeBytes(), starts, ends, lats, lons, header)..run(null)).table();
   }
 
   static int _indexOf(Uint8List b, int byte, int from, int to) {
@@ -310,5 +284,123 @@ class RefTable {
         (index: i, distKm: haversineKm(lat, lon, lats[i], lons[i])),
     ]..sort((a, b) => a.distKm.compareTo(b.distKm));
     return all.sublist(0, math.min(k, all.length));
+  }
+}
+
+/// Incremental construction of a [RefTable]: parse the rows (coordinates in
+/// place), then bucket them into the grid (count per cell, then place). [run]
+/// can stop between rows and resume, which is what lets [RefTable.fromBytesAsync]
+/// time-slice the work; [RefTable.fromBytes] runs it in one go.
+class _Builder {
+  _Builder(this.bytes) {
+    // Rows ≈ bytes / 60 for every current program; the lists grow if needed.
+    _cap = bytes.length ~/ 40 + 16;
+    _starts = Int32List(_cap);
+    _ends = Int32List(_cap);
+    _la = Float64List(_cap);
+    _lo = Float64List(_cap);
+  }
+
+  _Builder.columns(this.bytes, Int32List starts, Int32List ends, Float64List lats, Float64List lons,
+      this._header) {
+    _starts = starts;
+    _ends = ends;
+    _la = lats;
+    _lo = lons;
+    _n = _cap = lats.length;
+    _phase = 1;
+  }
+
+  final Uint8List bytes;
+  RefFileHeader? _header;
+  late int _cap;
+  late Int32List _starts, _ends;
+  late Float64List _la, _lo;
+  int _n = 0;
+  int _phase = 0; // 0 parse rows · 1 count cells · 2 place rows · 3 done
+  int _pos = 0; // phase 0: byte offset of the next line
+  int _i = 0; // phases 1–2: next row
+  Int32List _keys = Int32List(0);
+  final Map<int, int> _counts = {};
+  final Map<int, int> _fill = {};
+  final Map<int, Int32List> _grid = {};
+
+  /// Works until done (true) or until [timeUp] — asked every 256 rows —
+  /// returns true (false: call again to continue).
+  bool run(bool Function()? timeUp) {
+    var tick = 0;
+    bool stop() => timeUp != null && (++tick & 255) == 0 && timeUp();
+    if (_phase == 0) {
+      const nl = 0x0A, cr = 0x0D, tab = 0x09, hash = 0x23;
+      final b = bytes, len = b.length;
+      while (_pos < len) {
+        if (stop()) return false;
+        final pos = _pos;
+        var eol = pos;
+        while (eol < len && b[eol] != nl) {
+          eol++;
+        }
+        _pos = eol + 1;
+        if (eol > pos && b[eol - 1] == cr) eol--;
+        if (eol == pos) continue;
+        if (b[pos] == hash) {
+          _header ??= RefFileHeader.parse(utf8.decode(Uint8List.sublistView(b, pos, eol), allowMalformed: true));
+          continue;
+        }
+        // Columns: ref, name, lat, lon, … — only the coordinates are parsed now.
+        final t1 = RefTable._indexOf(b, tab, pos, eol);
+        final t2 = t1 < 0 ? -1 : RefTable._indexOf(b, tab, t1 + 1, eol);
+        final t3 = t2 < 0 ? -1 : RefTable._indexOf(b, tab, t2 + 1, eol);
+        if (t3 < 0) continue;
+        final t4 = RefTable._indexOf(b, tab, t3 + 1, eol);
+        final lat = RefTable._parseNum(b, t2 + 1, t3);
+        final lon = RefTable._parseNum(b, t3 + 1, t4 < 0 ? eol : t4);
+        if (lat == null || lon == null) continue;
+        if (_n == _cap) {
+          _cap *= 2;
+          _starts = RefTable._grow(_starts, _cap);
+          _ends = RefTable._grow(_ends, _cap);
+          _la = RefTable._growF(_la, _cap);
+          _lo = RefTable._growF(_lo, _cap);
+        }
+        _starts[_n] = pos;
+        _ends[_n] = eol;
+        _la[_n] = lat;
+        _lo[_n] = lon;
+        _n++;
+      }
+      _phase = 1;
+    }
+    if (_phase == 1) {
+      // Two-pass bucket fill: count per cell, then place indices — no growable lists.
+      if (_keys.length != _n) _keys = Int32List(_n);
+      for (; _i < _n; _i++) {
+        if (stop()) return false;
+        final k = _keys[_i] = RefTable._key(RefTable._latBin(_la[_i]), RefTable._lonBin(_lo[_i]));
+        _counts[k] = (_counts[k] ?? 0) + 1;
+      }
+      for (final e in _counts.entries) {
+        _grid[e.key] = Int32List(e.value);
+      }
+      _phase = 2;
+      _i = 0;
+    }
+    if (_phase == 2) {
+      for (; _i < _n; _i++) {
+        if (stop()) return false;
+        final k = _keys[_i];
+        final at = _fill[k] ?? 0;
+        _grid[k]![at] = _i;
+        _fill[k] = at + 1;
+      }
+      _phase = 3;
+    }
+    return true;
+  }
+
+  RefTable table() {
+    assert(_phase == 3);
+    return RefTable._(bytes, Int32List.sublistView(_starts, 0, _n), Int32List.sublistView(_ends, 0, _n),
+        Float64List.sublistView(_la, 0, _n), Float64List.sublistView(_lo, 0, _n), _grid, _header);
   }
 }

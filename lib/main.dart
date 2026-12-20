@@ -3,6 +3,8 @@ import 'utils/units.dart';
 import 'package:flutter/services.dart' show SystemChrome, SystemUiMode;
 import 'package:get_storage/get_storage.dart';
 import 'screens/home_screen.dart';
+import 'theme/material_theme.dart';
+import 'widgets/covered_route_aware.dart';
 import 'services/data_licence_registry.dart';
 import 'services/activation_service.dart';
 import 'services/city_service.dart';
@@ -56,61 +58,15 @@ class _QthHelperAppState extends State<QthHelperApp> {
 
   @override
   Widget build(BuildContext context) {
-    final p = Palette.of(_dayMode);
     return MaterialApp(
       title: 'QTH Dashboard',
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark().copyWith(
-        scaffoldBackgroundColor: Colors.black,
-        // Disable M3 scroll-under surface tint (turns AppBars grey on scroll).
-        appBarTheme: const AppBarTheme(
-          backgroundColor: Colors.black,
-          scrolledUnderElevation: 0,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-        ),
-        bottomSheetTheme: const BottomSheetThemeData(
-          backgroundColor: Colors.black,
-          surfaceTintColor: Colors.transparent,
-          elevation: 0,
-        ),
-        colorScheme: const ColorScheme.dark(
-          surface: Colors.black,
-          surfaceTint: Colors.transparent,
-        ),
-        // Ink ripple / tap highlight — default white causes a grey flash in
-        // night mode.  Use palette colours so every InkWell stays on-theme.
-        splashColor:     p.rippleMuted.withValues(alpha: 0.22),
-        highlightColor:  p.pick(kDFg3, kN1).withValues(alpha: 0.10),
-        // TabBar overlay specifically — overlayColor takes precedence over
-        // splashColor inside a TabBar so we set it explicitly as well.
-        tabBarTheme: TabBarThemeData(
-          overlayColor: WidgetStateProperty.resolveWith((states) {
-            if (states.contains(WidgetState.pressed)) {
-              return p.rippleMuted.withValues(alpha: 0.22);
-            }
-            if (states.contains(WidgetState.hovered)) {
-              return p.rippleMuted.withValues(alpha: 0.10);
-            }
-            return Colors.transparent;
-          }),
-        ),
-        // Tooltips: mode-aware so day and night each get the correct palette.
-        //   Day  — matches snackbars: dark charcoal bg (kDSnackBg) + near-white text (kDFg1)
-        //   Night — no greys allowed: near-black red bg (kNBg) + primary red text (kN1)
-        tooltipTheme: TooltipThemeData(
-          decoration: BoxDecoration(
-            color: p.snackBg,
-            borderRadius: BorderRadius.circular(4),
-          ),
-          textStyle: TextStyle(
-            color: p.pick(kDFg1, kN1),
-            fontSize: 12,
-            fontWeight: FontWeight.w400,
-          ),
-          waitDuration: const Duration(milliseconds: 600),
-        ),
-      ),
+      // Full Palette scheme (lib/theme/material_theme.dart): no M3 purple /
+      // white defaults leak into buttons, chips, text selection or the licence
+      // page at night.
+      theme: paletteTheme(Palette.of(_dayMode)),
+      // HomeScreen pauses its compass / UI refresh while a page covers it.
+      navigatorObservers: [appRouteObserver],
       home: const HomeScreen(),
     );
   }

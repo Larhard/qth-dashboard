@@ -35,6 +35,7 @@ import '../services/poi_service.dart';
 import '../services/reference_service.dart';
 import '../widgets/city_detail_sheet.dart';
 import '../widgets/anchor_alarm_overlay.dart';
+import '../widgets/covered_route_aware.dart';
 import 'debug_screen.dart';
 import 'waypoints_screen.dart';
 
@@ -48,7 +49,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen>
-    with WidgetsBindingObserver, TickerProviderStateMixin {
+    with WidgetsBindingObserver, TickerProviderStateMixin, CoveredRouteAware<HomeScreen> {
   // ── Constants ───────────────────────────────────────────────────────────
   // Tunable values live in lib/config/tuning.dart; these are local aliases so
   // call sites stay terse.  Adjust the value in tuning.dart, not here.
@@ -381,7 +382,9 @@ class _HomeScreenState extends State<HomeScreen>
           OverlayController.instance.enabled;
 
       if (keepAlive) {
-        // Compass + 1 Hz tick stay running so the overlay/anchor keep updating.
+        // Compass + 1 Hz tick stay running so the overlay/anchor keep updating
+        // (the compass is restarted if a page on top had stopped it).
+        _sensors.resumeCompass();
         _sensors.ensureTimer();
         _sensors.startBackgroundGps(); // foreground-service backed GPS
       } else {
@@ -395,7 +398,8 @@ class _HomeScreenState extends State<HomeScreen>
       // Hide the overlay while the dashboard itself is in front (idempotent —
       // call whenever the feature is enabled, regardless of locally-tracked state).
       if (OverlayController.instance.enabled) OverlayController.instance.hide();
-      _sensors.resumeCompass();
+      // Compass only while the dashboard is visible (a page on top stops it).
+      covered ? _sensors.pauseCompass() : _sensors.resumeCompass();
       _checkPocketLockOnResume();
       _sensors.ensureTimer();
       _sensors.startForegroundGps();
@@ -408,6 +412,25 @@ class _HomeScreenState extends State<HomeScreen>
       // notification).  Without this the overlay would wait for the next tick.
       if (AnchorService.instance.isActive) AnchorService.instance.refresh();
     }
+  }
+
+  // ── Covered by another page (map, waypoints, settings…) ───────────────────
+  // The dashboard stays mounted underneath. Its display refreshes (compass,
+  // stale tick, fixes) would schedule frames — with the map on top that means
+  // re-rasterising the map up to 10×/s for nothing. While covered: the compass
+  // is stopped and display refreshes skip setState ([refresh]); the GPS stream,
+  // anchor forwarding / keep-alive, display caches and LivePosition.publish
+  // (which the map follows) are untouched. Uncovering restarts the compass
+  // and rebuilds once.
+  @override
+  void onCovered() {
+    if (_screenOn) _sensors.pauseCompass();
+  }
+
+  @override
+  void onUncovered() {
+    if (_screenOn) _sensors.resumeCompass();
+    _gpsStaleSeconds = DateTime.now().difference(_lastGpsFix).inSeconds;
   }
 
   void _requestImmediateGpsFix() {
@@ -424,7 +447,7 @@ class _HomeScreenState extends State<HomeScreen>
       _gpsClockOffset = pos.timestamp.difference(DateTime.now());
       AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy);
       LivePosition.publish(pos); // screens on top (map) follow the dashboard's fixes
-      setState(() {
+      refresh(() {
         _position = pos;
         _gpsStaleSeconds = 0;
       });
@@ -436,7 +459,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted) return;
     final sec = DateTime.now().difference(_lastGpsFix).inSeconds;
     // Conditional rebuild: only when the stale counter actually changes.
-    if (sec != _gpsStaleSeconds) setState(() => _gpsStaleSeconds = sec);
+    if (sec != _gpsStaleSeconds) refresh(() => _gpsStaleSeconds = sec);
 
     // Keep the floating overlay fresh (cheap; only when shown).
     _pushOverlay();
@@ -501,7 +524,7 @@ class _HomeScreenState extends State<HomeScreen>
       final wrapped = delta > 180 ? 360 - delta : delta; // handle 359°→1° wrap
       if (wrapped >= DisplayTuning.compassRedrawMinDeltaDeg) {
         _lastRenderedCompassHeading = corrected;
-        setState(() {});
+        refresh();
       }
     }
   }
@@ -573,9 +596,9 @@ class _HomeScreenState extends State<HomeScreen>
     if (needsCity) {
       _lastCityCalcPos = pos;
       final poi = PoiService.instance.nearest(pos.latitude, pos.longitude);
-      setState(() { _position = pos; _nearestPoi = poi; });
+      refresh(() { _position = pos; _nearestPoi = poi; });
     } else {
-      setState(() => _position = pos);
+      refresh(() => _position = pos);
     }
   }
 
@@ -851,7 +874,7 @@ class _HomeScreenState extends State<HomeScreen>
     final pos = _position;
     if (pos == null || !mounted) return;
     final poi = PoiService.instance.nearest(pos.latitude, pos.longitude);
-    setState(() => _nearestPoi = poi);
+    refresh(() => _nearestPoi = poi); // tables load / unload under the map too
   }
 
   void _copyToClipboard(String text) {
