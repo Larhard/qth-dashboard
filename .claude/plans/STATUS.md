@@ -69,3 +69,4 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 ## 2026-12-20 build
 - 1.5.0+23 (3065b9b): release APK arm+arm64 71.0 MB (67.7 MiB), web build 116 MB (local CanvasKit). Retro running. Pending user: publish offline-maps release (3.4 GB), merge/history cleanup.
 - 2026-12-20: retro proposals applied (user approved all); feature/map history cleaned (48 MB .playgrounds_cache removed; backup branch backup/feature-map-before-cleanup); merged to master locally (fast-forward, not pushed); APK published dist/qth_dashboard-v1.5.0+23.apk. Offline maps upload: in progress.
+- S13 (running): bigger map dots (3.5 → ~5 px), Private playgrounds toggle on dashboard POI selection, Settings 'Update' for playgrounds via catalogue pack, Remove disabled during own download. Work on feature/map (fast-forwarded to master).
