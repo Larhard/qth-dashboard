@@ -50,6 +50,13 @@ void main() {
     expect(find.text('No offline map installed'), findsOneWidget);
     expect(find.textContaining('tiles · about'), findsOneWidget);
 
+    // Night mode: the "Max zoom" dropdown arrow is drawn pure red, not Flutter's default white.
+    final arrow = find.descendant(of: find.byType(DropdownButton<int>), matching: find.byIcon(Icons.arrow_drop_down));
+    expect(arrow, findsOneWidget);
+    final c = IconTheme.of(tester.element(arrow)).color!;
+    expect(((c.r * 255).round() > 0, (c.g * 255).round(), (c.b * 255).round()), (true, 0, 0),
+        reason: 'dropdown arrow must be pure red at night, got $c');
+
     await tester.tap(find.text('Load catalogue'));
     await tester.pumpAndSettle();
     expect(net.calls, 1);

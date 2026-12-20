@@ -625,6 +625,9 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
               dropdownColor: _pal.sheetBg,
               style: TextStyle(color: _pal.textPrimary),
               underline: Container(height: 1, color: _pal.border),
+              // Without these the arrow keeps Flutter's default (white at night).
+              iconEnabledColor: _pal.textSecondary,
+              iconDisabledColor: _pal.textFaint,
               items: [
                 for (var z = 12; z <= MapDownloadTuning.orthoMaxZoom; z++)
                   DropdownMenuItem(value: z, child: Text('$z')),
