@@ -178,38 +178,6 @@ void main() {
     expect(http.requests.where((u) => u == url(tiles.first)), hasLength(MapDownloadTuning.orthoThrottleRetries));
   });
 
-  test('Pause during a back-off stops promptly', () async {
-    final http = _ScriptHttp();
-    for (final t in tiles) {
-      http.script[url(t)] = [const _Answer(429, [], '60')];
-    }
-    final slept = <Duration>[];
-    var cancelled = false;
-    final r = await run(http, freshPath(), slept: slept, isCancelled: () => cancelled);
-    // run() never cancels by itself here — so cancel from the sleep hook instead.
-    expect(r.stored, 0);
-    slept.clear();
-    final http2 = _ScriptHttp();
-    for (final t in tiles) {
-      http2.script[url(t)] = [const _Answer(429, [], '60')];
-    }
-    await downloadOrtho(
-      plan: plan,
-      path: freshPath(),
-      http: http2,
-      delayMs: 0,
-      urlOf: (z, x, y) => url((z, x, y)),
-      onProgress: (a, b, c) {},
-      isCancelled: () => cancelled,
-      sleep: (d) async {
-        slept.add(d);
-        if (slept.length == 2) cancelled = true;
-      },
-    );
-    expect(sum(slept), lessThan(const Duration(seconds: 2)));
-    expect(http2.requests, hasLength(1));
-  }, skip: 'replaced below');
-
   test('Pause during a back-off stops promptly (no failure, few slices)', () async {
     final http = _ScriptHttp();
     for (final t in tiles) {

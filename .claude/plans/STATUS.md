@@ -25,14 +25,14 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S8 | Per-reference program links + web-safe detail sheet (`lib/refdata/ref_links.dart`) | done (implementer report) |
 | S5 | Web planner (`lib/main_planner.dart`, `lib/planner/`, web/, reference_service web split, camera restore) | done, verified (36 planner tests; web + APK build per report) |
 | S7 | PC tooling for offline map files (QGIS-in-Docker; `scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | done, verified (12 tests; Kasprowy sample looked at) |
-| R1 | Render pl-mountains (`make_region.sh pl-mountains`, log dist/offline-maps/pl-mountains.log) | **failed (exit 4)** — investigate |
+| R1 | Render pl-mountains (`make_region.sh pl-mountains`, log dist/offline-maps/pl-mountains.log) | **stopped**: Docker Desktop stopped at 03:01 during the Czech OSM download (Poland extract 2.1 GB done + md5 OK, cached in volume). Re-run the same command once Docker runs; downloads resume. |
 | S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | done, verified (47 tests) |
 | S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density (36 px) / label halo | done, verified (58 tests); desktop cell size not tuned by eye yet |
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto; several maps, one active) | done, verified (51 tests; APK 81.2 MB per report) |
 | S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | done, verified |
 | P2 | Planner: GUGiK aerial layer + activation import/export + licences page | done, verified |
 | T/R | Tester + 6 reviewers on master..feature/map | done — findings in .claude/plans/review-findings.md |
-| F1–F4 | Fix slices (see review-findings.md 'Fix slices') | **in progress** — interrupted by usage limit 2026-12-20, partial work committed; resume agents |
+| F1–F4 | Fix slices (see review-findings.md 'Fix slices') | **in progress** — interrupted by usage limit 2026-12-20, partial work committed (f4b41af); agents resumed |
 | D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
 
 ## Next steps (in order)
