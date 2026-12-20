@@ -389,7 +389,7 @@ curl -sI https://qth.example.org/ | grep -i content-security-policy
 | symptom | cause / fix |
 |---|---|
 | Planner stays on "Loading QTH Planner…" | Open the browser console. "Refused to … because it violates the Content Security Policy": a build that loads CanvasKit from `www.gstatic.com` (deploy with `--local-canvaskit`, the default of the deploy scripts), or an inline-script hash missing from `script-src` (the deploy script prints the hash to add; edit `web/index.html` → new hash). |
-| `canvaskit.wasm` served as `application/octet-stream` | Very old `mime.types`: add `application/wasm wasm;` to the `types` block in `qth.conf`. |
+| Browser console: *Failed to execute 'compile' on 'WebAssembly': Incorrect response MIME type* (`canvaskit.wasm` served as `application/octet-stream`) | The server runs an older `qth.conf`. Since 1.7 the file sets `application/wasm` itself (nginx 1.18 on Ubuntu 22.04 / Debian 11 lacks it in `mime.types`): install the current `qth.conf` (§2.4), `nginx -t`, reload, then hard-refresh the page. If another server (not this nginx) serves the planner, map `.wasm` to `application/wasm` there. |
 | Phone: "No catalogue published at this address yet (HTTP 404)" | Wrong address, or `catalog.json` not uploaded (`ls /home/qth/maps`). |
 | Phone: "checksum mismatch" for a part | The file on the server differs from the catalogue: re-run the upload with `--verify`; never overwrite files under `v/` (caches keep the old one), publish to a new `v/<date>/` instead. |
 | `206` missing, always `200` | Something in front (CDN / proxy) strips Range, or gzip was enabled for `/maps/`: keep `gzip off` there. |

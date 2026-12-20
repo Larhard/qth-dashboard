@@ -32,3 +32,6 @@ Add every new class of real finding. Each real finding gets a regression test.
 
 ## Shared settings
 - A screen that caches a value derived from a shared setting (e.g. the dashboard's nearest playground vs the Private toggle) must re-query when the setting changes elsewhere.
+
+## Hosting
+- Test server configs on the OLDEST supported distro packages (nginx 1.18: Ubuntu 22.04 / Debian 11), not only the latest image — e.g. its mime.types lacks .wasm.
