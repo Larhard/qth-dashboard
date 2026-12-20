@@ -235,10 +235,18 @@ abstract final class PhoneMapTuning {
 /// lib/services/ortho_downloader.dart, lib/screens/offline_maps_screen.dart).
 /// Network only on an explicit tap.
 abstract final class MapDownloadTuning {
-  /// Default catalogue (contract in .claude/plans/map.md, docs/offline-maps.md).
-  /// The user may override it with a custom URL in Offline maps.
-  static const String catalogUrl =
+  /// Catalogue used when the build does not set one (GitHub release "offline-maps").
+  static const String defaultCatalogUrl =
       'https://github.com/Larhard/qth-dashboard/releases/download/offline-maps/catalog.json';
+
+  /// Build-time override: `--dart-define=QTH_CATALOG_URL=https://…/catalog.json`
+  /// (e.g. a self-hosted server, docs/hosting.md). Empty = not set.
+  static const String catalogUrlOverride = String.fromEnvironment('QTH_CATALOG_URL');
+
+  /// Default catalogue (contract in .claude/plans/map.md, docs/offline-maps.md):
+  /// [catalogUrlOverride] if the build set one, else [defaultCatalogUrl].
+  /// The user may still override it with a custom URL in Offline maps.
+  static const String catalogUrl = catalogUrlOverride == '' ? defaultCatalogUrl : catalogUrlOverride;
 
   /// User-Agent of every map download (catalogue, region files, aerial tiles).
   static const String userAgent = 'QTH-Dashboard offline-map downloader (+https://github.com/Larhard/qth-dashboard)';

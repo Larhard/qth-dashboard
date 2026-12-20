@@ -100,6 +100,8 @@ const kDMota  = Color(0xFFFFAB91); // brick           — mills
 const kDSiota = Color(0xFFC5E1A5); // grain green     — silos
 const kDArlhs = Color(0xFFFFF176); // beacon yellow   — lighthouses (ARLHS)
 const kDWlota = Color(0xFFE6EE9C); // pale lime       — lighthouses (WLOTA)
+// Everyday places
+const kDPlay  = Color(0xFFFF9100); // slide orange    — playgrounds (OSM)
 
 // Shelter-quality "good" tier — mid green between kDGps and kDTrk (port info)
 const kDShelterGood = Color(0xFF9CCC65);
@@ -214,6 +216,7 @@ class Palette {
         PoiCategory.siota        => kDSiota,
         PoiCategory.arlhs        => kDArlhs,
         PoiCategory.wlota        => kDWlota,
+        PoiCategory.playground   => kDPlay,
       };
 
   // Sub-text keeps each city tier's established companion colour; ham programs

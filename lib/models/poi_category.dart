@@ -6,7 +6,11 @@
 /// `config/ref_sources.dart`.
 library;
 
-enum PoiKind { city, port, reference }
+/// [amenity]: everyday places from a bundled table (playgrounds) — loaded
+/// like a program's reference table (ReferenceService / RefTable) but NOT an
+/// award program: no activations, no "Update via network", not in
+/// [PoiCategory.references].
+enum PoiKind { city, port, reference, amenity }
 
 enum PoiCategory {
   // ── Places ─────────────────────────────────────────────────────────────────
@@ -32,7 +36,13 @@ enum PoiCategory {
   mota('mota', 'MOTA — Mills', 'MOTA', PoiKind.reference),
   siota('siota', 'SiOTA — Silos (VK)', 'SIOTA', PoiKind.reference),
   arlhs('arlhs', 'ARLHS — Lighthouses', 'ARLHS', PoiKind.reference),
-  wlota('wlota', 'WLOTA — Lighthouses', 'WLOTA', PoiKind.reference);
+  wlota('wlota', 'WLOTA — Lighthouses', 'WLOTA', PoiKind.reference),
+
+  // ── Everyday places (bundled tables, not award programs) ───────────────────
+  /// OpenStreetMap `leisure=playground`. Europe is bundled; the rest of the
+  /// world comes as downloadable POI packs merged into the same table
+  /// (see `docs/playgrounds.md`).
+  playground('playground', 'Playgrounds', 'PLAY', PoiKind.amenity);
 
   /// Stable id — used for persistence, asset file names, and the build tool.
   final String id;
@@ -45,6 +55,14 @@ enum PoiCategory {
 
   bool get isReference => kind == PoiKind.reference;
 
+  /// Data comes from a [RefTable] loaded by ReferenceService (programs and
+  /// amenities such as playgrounds) rather than the city / port lists.
+  bool get hasRefTable => kind == PoiKind.reference || kind == PoiKind.amenity;
+
+  /// The table can be extended by downloadable POI packs (offline-map
+  /// catalogue entries of kind "poi"), merged with the bundled file.
+  bool get supportsPacks => this == playground;
+
   static PoiCategory? byId(String id) {
     for (final c in values) {
       if (c.id == id) return c;
@@ -54,4 +72,8 @@ enum PoiCategory {
 
   static List<PoiCategory> get references =>
       values.where((c) => c.isReference).toList(growable: false);
+
+  /// Every category backed by a reference-format table ([hasRefTable]).
+  static List<PoiCategory> get tableBacked =>
+      values.where((c) => c.hasRefTable).toList(growable: false);
 }
