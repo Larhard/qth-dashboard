@@ -100,3 +100,11 @@
 - T2-12 [low] importResultText / userSummary branches.
 - T2-13 [low, uncertain] reference_service.dart:180-186 pack load throwing hides bundled table → fall back to bundled-only.
 - (out of lane) deploy scripts: shellcheck + dry-run checks.
+### Offline / licences (reviewer-offline)
+- O2-1 [medium] fetch_playgrounds.dart:672,695-696 empty (or truncated) Overpass 200 answer cached 80 days and published → phones lose a country's playgrounds. Fix: 0 rows or >50% drop vs previous cache = failed attempt, keep previous; --allow-shrink for manual; CSV count footer.
+- O2-2 [low] CONSTITUTION.md:333-347 network whitelist lacks Overpass online lookup + POI pack downloads.
+- O2-3 [low] data_licences.dart:104-106 / docs: name all Overpass endpoints receiving the position box (overpass.private.coffee fallback).
+- O2-4 [low] README.md:634-666 + NOTICES: playground.tsv + packs ODbL row missing.
+- O2-5 [low, uncertain] qth_map.dart:242-276 add "POI © OpenStreetMap contributors" to attribution when an OSM-derived POI layer is visible on non-OSM basemap.
+- O2-6 [low] MainActivity.kt:433-434 isOnline should require NET_CAPABILITY_VALIDATED (captive portals).
+- (dup of T2-6) antimeridian bbox clamp.
