@@ -32,11 +32,15 @@
 //                      else no Geofabrik source) | local | docker
 //   --docker-image I   image with osmium for --osmium docker (default qth-offline-maps:1)
 //   --keep-pbf         keep downloaded .osm.pbf extracts in the cache
+//   --allow-shrink     accept a country answer with 0 rows or < 50% of its cached count
+//                      (otherwise such an answer is a FAILED attempt: the previous cache
+//                      is kept and the pack fails — manual runs only)
 //   --mirror URL       extract mirror tried first with Geofabrik's paths (default
 //                      https://download.openstreetmap.fr/extracts/ — measured 3–6× faster);
 //                      '' = Geofabrik only
 //   --min-free-disk S  keep at least S free (default 1G): checked before downloading an
 //                      extract and before publishing — if short, abort, previous data kept
+//                      (env QTH_FAKE_FREE_BYTES=N|unknown overrides the probe, for tests)
 //   --log FILE         also append the log to FILE
 //   --list             print the packs and exit
 //
@@ -52,7 +56,13 @@
 // /api/timestamp, the extract's replication timestamp), gzip with a fixed
 // header. If a rebuild yields the same rows as the previous output, the
 // previous file is kept byte for byte — so sha256 (and what phones see as
-// "update available") changes only when the data does.
+// "update available") changes only when the data does. Changed rows always get
+// a version above the previous one (also when the data time is the same), and
+// a published versioned file is never overwritten with other bytes.
+//
+// Safety: an Overpass answer must end with its `out count` footer matching the
+// rows (else truncated → retried); a country answer with 0 rows or < 50% of its
+// cached count fails (previous cache kept; --allow-shrink to accept).
 //
 // Sources, per country (cached per country, so an interrupted run resumes):
 //   overpass  — one `out center` CSV query per country (tiny download),
@@ -75,30 +85,13 @@ import '../lib/refdata/playground_packs.dart';
 import '../lib/refdata/playgrounds.dart';
 import '../lib/refdata/poi_pack.dart';
 import 'src/digest.dart';
+import 'src/playground_build.dart';
+
+export 'src/playground_build.dart' show stampVersion;
 
 const _userAgent = 'QTH-Dashboard playground data builder (+https://github.com/Larhard/qth-dashboard)';
 const _maxExtractBytes = 5 * 1000 * 1000 * 1000; // never download a single file larger than this
 const _geofabrikIndex = 'https://download.geofabrik.de/index-v1-nogeom.json';
-
-/// ISO codes the Geofabrik index carries on no region → the extract containing them.
-const _geofabrikAlias = {
-  'XK': 'kosovo',
-  'JE': 'guernsey-jersey',
-  'GG': 'guernsey-jersey',
-  'VA': 'italy',
-  'AX': 'finland',
-};
-
-/// Territories served from a larger extract: only rows inside this box
-/// (west, south, east, north) are kept, so the cache holds the territory and
-/// the per-country counts are honest. (The parent's rows would be dropped as
-/// duplicates in the pack anyway.)
-const _aliasClip = <String, (double, double, double, double)>{
-  'VA': (12.44, 41.89, 12.46, 41.91),
-  'AX': (19.0, 59.65, 21.4, 60.7),
-  'JE': (-2.3, 49.1, -1.9, 49.3),
-  'GG': (-2.8, 49.38, -2.1, 49.8),
-};
 
 class _Opts {
   List<String> packs = [bundledPlaygroundPack];
@@ -119,6 +112,8 @@ class _Opts {
   String osmium = 'auto';
   String dockerImage = 'qth-offline-maps:1';
   bool keepPbf = false;
+  /// Accept a country answer with 0 rows or less than half the cached count.
+  bool allowShrink = false;
   String? logPath;
   /// Free disk space to keep on the publish / cache file system (bytes).
   int minFreeDisk = 1000 * 1000 * 1000;
@@ -264,6 +259,8 @@ _Opts _parseArgs(List<String> argv) {
         o.dockerImage = next();
       case '--keep-pbf':
         o.keepPbf = true;
+      case '--allow-shrink':
+        o.allowShrink = true;
       case '--mirror':
         o.mirror = next();
       case '--min-free-disk':
@@ -446,12 +443,6 @@ int _bodyStart(Uint8List b) {
   return i.clamp(0, b.length);
 }
 
-/// yyyymmddHH of the source data time — the pack version.
-int stampVersion(DateTime t) {
-  final u = t.toUtc();
-  return ((u.year * 100 + u.month) * 100 + u.day) * 100 + u.hour;
-}
-
 DateTime _fromVersion(int v) =>
     DateTime.utc(v ~/ 1000000, (v ~/ 10000) % 100, (v ~/ 100) % 100, v % 100);
 
@@ -496,16 +487,25 @@ class _Builder {
     // memory ≈ the compressed inputs + the output bytes.
     final merged = mergeSortedRows(files);
     files.clear();
-    var bytes = _assemble(
-        RefFileHeader(playgroundCategoryId, dataTime, merged.count), PoiPackMeta(packId, stampVersion(dataTime), pack.id),
-        merged.body);
+    Uint8List assemble(int version) => _assemble(
+        RefFileHeader(playgroundCategoryId, dataTime, merged.count), PoiPackMeta(packId, version, pack.id), merged.body);
+    var bytes = assemble(stampVersion(dataTime));
 
-    // Same rows as last time → keep the previous file byte for byte.
+    // Same rows as last time → keep the previous file byte for byte. Changed
+    // rows → a version above the previous one even when the source time is
+    // the same (e.g. one country re-fetched from the same snapshot), so a
+    // changed file never reuses a published versioned path.
     final outFile = File('${o.outDir}/${playgroundPackFileName(pack.id)}');
-    final prev = _readPrevious(outFile);
+    final prev = _readPrevious(outFile) ?? _readPublished(packId);
     if (prev != null && sameBody(prev, bytes)) {
       bytes = prev;
       _log('  unchanged since the previous build — keeping its file (same sha256)');
+    } else if (prev != null) {
+      final version = nextPackVersion(dataTime, PoiPackMeta.of(prev)?.version);
+      if (version != stampVersion(dataTime)) {
+        _log('  rows changed with the same data time — version bumped to $version');
+        bytes = assemble(version);
+      }
     }
     final header = refFileHeaderOf(bytes)!;
     final meta = PoiPackMeta.of(bytes)!;
@@ -557,6 +557,25 @@ class _Builder {
     try {
       if (!gzFile.existsSync()) return null;
       return Uint8List.fromList(gzip.decode(gzFile.readAsBytesSync()));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// The pack as currently published in --publish-dir (decompressed), when
+  /// the out-dir copy is gone: so a rebuild still compares against (and
+  /// versions above) what phones see.
+  Uint8List? _readPublished(String packId) {
+    final dir = o.publishDir;
+    if (dir == null) return null;
+    try {
+      final cat = File('$dir/catalog.json');
+      if (!cat.existsSync()) return null;
+      final pack = MapCatalog.parse(cat.readAsStringSync()).poiPack(packId);
+      if (pack == null || pack.parts.length != 1) return null;
+      final s = Uri.parse(pack.parts.single.url).pathSegments;
+      if (s.length < 3) return null;
+      return _readPrevious(File('$dir/${s.sublist(s.length - 3).join('/')}'));
     } catch (_) {
       return null;
     }
@@ -642,6 +661,11 @@ class _Builder {
         return _CountryFile(bytes, t, header?.count ?? 0);
       }
     }
+    // The previous cached count (even when stale): a fresh answer with no
+    // rows, or less than half of it, is a failed attempt (an empty or
+    // truncated Overpass answer must not wipe a country from the packs).
+    final previousCount = have == null ? null : _cachedCount(have);
+    String? suspicious(_CountryData d) => shrinkProblem(d.rows.length, previousCount, allowShrink: o.allowShrink);
     _CountryData? d;
     var via = '';
     final geofabrik = o.source != 'overpass' && await _geofabrikAvailable();
@@ -654,6 +678,11 @@ class _Builder {
     if (o.source != 'geofabrik' && !skipOverpass) {
       d = await _overpassCountry(cc, attempts: geofabrik ? 3 : 8);
       via = 'overpass';
+      final why = d == null ? null : suspicious(d);
+      if (why != null) {
+        _warn('    $cc via Overpass: $why');
+        d = null;
+      }
       if (d == null) {
         if (++_overpassFailsInRow >= 2) {
           _overpassSkip = 6;
@@ -667,9 +696,11 @@ class _Builder {
     if (d == null && geofabrik) {
       d = await _geofabrikCountry(cc);
       via = 'geofabrik';
+      final why = d == null ? null : suspicious(d);
+      if (why != null) throw StateError('$cc via extracts: $why — previous cache kept');
     }
-    if (d == null) throw StateError('no source could serve $cc');
-    if (d.rows.isEmpty) _warn('  ! $cc: 0 playgrounds — check the ISO code / area');
+    if (d == null) throw StateError('no source could serve $cc (previous cache kept)');
+    if (d.rows.isEmpty) _warn('  ! $cc: 0 playgrounds accepted (--allow-shrink)');
     final bytes = Uint8List.fromList(utf8.encode(
         encodePlaygroundFile(d.sourceTime, d.rows, meta: PoiPackMeta('country-$cc', stampVersion(d.sourceTime), via))));
     cached.parent.createSync(recursive: true);
@@ -680,11 +711,22 @@ class _Builder {
     return _CountryFile(bytes, d.sourceTime, count);
   }
 
+  /// Row count in the header of a cached country file; null if unreadable.
+  int? _cachedCount(File f) {
+    try {
+      var bytes = f.readAsBytesSync();
+      if (isGzip(bytes)) bytes = Uint8List.fromList(gzip.decode(bytes));
+      return refFileHeaderOf(bytes)?.count;
+    } catch (_) {
+      return null;
+    }
+  }
+
   // ── Overpass ──────────────────────────────────────────────────────────────
 
   /// Rows, or null when no endpoint answered within [attempts] tries.
   Future<_CountryData?> _overpassCountry(String cc, {required int attempts}) async {
-    final query = overpassAreaCsvQuery(cc);
+    final query = overpassCountedCsvQuery(cc);
     var wait = Duration(seconds: o.pauseS * 2);
     for (var a = 0; a < attempts; a++) {
       final ep = o.endpoints[a % o.endpoints.length];
@@ -692,12 +734,14 @@ class _Builder {
       try {
         final (status, body) = await _post(ep, query, const Duration(minutes: 16));
         _lastOverpass = DateTime.now();
-        if (status == 200 && !isOverpassErrorBody(body)) {
+        final incomplete = status == 200 && !isOverpassErrorBody(body) ? overpassCsvIncomplete(body) : null;
+        if (status == 200 && !isOverpassErrorBody(body) && incomplete == null) {
           return _CountryData(parseOverpassCsv(body), await _overpassTimestamp(ep));
         }
-        final why = status == 200
-            ? body.split('\n').firstWhere((l) => l.contains('rror') || l.startsWith('#'), orElse: () => 'error page')
-            : 'HTTP $status';
+        final why = incomplete ??
+            (status == 200
+                ? body.split('\n').firstWhere((l) => l.contains('rror') || l.startsWith('#'), orElse: () => 'error page')
+                : 'HTTP $status');
         _warn('    $cc @ ${Uri.parse(ep).host}: ${why.trim()} — retry in ${wait.inSeconds}s');
       } catch (e) {
         _lastOverpass = DateTime.now();
@@ -760,10 +804,7 @@ class _Builder {
       out.addAll(e.rows);
       if (newest == null || e.sourceTime.isAfter(newest)) newest = e.sourceTime;
     }
-    if (_aliasClip[cc] case (final w, final s, final e, final n)) {
-      out.retainWhere((p) => p.lon >= w && p.lon <= e && p.lat >= s && p.lat <= n);
-    }
-    return _CountryData(out, newest!);
+    return _CountryData(clipTerritory(cc, out), newest!);
   }
 
   Future<Map<String, Object?>> _geofabrik() async {
@@ -793,7 +834,7 @@ class _Builder {
       });
     if (cands.isEmpty) {
       // Territories the index doesn't tag with their code: the extract that contains them.
-      final alias = _geofabrikAlias[cc];
+      final alias = geofabrikAlias[cc];
       for (final f in feats) {
         if ((f['properties'] as Map)['id'] == alias) cands.add((f['properties'] as Map).cast<String, Object?>());
       }
@@ -880,7 +921,18 @@ class _Builder {
         script.replaceAll('{w}', w)];
     }
     final r = await Process.run(cmd.first, cmd.sublist(1));
-    if (r.exitCode != 0) throw StateError('osmium failed for $id: ${r.stderr}');
+    if (r.exitCode != 0) {
+      // Most likely a corrupt (e.g. badly resumed) extract: delete it and any
+      // partial download, so the next run fetches it afresh.
+      for (final f in dir.listSync().whereType<File>()) {
+        final n = f.uri.pathSegments.last;
+        if (n == '$name.osm.pbf' || (n.startsWith('$name.') && (n.endsWith('.osm.pbf') || n.endsWith('.osm.pbf.part') ||
+            n.endsWith('.osm.pbf.part.validator'))) || n.startsWith('$name-pg.')) {
+          f.deleteSync();
+        }
+      }
+      throw StateError('osmium failed for $id (extract deleted, re-downloaded next run): ${r.stderr}');
+    }
     final ts = DateTime.tryParse('${r.stdout}'.trim().split('\n').last.trim())?.toUtc();
     if (ts == null) _warn('    (no replication timestamp in $id — using the file time)');
     final seq = File('${dir.path}/$name-pg.geojsonseq');
@@ -900,33 +952,86 @@ class _Builder {
     return _extracted[id] = _CountryData(rows, time);
   }
 
-  Future<int?> _headSize(String url) async {
+  Future<int?> _headSize(String url) async => (await _head(url))?.size;
+
+  /// HEAD: size (null if unknown) and validator (ETag, else Last-Modified).
+  Future<({int? size, String? validator})?> _head(String url) async {
     try {
       final req = await _http.headUrl(Uri.parse(url));
       final res = await req.close();
       await res.drain<void>();
-      return res.contentLength >= 0 ? res.contentLength : null;
+      if (res.statusCode != 200) return null;
+      return (
+        size: res.contentLength >= 0 ? res.contentLength : null,
+        validator: res.headers.value(HttpHeaders.etagHeader) ?? res.headers.value(HttpHeaders.lastModifiedHeader),
+      );
     } catch (_) {
       return null;
     }
   }
 
-  /// Resumable download (HTTP Range) into [dest] via `<dest>.part`.
+  /// Resumable download into [dest] via `<dest>.part`. A resume sends
+  /// `Range` + `If-Range` with the validator (ETag / Last-Modified) saved
+  /// when the partial file was started (`<dest>.part.validator`), so a
+  /// changed file on the server restarts from zero (200) instead of being
+  /// spliced; the result must match the server's size when it is known.
   Future<void> _download(String url, File dest) async {
     final part = File('${dest.path}.part');
+    final validatorFile = File('${dest.path}.part.validator');
+    void restart() {
+      for (final f in [part, validatorFile]) {
+        if (f.existsSync()) f.deleteSync();
+      }
+    }
+
+    int? expected;
     for (var attempt = 1;; attempt++) {
       try {
-        final have = part.existsSync() ? part.lengthSync() : 0;
+        final head = await _head(url);
+        expected = head?.size ?? expected;
+        var have = part.existsSync() ? part.lengthSync() : 0;
+        final saved = validatorFile.existsSync() ? validatorFile.readAsStringSync().trim() : '';
+        if (have > 0 && (saved.isEmpty || (head?.validator != null && head!.validator != saved) ||
+            (expected != null && have > expected))) {
+          restart(); // no validator to resume safely, or the server's file changed / is smaller
+          have = 0;
+        }
+        if (have > 0 && expected != null && have == expected) break; // complete
         final req = await _http.getUrl(Uri.parse(url));
-        if (have > 0) req.headers.set(HttpHeaders.rangeHeader, 'bytes=$have-');
+        if (have > 0) {
+          req.headers
+            ..set(HttpHeaders.rangeHeader, 'bytes=$have-')
+            ..set(HttpHeaders.ifRangeHeader, saved);
+        }
         final res = await req.close();
-        if (res.statusCode == 416) break; // already complete
+        if (res.statusCode == 416) {
+          await res.drain<void>();
+          restart(); // size didn't match the server's (checked above): start over
+          throw HttpException('HTTP 416 for a ${_mb(have)} partial file — restarting', uri: Uri.parse(url));
+        }
         if (res.statusCode != 200 && res.statusCode != 206) {
           await res.drain<void>();
           throw HttpException('HTTP ${res.statusCode}', uri: Uri.parse(url));
         }
+        if (res.statusCode == 200) {
+          // Full body (fresh start, or If-Range didn't match): remember its validator.
+          final v = res.headers.value(HttpHeaders.etagHeader) ?? res.headers.value(HttpHeaders.lastModifiedHeader);
+          if (v != null) {
+            validatorFile.writeAsStringSync(v);
+          } else if (validatorFile.existsSync()) {
+            validatorFile.deleteSync();
+          }
+          if (res.contentLength >= 0) expected = res.contentLength;
+        } else if (res.headers.value(HttpHeaders.contentRangeHeader) case final cr?) {
+          final total = int.tryParse(cr.split('/').last.trim());
+          if (total != null) expected = total;
+        }
         final sink = part.openWrite(mode: res.statusCode == 206 ? FileMode.append : FileMode.write);
         await res.timeout(const Duration(seconds: 120)).pipe(sink);
+        final got = part.lengthSync();
+        if (expected != null && got != expected) {
+          throw HttpException('got ${_mb(got)} of ${_mb(expected)}', uri: Uri.parse(url));
+        }
         break;
       } catch (e) {
         if (attempt >= 5) rethrow;
@@ -934,6 +1039,7 @@ class _Builder {
         await Future<void>.delayed(Duration(seconds: 10 * attempt));
       }
     }
+    if (validatorFile.existsSync()) validatorFile.deleteSync();
     if (dest.existsSync()) dest.deleteSync();
     part.renameSync(dest.path);
   }
@@ -957,52 +1063,40 @@ void _publish(_Opts o, List<_Built> built) {
     throw StateError('only ${_mb(free)} free on ${dir.path}, need ${_mb(need)} (--min-free-disk) — nothing published');
   }
   final catFile = File('${dir.path}/catalog.json');
-  var catalog = catFile.existsSync() ? MapCatalog.parse(catFile.readAsStringSync()) : const MapCatalog();
-  final old = catalog.encode();
+  final oldText = catFile.existsSync() ? catFile.readAsStringSync() : null;
+  final entries = <Map<String, Object?>>[];
   for (final b in built) {
     final version = b.package['version'];
     final rel = 'v/${b.package['updated']}/${b.packId}-$version.tsv.gz';
-    final target = File('${dir.path}/$rel')..parent.createSync(recursive: true);
-    final name = rel;
-    if (!(target.existsSync() && sha256Hex(target.readAsBytesSync()) == b.sha256)) {
-      final tmp = File('${target.path}.part')..writeAsBytesSync(b.data, flush: true);
-      if (sha256Hex(tmp.readAsBytesSync()) != b.sha256) {
-        tmp.deleteSync();
-        throw StateError('$name: sha256 mismatch after writing');
-      }
-      if (target.existsSync()) target.deleteSync();
-      tmp.renameSync(target.path);
-      _log('  published $name');
-    }
+    // Versioned files are immutable: never overwritten with other bytes.
+    if (publishVersionedFile(File('${dir.path}/$rel'), b.data, b.sha256)) _log('  published $rel');
     final entry = MapCatalogPoiPack.fromJson({
       ...b.package,
       'parts': [
         {'url': o.baseUrl == null ? rel : '${o.baseUrl}/$rel', 'bytes': b.data.length, 'sha256': b.sha256},
       ],
     });
-    catalog = catalog.withPoiPack(entry);
+    entries.add(entry.toJson());
   }
   final now = DateTime.now().toUtc();
-  if (catalog.encode() != old) {
-    catalog = MapCatalog(
-        format: catalog.format, generated: _ymd(now), regions: catalog.regions, poiPacks: catalog.poiPacks);
-    final text = catalog.encode();
-    MapCatalog.parse(text); // what we publish is what the phone reads
+  // Raw-JSON merge: only our poiPacks items change; every other key, region
+  // and pack (even ones this version can't parse) is kept verbatim.
+  final text = mergeCatalogPoiPacks(oldText, entries, _ymd(now));
+  if (text != null) {
     final tmp = File('${catFile.path}.tmp')..writeAsStringSync(text, flush: true);
     tmp.renameSync(catFile.path); // atomic on POSIX
-    _log('✓ ${catFile.path} updated (${catalog.poiPacks.length} POI pack(s))');
+    _log('✓ ${catFile.path} updated (${MapCatalog.parse(text).poiPacks.length} POI pack(s))');
   } else {
     _log('· ${catFile.path} unchanged');
   }
-  _prune(o, dir, catalog, now);
+  _prune(o, dir, catalogPoiPartUrls(text ?? oldText ?? '{}'), now);
 }
 
-void _prune(_Opts o, Directory dir, MapCatalog catalog, DateTime now) {
+void _prune(_Opts o, Directory dir, List<String> partUrls, DateTime now) {
   // Referenced files as "v/<date>/<name>" (the last 3 URL path segments).
   final referenced = {
-    for (final p in catalog.poiPacks)
-      for (final part in p.parts)
-        if (Uri.parse(part.url).pathSegments case final s when s.length >= 3) s.sublist(s.length - 3).join('/'),
+    for (final url in partUrls)
+      if (Uri.parse(url).pathSegments case final s when s.length >= 3) s.sublist(s.length - 3).join('/'),
   };
   final trackFile = File('${dir.path}/.superseded.json');
   final track = trackFile.existsSync()
@@ -1043,21 +1137,6 @@ int? _parseSize(String s) {
   if (m == null) return null;
   final mult = switch (m[2]!.toLowerCase()) { 'k' => 1e3, 'm' => 1e6, 'g' => 1e9, _ => 1.0 };
   return (double.parse(m[1]!) * mult).round();
-}
-
-/// Free bytes on the file system holding [path] (`df -Pk`), or null where it
-/// can't be told (e.g. Windows without df) — then the check is skipped.
-int? freeDiskBytes(String path) {
-  try {
-    final r = Process.runSync('df', ['-Pk', path]);
-    if (r.exitCode != 0) return null;
-    final lines = '${r.stdout}'.trim().split('\n');
-    final cols = lines.last.trim().split(RegExp(r'\s+'));
-    final kb = cols.length >= 4 ? int.tryParse(cols[3]) : null;
-    return kb == null ? null : kb * 1024;
-  } catch (_) {
-    return null;
-  }
 }
 
 int _dirBytes(Directory d) {

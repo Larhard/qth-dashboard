@@ -89,9 +89,9 @@ Options (`--help`): `--source auto|overpass|geofabrik`, `--cache DIR`
 (`.playgrounds_cache`, git-ignored), `--max-age-days N` (default 60),
 `--refresh`, `--out-dir`, `--assets/--no-assets`, `--publish-dir`,
 `--base-url`, `--keep-days`, `--endpoint` (repeatable), `--pause-s`,
-`--osmium auto|local|docker`, `--docker-image`, `--keep-pbf`, `--mirror URL`,
+`--osmium auto|local|docker`, `--docker-image`, `--keep-pbf`, `--allow-shrink`, `--mirror URL`,
 `--min-free-disk SIZE` (default `1G`), `--log FILE`,
-`--version`, `--list`.
+`--list`, `--help`.
 
 **Sources** (per country; each finished country is cached, so an interrupted
 run resumes and an incremental refresh only re-fetches countries older than
@@ -111,6 +111,18 @@ run resumes and an incremental refresh only re-fetches countries older than
   Extracts are fetched from the openstreetmap.fr mirror first
   (`--mirror`, same paths as Geofabrik; measured ≈ 8 MB/s vs 1–2.8 MB/s) and
   from Geofabrik when the mirror lacks the file.
+- *Completeness:* the Overpass query ends with `out count;` and a `::count`
+  CSV column, so the answer's last line is a `count` pseudo-row with the
+  object total (Overpass QL wiki, "CSV output mode"); an answer without that
+  footer, or whose total differs from the rows, is truncated and retried.
+- *Shrink guard:* a country answer with 0 rows, or less than half the count
+  of its previous cache file, is a FAILED attempt: the previous cache is kept,
+  the country (and so its pack) fails — exit 1 / 2, the previously published
+  pack stays. Accept a genuine drop with `--allow-shrink` on a manual run.
+- Extract downloads resume with `Range` + `If-Range` (the ETag /
+  Last-Modified saved when the partial file was started) and are checked
+  against the server's size; when osmium fails on an extract it is deleted
+  (with any partial download) so the next run fetches it afresh.
 - `auto` (default) tries Overpass 3 times per country, then the extracts;
   after two countries in a row that Overpass wouldn't serve it skips Overpass
   for the next six (then probes again). Without osmium (e.g. the plain Dart
@@ -123,6 +135,9 @@ timestamp), not the clock; gzip uses a fixed header (mtime 0, OS "unknown").
 If a rebuild produces the same rows as the previous output, the previous file
 is kept byte for byte — the sha256 and the catalogue entry change only when
 the data changes, so phones only see "Update available" for real changes.
+When the rows DO change, the version is `max(stamp(data time), previous + 1)`
+— the previous output is the out-dir file, or the published file when that is
+gone — so a changed file never reuses a published versioned path.
 
 **Resources** (designed for a small shared VPS: 4 GB RAM, ≤ 10 GB disk):
 
@@ -145,6 +160,8 @@ the data changes, so phones only see "Update available" for real changes.
   and before publishing: if the file system would drop below it, that step is
   aborted and the previous files and catalogue stay as they were (exit 2 when
   nothing could be published). Uses `df`; skipped where `df` is missing.
+  The environment variable `QTH_FAKE_FREE_BYTES` (bytes, or `unknown`)
+  overrides the probe — used by the tests.
 
 **Exit codes:** `0` every pack built (and published) · `1` partial: some packs
 failed, the others were written/published and the failed ones keep their
@@ -182,9 +199,13 @@ dart tool/fetch_playgrounds.dart --pack all --publish-dir /var/www/qth/maps --ma
 ```
 
 For every pack it writes `v/<data-date>/playground-<id>-<version>.tsv.gz`
-(written as `.part`, sha256 verified, renamed), then MERGES the entries into
-`catalog.json` (map regions and other entries are kept; temp file + atomic
-rename; part URLs relative to `catalog.json`, or prefixed with `--base-url`).
+(written as `.part`, sha256 verified, renamed; an existing versioned file with
+other bytes is never overwritten — the run fails with exit 2 instead), then
+MERGES the entries into `catalog.json` at the raw-JSON level: only the
+`poiPacks` items with the built ids are replaced, every other key, region and
+pack (even kinds this tool version can't parse) is kept verbatim; the result is
+validated with the app's parser (temp file + atomic rename; part URLs relative
+to `catalog.json`, or prefixed with `--base-url`).
 Files no longer referenced are deleted `--keep-days` after they were
 superseded (`.superseded.json`), so a phone in the middle of a download can
 finish. Only `v/*/playground-*.tsv.gz` files are ever deleted.
@@ -195,7 +216,8 @@ finish. Only `v/*/playground-*.tsv.gz` files are ever deleted.
 dart tool/fetch_playgrounds.dart --pack all-downloadable
 dart tool/build_map_catalog.dart --poi-pack dist/poi-packs/playground-north-america.package.json \
     --catalog dist/offline-maps/release/catalog.json     # once per pack; absolute GitHub URLs by default
-gh release upload offline-maps --repo Larhard/qth-dashboard --clobber dist/poi-packs/playground-*.tsv.gz   # packs first
+    # (also copies playground-north-america.tsv.gz next to catalog.json, sha256 checked)
+gh release upload offline-maps --repo Larhard/qth-dashboard --clobber dist/offline-maps/release/playground-*.tsv.gz   # packs first
 gh release upload offline-maps --repo Larhard/qth-dashboard --clobber dist/offline-maps/release/catalog.json  # catalogue last
 ```
 

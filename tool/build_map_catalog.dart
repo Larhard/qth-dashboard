@@ -12,7 +12,9 @@
 //   dart tool/build_map_catalog.dart --check dist/offline-maps/release/catalog.json
 //
 // --poi-pack adds / updates a POI pack (written by tool/fetch_playgrounds.dart)
-// under the catalogue's "poiPacks" key — see docs/playgrounds.md.
+// under the catalogue's "poiPacks" key — see docs/playgrounds.md. Its part
+// files (<name>.tsv.gz next to the package.json) are copied next to
+// catalog.json (sha256 verified), so the release dir holds everything to upload.
 //
 // Runs on a plain Dart VM without `pub get` (the package scripts fall back to
 // the `dart` Docker image): only dart: imports plus a RELATIVE import of the
@@ -23,6 +25,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import '../lib/models/map_catalog.dart';
+import 'src/digest.dart';
 
 const defaultBaseUrl = 'https://github.com/Larhard/qth-dashboard/releases/download/offline-maps';
 
@@ -106,8 +109,12 @@ MapCatalogRegion buildRegion(Map<String, Object?> pkg, Map<String, Object?> defa
 void _addPoiPack(String pkgPath, Map<String, String> args) {
   final catalogPath = args['catalog'] ?? 'dist/offline-maps/release/catalog.json';
   final baseUrl = (args['base-url'] ?? defaultBaseUrl).replaceAll(RegExp(r'/+$'), '');
-  final pack = buildPoiPack(_readJson(pkgPath), baseUrl);
+  final pkg = _readJson(pkgPath);
+  final pack = buildPoiPack(pkg, baseUrl);
   final catalogFile = File(catalogPath);
+  for (final name in copyPoiPackParts(pkg, File(pkgPath).parent, catalogFile.parent)) {
+    stdout.writeln('copied $name → ${catalogFile.parent.path}');
+  }
   final old = catalogFile.existsSync() ? MapCatalog.parse(catalogFile.readAsStringSync()) : const MapCatalog();
   final today = DateTime.now().toUtc().toIso8601String().substring(0, 10);
   final updated = old.withPoiPack(pack, generated: today);
@@ -135,6 +142,31 @@ MapCatalogPoiPack buildPoiPack(Map<String, Object?> pkg, String baseUrl) {
     throw FormatException('parts add up to ${pack.downloadBytes} bytes, file is ${pack.bytes}');
   }
   return pack;
+}
+
+/// Copies the part files of POI package [pkg] from [from] (the package.json's
+/// directory) into [to] (the catalogue's directory), verifying each sha256.
+/// Parts already in [to] with the right sha256 are left alone. Returns the
+/// names copied. Throws [FormatException] when a part is missing or corrupt.
+List<String> copyPoiPackParts(Map<String, Object?> pkg, Directory from, Directory to) {
+  final copied = <String>[];
+  for (final p in (pkg['parts'] as List).cast<Map<String, Object?>>()) {
+    final name = p['name'] as String;
+    final sha = p['sha256'] as String;
+    if (name.contains('/') || name.contains(r'\') || name.startsWith('.')) throw FormatException('bad part name $name');
+    final dst = File('${to.path}/$name');
+    if (dst.existsSync() && sha256Hex(dst.readAsBytesSync()) == sha) continue;
+    final src = File('${from.path}/$name');
+    if (!src.existsSync()) throw FormatException('part $name not found next to the package (${from.path})');
+    final data = src.readAsBytesSync();
+    if (sha256Hex(data) != sha) throw FormatException('part $name: sha256 does not match the package');
+    to.createSync(recursive: true);
+    final tmp = File('${dst.path}.part')..writeAsBytesSync(data, flush: true);
+    if (dst.existsSync()) dst.deleteSync();
+    tmp.renameSync(dst.path);
+    copied.add(name);
+  }
+  return copied;
 }
 
 Map<String, Object?> _regionDefaults(String regionsPath, String id) {
