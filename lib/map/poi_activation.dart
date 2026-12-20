@@ -89,14 +89,15 @@ class PoiActivationResolver {
     final rows = s.activatedRows(a.log.refsFor(c));
     if (rows.isEmpty) return ResolvedPoiSource(s, s, null);
     // Activated rows are few: decode their refs once to read the dates.
+    final judge = ActivationJudge(a.filter, a.today);
     final hidden = <int>[];
     final shown = <int, ActivationMark>{};
     for (final r in rows) {
       final ref = s.activationKey(r);
       final last = ref == null ? null : a.log.lastActivation(c, ref);
       if (last == null) continue;
-      if (a.filter.passes(last, a.today)) {
-        shown[r] = ActivationMark.of(last, a.today);
+      if (judge.passes(last)) {
+        shown[r] = judge.mark(last);
       } else {
         hidden.add(r);
       }

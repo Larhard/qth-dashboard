@@ -350,6 +350,7 @@ def render(cfg, sources, work, out, threads):
     log('style: building QGIS project')
     app = QgsApplication([], False)
     app.initQgis()
+    style.configure_qgis()
     style.build_project(project, sources, cfg)
     jobs = []
     k = max(1, threads)

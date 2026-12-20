@@ -78,6 +78,20 @@ void main() {
     });
   });
 
+  test('ActivationJudge agrees with passes / mark around every cutoff', () {
+    for (final today in [DateTime(2026, 1, 1), DateTime(2025, 5, 31), DateTime(2024, 2, 29), DateTime(2026, 12, 31)]) {
+      for (final f in ActivationFilter.values) {
+        final j = ActivationJudge(f, today);
+        for (var d = -800; d <= 1; d++) {
+          final last = DateTime(today.year, today.month, today.day + d);
+          expect(j.passes(last), f.passes(last, today), reason: '$f $today $last');
+          expect(j.mark(last), ActivationMark.of(last, today), reason: '$today $last');
+        }
+        expect(j.passes(null), isTrue);
+      }
+    }
+  });
+
   test('ActivationMark: recent within 12 months, old before', () {
     final today = DateTime(2026, 6, 15);
     expect(ActivationMark.of(null, today), ActivationMark.none);

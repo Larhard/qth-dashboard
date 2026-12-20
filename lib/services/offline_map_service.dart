@@ -12,54 +12,105 @@ import 'package:sqlite3/sqlite3.dart';
 
 import '../map/map_tiles.dart';
 
-/// A user-imported raster MBTiles file shown under the map overlays (phone only).
+/// Raster MBTiles files shown under the map overlays (phone only): imported
+/// from the device, downloaded from the catalogue / a link, or the GUGiK aerial
+/// photo downloader. Several maps can be installed; ONE is active (shown by the
+/// map's "Offline map file" layer).
 ///
 /// PHONE-ONLY: this file imports flutter_map_mbtiles / sqlite3 (dart:ffi) and
 /// must never be reachable from the web planner's import graph.
 ///
-/// No network, ever: the file comes from the device (Android document picker);
-/// the native side streams it straight into the app-support directory so a
-/// multi-GB file is never loaded into memory.
+/// No network here: files come from the device (Android document picker, the
+/// native side streams it into the app-support directory so a multi-GB file is
+/// never loaded into memory) or from [installFromFile] (downloads).
 class OfflineMapService {
   OfflineMapService._();
   static final instance = OfflineMapService._();
 
   static const _ch = MethodChannel('qth_helper/file_picker');
   static final _store = GetStorage();
-  static const _key = 'offline_map';
+  static const _legacyKey = 'offline_map'; // S4: one map
+  static const _listKey = 'offline_maps';
+  static const _activeKey = 'offline_map_active';
   static const _dirName = 'offline_map';
 
   Directory? _dir;
-  OfflineMapInfo? _info;
+  final _maps = <OfflineMapInfo>[];
+  String? _active;
   bool _loaded = false;
 
-  /// The installed map, if any (call [ensureLoaded] first).
-  OfflineMapInfo? get info => _info;
+  /// Bumps when maps are installed, removed or the active one changes.
+  final revision = ValueNotifier<int>(0);
 
-  String? get path => _info == null || _dir == null ? null : '${_dir!.path}/${_info!.fileName}';
+  /// The active map, if any (call [ensureLoaded] first).
+  OfflineMapInfo? get info {
+    for (final m in _maps) {
+      if (m.fileName == _active) return m;
+    }
+    return _maps.isEmpty ? null : _maps.first;
+  }
 
-  /// Reads the persisted description and checks the file is still there.
+  /// Every installed map, newest last.
+  List<OfflineMapInfo> get maps => List.unmodifiable(_maps);
+
+  /// The directory holding installed maps (after [ensureLoaded]).
+  Directory? get directory => _dir;
+
+  String? get path => pathOf(info);
+
+  String? pathOf(OfflineMapInfo? m) => m == null || _dir == null ? null : '${_dir!.path}/${m.fileName}';
+
+  /// Reads the persisted list and checks the files are still there.
   /// Lazy (first map / settings visit) so app start pays nothing.
   Future<OfflineMapInfo?> ensureLoaded() async {
-    if (_loaded) return _info;
+    if (_loaded) return info;
     _dir ??= Directory('${(await getApplicationSupportDirectory()).path}/$_dirName');
-    final raw = _store.read<Map>(_key);
-    OfflineMapInfo? info;
-    if (raw != null) {
+    final list = <OfflineMapInfo>[];
+    var dirty = false;
+    final rawList = _store.read<List>(_listKey);
+    final legacy = _store.read<Map>(_legacyKey);
+    for (final raw in [...?rawList, if (legacy != null) legacy]) {
       try {
-        info = OfflineMapInfo.fromJson(Map<String, dynamic>.from(raw));
-      } catch (_) {}
+        list.add(OfflineMapInfo.fromJson(Map<String, dynamic>.from(raw as Map)));
+      } catch (_) {
+        dirty = true;
+      }
     }
-    if (info != null && !File('${_dir!.path}/${info.fileName}').existsSync()) info = null;
-    if (info == null && raw != null) await _store.remove(_key);
-    _info = info;
+    final before = list.length;
+    list.removeWhere((m) => !File('${_dir!.path}/${m.fileName}').existsSync());
+    _maps
+      ..clear()
+      ..addAll(list);
+    _active = _store.read<String>(_activeKey) ?? (legacy == null ? null : list.lastOrNull?.fileName);
+    if (dirty || legacy != null || list.length != before) await _persist();
+    if (legacy != null) await _store.remove(_legacyKey);
     _loaded = true;
     return info;
+  }
+
+  Future<void> _persist() async {
+    if (_maps.isEmpty) {
+      await _store.remove(_listKey);
+      await _store.remove(_activeKey);
+    } else {
+      await _store.write(_listKey, [for (final m in _maps) m.toJson()]);
+      await _store.write(_activeKey, info!.fileName);
+    }
+    revision.value++;
+  }
+
+  /// Makes [fileName] the map shown by the "Offline map file" layer.
+  Future<void> setActive(String fileName) async {
+    await ensureLoaded();
+    if (!_maps.any((m) => m.fileName == fileName)) return;
+    _active = fileName;
+    await _persist();
   }
 
   /// Lets the user pick a file, copies it into app storage and validates it.
   /// Returns null when the user cancelled. Throws [OfflineMapException] with a
   /// user-facing message when the file can't be used (the copy is deleted).
+  /// The new map becomes the active one.
   Future<OfflineMapInfo?> import() async {
     await ensureLoaded();
     final dir = _dir!;
@@ -77,42 +128,64 @@ class OfflineMapService {
           : 'Could not copy the file: ${e.message ?? e.code}');
     }
     if (picked == null) return null; // cancelled
+    return installFromFile(tmp.path, displayName: '${picked['name'] ?? 'map.mbtiles'}');
+  }
 
-    final name = '${picked['name'] ?? 'map.mbtiles'}';
-    final OfflineMapInfo info;
+  /// Validates the MBTiles at [path] and MOVES it into the map directory
+  /// (rename: same file system as the app-support dir, no copy), then makes it
+  /// the active map. [fallbackAttribution] is used when the file's metadata
+  /// has none (e.g. the catalogue's attribution). Throws [OfflineMapException]
+  /// when the file can't be used — the file is deleted then.
+  Future<OfflineMapInfo> installFromFile(String path,
+      {required String displayName, String? fallbackAttribution}) async {
+    await ensureLoaded();
+    final dir = _dir!;
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final src = File(path);
+    void drop() {
+      try {
+        if (src.existsSync()) src.deleteSync();
+      } catch (_) {}
+    }
+
+    OfflineMapInfo info;
     try {
-      final meta = await compute(readMbtilesMetadata, tmp.path);
-      final fileName = 'map_${DateTime.now().millisecondsSinceEpoch}.mbtiles';
-      info = validateMbtiles(meta, fileName: fileName, displayName: name, sizeBytes: tmp.lengthSync());
+      final meta = await compute(readMbtilesMetadata, path);
+      final fileName = 'map_${DateTime.now().microsecondsSinceEpoch}.mbtiles';
+      info = validateMbtiles(meta, fileName: fileName, displayName: displayName, sizeBytes: src.lengthSync());
     } on FormatException catch (e) {
-      if (tmp.existsSync()) tmp.deleteSync();
+      drop();
       throw OfflineMapException(e.message);
     } catch (e) {
-      if (tmp.existsSync()) tmp.deleteSync();
+      drop();
       throw const OfflineMapException('This file is not a readable MBTiles (SQLite) map.');
     }
-
-    // One map at a time: drop the previous file(s), then move the new one in.
-    // A fresh file name per import means no map screen can hold the new path open.
-    for (final f in dir.listSync().whereType<File>()) {
-      if (f.path != tmp.path) {
-        try {
-          f.deleteSync();
-        } catch (_) {}
-      }
+    if (info.attribution == kOfflineMapDefaultAttribution &&
+        fallbackAttribution != null && fallbackAttribution.trim().isNotEmpty) {
+      info = info.withAttribution(fallbackAttribution.trim());
     }
-    tmp.renameSync('${dir.path}/${info.fileName}');
-    _info = info;
-    await _store.write(_key, info.toJson());
+    try {
+      src.renameSync('${dir.path}/${info.fileName}');
+    } on FileSystemException {
+      // Different file system (should not happen inside app support): copy.
+      await src.copy('${dir.path}/${info.fileName}');
+      drop();
+    }
+    _maps.add(info);
+    _active = info.fileName;
+    await _persist();
     return info;
   }
 
-  /// Deletes the installed map.
-  Future<void> remove() async {
+  /// Deletes an installed map ([fileName], default: the active one).
+  Future<void> remove([String? fileName]) async {
     await ensureLoaded();
-    final p = path;
-    _info = null;
-    await _store.remove(_key);
+    final m = fileName == null ? info : _maps.where((m) => m.fileName == fileName).firstOrNull;
+    if (m == null) return;
+    final p = pathOf(m);
+    _maps.remove(m);
+    if (_active == m.fileName) _active = _maps.lastOrNull?.fileName;
+    await _persist();
     if (p != null) {
       try {
         File(p).deleteSync();
@@ -124,7 +197,7 @@ class OfflineMapService {
   /// map screen: flutter_map disposes the provider (closing the database) when
   /// the map goes away.
   ProviderTiles? buildTiles() {
-    final i = _info, p = path;
+    final i = info, p = path;
     if (i == null || p == null) return null;
     return ProviderTiles(
       provider: MbTilesTileProvider.fromPath(path: p),
@@ -132,6 +205,14 @@ class OfflineMapService {
       minNativeZoom: i.minZoom ?? 0,
       maxNativeZoom: i.maxZoom ?? 19,
     );
+  }
+
+  /// Test seam: forget the in-memory state so the next [ensureLoaded] re-reads storage.
+  @visibleForTesting
+  void resetForTest() {
+    _loaded = false;
+    _maps.clear();
+    _active = null;
   }
 }
 
@@ -172,6 +253,10 @@ class OfflineMapInfo {
     this.minZoom,
     this.maxZoom,
   });
+
+  OfflineMapInfo withAttribution(String a) => OfflineMapInfo(
+      fileName: fileName, name: name, format: format, sizeBytes: sizeBytes,
+      attribution: a, bounds: bounds, minZoom: minZoom, maxZoom: maxZoom);
 
   Map<String, dynamic> toJson() => {
         'file': fileName,

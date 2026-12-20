@@ -76,6 +76,17 @@ TRAILS = {
 }
 
 
+def configure_qgis():
+    """Call right after QgsApplication.initQgis() in every process.
+
+    QGIS switches GeoPackages to WAL journaling when it opens them; inside
+    Docker that makes every further connection to the same file fail with
+    "unable to open database file". The sources are read-only, so turn WAL off.
+    """
+    from qgis.core import QgsSettings
+    QgsSettings().setValue('qgis/walForSqlite3', False)
+
+
 def scale_for_zoom(z):
     return SCALE_Z0 / (2 ** z)
 

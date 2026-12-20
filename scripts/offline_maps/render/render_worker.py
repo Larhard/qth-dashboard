@@ -16,6 +16,8 @@ def main():
     w, s, e, n = (float(v) for v in bbox.split(','))
     app = QgsApplication([], False)
     app.initQgis()
+    import style
+    style.configure_qgis()
     try:
         from qgis.analysis import QgsNativeAlgorithms
         import processing

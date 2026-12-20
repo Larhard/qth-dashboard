@@ -79,6 +79,33 @@ enum ActivationFilter {
   }
 }
 
+/// [ActivationFilter] + [ActivationMark] for one [today], with the cutoff days
+/// computed once — use it when judging many POIs (local `DateTime`
+/// construction is slow on some platforms). Dates passed in must be calendar
+/// days (as stored in [ActivationLog]).
+class ActivationJudge {
+  final ActivationFilter filter;
+  final DateTime today;
+  final DateTime? _cutoff;
+  final DateTime _recent;
+
+  ActivationJudge(this.filter, DateTime today)
+      : today = dayOf(today),
+        _cutoff = filter.cutoff(dayOf(today)),
+        _recent = monthsBefore(dayOf(today), 12);
+
+  /// Same as [ActivationFilter.passes].
+  bool passes(DateTime? last) {
+    if (last == null || filter == ActivationFilter.all) return true;
+    if (filter == ActivationFilter.never) return false;
+    return last.isBefore(_cutoff!);
+  }
+
+  /// Same as [ActivationMark.of].
+  ActivationMark mark(DateTime? last) =>
+      last == null ? ActivationMark.none : (last.isBefore(_recent) ? ActivationMark.old : ActivationMark.recent);
+}
+
 /// How an activated POI is drawn (map dot, list row) — the shared style hook.
 enum ActivationMark {
   none,
@@ -119,9 +146,10 @@ class ActivationLog {
   Set<String> hiddenRefs(PoiCategory c, ActivationFilter filter, DateTime today) {
     final e = _m[c];
     if (e == null || filter == ActivationFilter.all) return const <String>{};
+    final j = ActivationJudge(filter, today);
     return {
       for (final x in e.entries)
-        if (!filter.passes(x.value.last, today)) x.key,
+        if (!j.passes(x.value.last)) x.key,
     };
   }
 
