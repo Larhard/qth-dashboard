@@ -229,25 +229,59 @@ Notes:
 
 ## 6. On the phone
 
-> Status: manual import exists (slice S4). Catalogue and link download are
-> slice S6 and follow this contract; until S6 ships, use method 3.
+Open **Settings → Offline maps…**, or on the map the **layers** button →
+**Offline maps…**. The screen lists the installed maps, the download in
+progress, and four ways to add a map. Every download starts only when you tap
+it, and nothing is fetched in the background. Downloaded and imported files go
+to the app's private storage and then work without network.
 
-There are three ways to get a map file onto the phone. In each case the file
-goes to the app's private storage, and the map then works fully offline.
-1. **Catalogue.** Go to Settings → Offline maps → **Download**. The list comes
-   from `catalog.json`. You can set your own catalogue URL in Settings to use
-   your own builds. Each part is downloaded with resume (HTTP Range), checked
-   against its SHA-256, and the parts are joined in order. The whole file is
-   then checked against the region's SHA-256. Downloads start only when you
-   tap.
-2. **From a link.** Paste any direct `.mbtiles` URL. Without a catalogue there
-   is no hash to check against, so only the MBTiles metadata is validated.
-3. **Manual import.** Copy the `.mbtiles` file to the phone (USB, cloud
-   drive, etc.), then go to Settings → Offline maps → **Import file**.
+1. **Catalogue.** Tap **Load catalogue** (later **Refresh**). The list comes
+   from `catalog.json`, by default
+   `https://github.com/Larhard/qth-dashboard/releases/download/offline-maps/catalog.json`.
+   The edit (pencil) button next to it sets **your own catalogue address** (empty =
+   default), for maps you build and host yourself. Pick a region and confirm
+   its size. Each part is downloaded with resume (HTTP Range), checked against
+   its SHA-256 and appended to the map, then the whole file is checked against
+   the region's SHA-256.
+2. **From a link.** **Download from link…** takes any http(s) link to a raster
+   `.mbtiles` file and an **optional SHA-256**. With a hash the file is checked
+   like a catalogue region; without one only the MBTiles metadata is
+   validated.
+3. **Poland aerial photo (GUGiK).** Move the map to a small area in Poland,
+   then open **Offline maps…** from the map's layer menu: the screen downloads
+   the orthophoto of the area you were looking at, from zoom 8 up to the
+   chosen **Max zoom** (12–17). The tile count and estimated size are shown
+   before you confirm. Areas over the cap (30 000 tiles, `MapDownloadTuning`
+   in `lib/config/tuning.dart`) are refused: zoom in or lower the max zoom.
+   The tiles are fetched politely (2 at a time, with a short pause) and
+   written into a raster MBTiles file. The source is cited as
+   "Źródło: Geoportal.gov.pl (GUGiK)".
+4. **Import a file.** Copy a `.mbtiles` file to the phone (USB, cloud drive,
+   etc.) and tap **Import…**. Vector (pbf) MBTiles are not supported.
 
-The map screen draws the MBTiles under the waypoints, POIs and position. When
-the zoom goes past the file's `maxzoom`, the last level is scaled up. In night
-mode, tiles are recoloured to pure red.
+**Resume.** One download runs at a time. **Pause** keeps the data already
+downloaded. If the transfer breaks (no signal, app closed or killed), the job
+is saved after every finished part and the screen offers **Resume**, which
+continues from the bytes on disk. Aerial downloads resume by skipping the
+tiles already stored. **Cancel** deletes the partial data. Keep the app open
+while a large download runs: there is no background download service. The
+app checks free storage before it starts.
+
+**Several maps, one shown.** You can install several maps. The selected one
+(radio button in the list) is the map's **Offline map file** layer. The
+others stay installed until you remove them. Removing a map never touches the
+built-in world basemap.
+
+The map draws the MBTiles under the waypoints, POIs and position. When the
+zoom goes past the file's `maxzoom`, the last level is scaled up. In night
+mode, tiles are recoloured to pure red. The file's attribution (from its
+metadata) is shown on the map.
+
+The same layer menu also offers **online** layers (OpenStreetMap,
+OpenTopoMap, Poland aerial photo). They are loaded only while you look at
+the map and only when the phone is connected. They are never stored for
+offline use. The built-in basemap is always drawn underneath, so the map
+stays usable without network.
 
 ## 7. Sizes and times (measured)
 
@@ -294,8 +328,17 @@ killed.
 The exact strings are in `scripts/offline_maps/regions.json` (`defaults`).
 They are copied into every file's metadata and into the catalogue.
 
-We never fetch tiles from `tile.openstreetmap.org`, OpenTopoMap or commercial
-providers. Everything is rendered from raw open data.
+The PC tooling never fetches tiles from `tile.openstreetmap.org`, OpenTopoMap
+or commercial providers. Everything is rendered from raw open data. (The app
+shows OSM and OpenTopoMap tiles only as online layers while the map is viewed,
+never stored.)
+
+The in-app aerial photo download (section 6) uses the GUGiK orthophoto WMTS,
+whose access constraints are "brak ograniczeń" (none). The Geoportal
+regulations require citing the source: "Źródło: Geoportal.gov.pl (GUGiK)",
+which is written into the file's metadata and shown on the map. All these
+notices are also on the app's licences page (About → Open Source Licences), from
+`lib/config/data_licences.dart`.
 
 **Polish national data (GUGiK), option for v2.** Since 2020, GUGiK's open data
 has been free for any use, including derived products. Credit it as

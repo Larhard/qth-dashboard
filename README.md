@@ -2,7 +2,9 @@
 
 A high-readability GPS navigation tool for Android, built for outdoor, maritime,
 and ham radio use. Optimised for glanceability in direct sunlight, wet conditions,
-and one-handed operation.
+and one-handed operation. Works fully offline, including a map with a bundled
+world basemap and optional offline map files. A companion **web planner** runs
+in a PC browser for planning trips across many POIs.
 
 > **Vibe-coded.** Built interactively with an AI assistant. No formal testing,
 > safety audit, or regulatory review has been performed. The author provides this
@@ -155,6 +157,87 @@ An always-on-top mini compass shown over other apps (maps, messaging):
   - **Undo** button available for 8 s after every import
   - Highlight badges (NEW / DUPE) persist until leaving the Waypoints screen or starting a new import
 
+### Map
+
+Open the map from the Waypoints screen (**⋮ → Map**). It is built for
+planning across many POIs at once.
+
+- **Works offline.** A small world basemap (Natural Earth: land, lakes,
+  coastlines, rivers, borders) is bundled in the APK and drawn in palette
+  colours, so night mode is pure red.
+- **Layers** (top-right button): offline basemap · installed **offline map
+  file** · **OpenStreetMap**, **OpenTopoMap** and **Poland – aerial photo
+  (GUGiK)** as online layers when connected. Online tiles are loaded only for
+  the view on screen and never stored. The basemap stays underneath, so a lost
+  connection never leaves an empty map. Attribution is always visible.
+- **Several POI categories at once** (cities, ports, every ham program),
+  clustered only where dense; one painter draws them all, so 100 000+ POIs
+  stay smooth.
+- Opens on your **current position** with follow-me on; pan to turn it off,
+  tap the GPS button to turn it back on.
+- **Tap a POI** for the same detail sheet as on the dashboard (points,
+  activation zone, QSOs needed, rules, **Reference page** link, your
+  activations) and **Navigate here**. Tap a waypoint to navigate to it.
+  **Long-press** empty map to add a waypoint.
+- Position with heading, waypoints, the active target line, MOB and the
+  anchor swing circle are drawn on top.
+
+### Offline maps
+
+Detailed maps for use without network are **raster MBTiles** files.
+**Settings → Offline maps…** (also in the map's layer menu):
+
+- **Catalogue** — region maps rendered for this app from OpenStreetMap +
+  Copernicus DEM (Polish mountains, Poland, Baltic coast), downloaded from the
+  project's GitHub release. A custom catalogue address can be set for your
+  own builds.
+- **Download from a link** — any `.mbtiles` URL, with an optional SHA-256.
+- **Poland aerial photo** — the GUGiK orthophoto of the area shown on the map,
+  for small areas (capped at 30 000 tiles, zoom ≤ 17).
+- **Import a file** already on the phone.
+- Downloads start only when you tap, **resume** after an interruption
+  (HTTP Range), and are SHA-256 checked. Several maps can be installed; one
+  is shown at a time. In night mode the tiles are recoloured to pure red.
+
+How to render, package and publish map files on a PC (QGIS in Docker,
+Windows or Linux), and the phone side in detail: **[docs/offline-maps.md](docs/offline-maps.md)**.
+
+### Activations
+
+Keep track of the references **you activated, with dates**:
+
+- **Mark activated** (today or a picked day) and the history are in every
+  reference's detail sheet.
+- One **Show** selector on the map, the Nearby list and the web planner:
+  All · Never activated · Not this calendar year · Not in 3 months / 1 year /
+  2 years. Hidden POIs are left out of clusters and counts. In *All*,
+  activated POIs get a ring.
+- **Settings → Activations**: import an **ADIF log** (your own references
+  only: `MY_SOTA_REF`, `MY_POTA_REF`, `MY_WWFF_REF`, `MY_IOTA`,
+  `MY_SIG`/`MY_SIG_INFO`; UTC dates), import / export a **JSON backup**, clear
+  all. Importing only adds dates. Details: **[docs/activations.md](docs/activations.md)**.
+- Stored locally on each phone and in each browser; move them with the backup
+  file.
+
+### Web planner (PC)
+
+**QTH Planner** is a Flutter web app for planning at a PC, in any current
+browser on Windows or Linux. It is a static site (see
+[Build the web planner](#build-the-web-planner)).
+
+- The same map, POI clustering, detail sheets and Show filter as the phone,
+  with OpenStreetMap / OpenTopoMap / GUGiK aerial photo tiles (online,
+  interactive viewing only).
+- Category chips (multi-select), search by reference, name, coordinates or
+  Maidenhead locator, a legend.
+- Waypoints: click to add, edit in the side panel, **open / save GPX** to move
+  plans to and from the phone.
+- Activations: mark dates, import / export (same ADIF and backup files as the
+  phone). Stored in the browser's local storage.
+- Reference lists are the ones **bundled at build time** (most program sites
+  block browser downloads); rebuild to update them. Reopening restores the
+  last map position.
+
 ### Day / Night mode
 - **Day** — semantic colour palette: green = GPS, yellow = TRK, amber = MGRS/time, cyan = ports, orange = nav waypoints, red = emergency
 - **Night** — red-only palette (hue ≈ 0°, varying brightness only); no greens, blues, or ambers; preserves rhodopsin for marine and hiking use
@@ -195,8 +278,10 @@ Hold the bug icon (top-left). Four tabs:
 qth_helper/
 ├── lib/
 │   ├── main.dart                    # App entry; mode-aware Material theme
-│   ├── config/tuning.dart           # Dart tunables (GPS cadence, display thresholds)
+│   ├── main_planner.dart            # Web planner entry point
+│   ├── config/tuning.dart           # Dart tunables (GPS cadence, display, map, downloads)
 │   ├── config/ref_sources.dart      # Download URLs + attribution per ham program
+│   ├── config/data_licences.dart    # Data licence notices (licences page)
 │   ├── theme/palette.dart           # kD*/kN* colours + Palette semantic resolver
 │   ├── settings/display_settings.dart # Persisted display preferences
 │   ├── models/
@@ -204,18 +289,28 @@ qth_helper/
 │   │   ├── ham_ref.dart             # Ham reference + normalized TSV codec
 │   │   ├── poi_category.dart        # Every POI category (city tiers, port, programs)
 │   │   ├── poi_hit.dart             # One nearby result (city or reference)
-│   │   └── waypoint.dart
+│   │   ├── waypoint.dart
+│   │   ├── activation_log.dart      # Activation dates, Show filter, JSON backup
+│   │   ├── activation_import.dart   # ADIF + backup import
+│   │   └── map_catalog.dart         # Offline-map catalogue contract
 │   ├── refdata/                     # Pure Dart, shared with tool/fetch_refs.dart
 │   │   ├── csv.dart                 # Streaming RFC 4180 reader
 │   │   ├── parsers.dart             # Upstream format → HamRef, one per program
 │   │   ├── fetch.dart               # Download orchestration (single / multi-part)
-│   │   ├── ref_table.dart           # Columnar table + 1° grid nearest-K search
-│   │   └── activation_rules.dart    # Zone / QSO reminders + summit-zone estimate
+│   │   ├── ref_table.dart           # Columnar table + 1° grid nearest-K + viewport query
+│   │   ├── activation_rules.dart    # Zone / QSO reminders + summit-zone estimate
+│   │   ├── poi_cluster.dart         # Viewport clustering for the map
+│   │   ├── basemap.dart             # Bundled world basemap codec
+│   │   └── ref_links.dart           # Per-reference program web page
+│   ├── map/                         # Shared map widget (phone + web): basemap, POI, nav layers
+│   ├── planner/                     # Web planner screens (no dart:io, no platform channels)
 │   ├── screens/
 │   │   ├── home_screen.dart         # Main navigation display
 │   │   ├── waypoints_screen.dart    # Waypoint list, GPX import/export, anchor setup
 │   │   ├── about_screen.dart        # Legal notices and open-source licences
-│   │   ├── settings_screen.dart     # POI category switches + reference data updates
+│   │   ├── settings_screen.dart     # POI switches, reference updates, offline maps, activations
+│   │   ├── map_screen.dart          # Phone map
+│   │   ├── offline_maps_screen.dart # Offline map downloads / import
 │   │   ├── nearby_poi_screen.dart   # Nearest-first POI list with category filter
 │   │   └── debug_screen.dart        # 4-tab sensor / GPS / heading debug view
 │   ├── services/
@@ -226,8 +321,13 @@ qth_helper/
 │   │   ├── overlay_service.dart     # Floating-compass overlay controller
 │   │   ├── poi_service.dart         # Enabled/current POI category, nearest, nearby
 │   │   ├── reference_service.dart   # Bundled vs downloaded lists, lazy isolate load
-│   │   ├── ref_updater.dart         # On-device "Update" (the only network use)
-│   │   └── waypoint_service.dart    # MOB + nav waypoints, GPX import, undo
+│   │   ├── ref_updater.dart         # On-device reference "Update" (explicit tap)
+│   │   ├── waypoint_service.dart    # MOB + nav waypoints, GPX import, undo
+│   │   ├── activation_service.dart  # Activation dates + Show filter (phone + web)
+│   │   ├── offline_map_service.dart # Installed MBTiles maps (phone)
+│   │   ├── map_download_service.dart # Catalogue / link / aerial downloads (phone)
+│   │   ├── gugik_tiles.dart         # Polish aerial photo (GUGiK WMTS) layer
+│   │   └── data_licence_registry.dart # Registers data notices (both entry points)
 │   └── utils/
 │       ├── anchor_math.dart         # Pure anchor-alarm level spec (unit-tested)
 │       ├── coordinate_utils.dart    # DDM / DD / DMS + Maidenhead
@@ -254,9 +354,16 @@ qth_helper/
 │   ├── cities_detailed.tsv          # gitignored — create with fetch_cities.py
 │   ├── ports.tsv                    # gitignored — create with fetch_ports.py
 │   ├── refs/                        # gitignored *.tsv + manifest — fetch_refs.(ps1|sh)
+│   ├── basemap/                     # World basemap (Natural Earth) — fetch_basemap.dart
 │   └── icon/                        # App icon PNGs — committed
 ├── tool/fetch_refs.dart             # Builds assets/refs/ with the app's own parsers
+├── tool/fetch_basemap.dart          # Builds assets/basemap/ from Natural Earth
+├── tool/build_map_catalog.dart      # Adds a region to the offline-map catalog.json
+├── web/                             # Web shell for the planner
+├── docs/                            # offline-maps.md, activations.md
 └── scripts/
+    ├── build_web.ps1 / .sh          # Builds the web planner (build/web)
+    ├── offline_maps/                # PC offline-map rendering (QGIS in Docker)
     ├── create_stubs.py              # Placeholder assets (no internet needed)
     ├── fetch_refs.ps1 / .sh         # Wrappers for tool/fetch_refs.dart
     ├── fetch_cities.py              # Downloads GeoNames city datasets
@@ -324,6 +431,26 @@ flutter build apk --release
 ```bash
 flutter install   # transfer and install directly over USB
 ```
+
+---
+
+### Build the web planner
+
+```powershell
+.\scripts\build_web.ps1                  # Windows
+.\scripts\build_web.ps1 -BaseHref /qth/  # when served from a sub-path
+```
+```bash
+./scripts/build_web.sh                   # Linux / macOS
+./scripts/build_web.sh --base-href /qth/
+```
+
+Both run `flutter build web --release -t lib/main_planner.dart` and write a
+static site to `build/web`. Try it locally with
+`python3 -m http.server -d build/web 8080` and open <http://localhost:8080/>,
+or copy `build/web` to any static web host. The reference lists in
+`assets/refs/` at build time are the planner's data: run `fetch_refs` first
+and rebuild to update them. For development: `flutter run -d chrome -t lib/main_planner.dart`.
 
 ---
 
@@ -459,13 +586,15 @@ dart run flutter_launcher_icons
 | `FOREGROUND_SERVICE_SPECIAL_USE` | Floating compass overlay | Android API 34+ |
 | `SYSTEM_ALERT_WINDOW` | Floating compass overlay | Granted via system settings on first enable |
 | `VIBRATE` / camera flash | Anchor alarm | Vibration + flashlight strobe during alarm |
-| `INTERNET` | Only when you tap **Update** in Settings → Reference data | Download fresh ham-radio reference lists |
+| `INTERNET` | Only when connected and you use it | Online map layers you pick; reference *Update*; offline-map catalogue and downloads |
 
 The core navigation features work with only the first three permissions. The
 anchor alarm and floating overlay request the additional ones when enabled.
-The app uses the network **only** when you explicitly tap *Update* for
-reference data in Settings. Nothing is fetched in the background and no data
-is sent anywhere.
+The app is fully usable **offline**. It uses the network only when connected
+and only for what you choose: the online map layers you select (tiles for the
+view on screen, never stored), the reference-list *Update*, and offline-map
+catalogue and downloads you tap. Nothing is fetched in the background and no
+data is sent anywhere. Waypoints and activations stay on the device.
 
 ---
 
@@ -481,6 +610,10 @@ is sent anywhere.
 | `path_provider` | Temporary directory for GPX file staging |
 | `xml` | GPX 1.1 XML parsing and generation |
 | `package_info_plus` | App version for the About screen (single source: `pubspec.yaml`) |
+| `flutter_map`, `latlong2` | Map widget (phone and web planner) |
+| `flutter_map_mbtiles`, `sqlite3` | Offline raster MBTiles maps (phone only) |
+| `crypto` | SHA-256 check of downloaded offline maps |
+| `file_selector` | Web planner: open / save files in the browser |
 
 ---
 
@@ -493,6 +626,10 @@ is sent anywhere.
 | `assets/cities_detailed.tsv` | No (gitignored) | CC BY 4.0 | GeoNames via `fetch_cities.py` |
 | `assets/ports.tsv` | No (gitignored) | PD + CC BY 4.0 + ODbL* | NGA WPI + GeoNames + OSM via `fetch_ports.py` |
 | `assets/refs/*.tsv` | No (gitignored) | Program terms — see below | 17 programs via `fetch_refs` (sources in `lib/config/ref_sources.dart`) |
+| `assets/basemap/*.bin` | Yes | Public domain | Natural Earth via `tool/fetch_basemap.dart` |
+| Online map tiles (shown, not stored) | — | © OpenStreetMap contributors (ODbL); OpenTopoMap CC BY-SA (SRTM) | tile.openstreetmap.org, tile.opentopomap.org |
+| Polish aerial photo (online / small-area download) | — | "Źródło: Geoportal.gov.pl (GUGiK)", no access restrictions | GUGiK orthophoto WMTS |
+| Offline map files (catalogue) | Release assets | ODbL produced work + Copernicus DEM notice | Rendered by `scripts/offline_maps/` — see [docs/offline-maps.md](docs/offline-maps.md#8-licences-and-attribution) |
 | Source code | Yes | MIT | This project |
 | App icon | Yes | MIT | This project |
 
@@ -511,6 +648,10 @@ copyright and forbid commercial use without agreement. ARLHS states
 Beaches On The Air (no public list) and ILLW (no reliable coordinates) are
 not included; ARLHS entries show their ILLW numbers.
 
+All data notices (GeoNames, NGA, OpenStreetMap, Natural Earth, OpenTopoMap,
+GUGiK, Copernicus DEM, every ham program) are on the in-app licences page
+(About → Open Source Licences), from `lib/config/data_licences.dart`.
+
 Full licence text: [LICENSE](LICENSE) · Third-party notices: [NOTICES](NOTICES)
 
 ---
@@ -523,3 +664,5 @@ Full licence text: [LICENSE](LICENSE) · Third-party notices: [NOTICES](NOTICES)
 - **Ham-radio references** are snapshots as of the build or the last in-app update. IOTA positions are group centres, not islands. WCA covers only castles that GMA has coordinates for, a fraction of the full WCA list. Activation-zone chips are reminders, not rule checks.
 - **City and port databases** are static snapshots. Port communication data (VHF channels, phone numbers) comes from the NGA WPI; accuracy depends on the publication date.
 - **Pocket lock** uses brightness + touch-blocking, not a device lock. The screen dims to black and touch is disabled, but the keyguard remains normal so biometric unlock works immediately when the phone is taken out of the pocket.
+- **Offline map downloads** run while the app is open (no background download service). If Android stops the app, tap **Resume**; the download continues from where it stopped.
+- **Web planner** reference lists are fixed at build time, and its waypoints and activations live in that browser's local storage. Clearing site data deletes them, so save GPX / export a backup.

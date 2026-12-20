@@ -31,7 +31,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto; several maps, one active) | done, verified (51 tests; APK 81.2 MB per report) |
 | S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | done, verified |
 | P2 | Planner: GUGiK aerial layer + activation import/export buttons | **in progress** |
-| D1 | Docs: README, CONSTITUTION, LicenseRegistry, docs/offline-maps.md §6 | **in progress** |
+| D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
 
 ## Next steps (in order)
 1. Wait for S5, S6, S7, S9; verify each (analyze, tests, spot-check claims); commit after each.

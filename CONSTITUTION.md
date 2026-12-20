@@ -330,9 +330,31 @@ should fit one of these rather than invent a new structure:
   test.
 - **Opt-in background work only** (§5.5). No sensor/CPU/network cost unless the user
   enabled a feature that needs it.
-- **Network only on an explicit user action.** The only network access is
-  `RefUpdater`, triggered by the user tapping *Update* in Settings. There is no
-  background sync, telemetry or automatic check.
+- **Usable offline; network only when connected and user-chosen.** The phone
+  app must be fully usable without network: the bundled world basemap,
+  reference lists, cities, installed offline maps and every navigation and
+  alarm feature work offline. When the phone is connected, network is allowed
+  only for:
+  - **online map layers the user picked** (OpenStreetMap, OpenTopoMap, GUGiK
+    aerial photo), loaded only for the tiles in view while the map is shown —
+    never prefetched or stored (tile usage policies forbid bulk download);
+  - **explicit user actions**: reference-list *Update* (`RefUpdater`),
+    offline-map catalogue fetch, region / link / aerial-photo download
+    (`MapDownloadService`, resumable, one at a time).
+  There is **no background network**: no sync, telemetry, automatic check or
+  download that the user did not start. The built-in basemap is always drawn
+  under online tiles, so a lost connection never leaves an empty map.
+- **Web planner** (`lib/main_planner.dart`, `lib/planner/`). A PC-browser map
+  for planning; it is online (OSM / OpenTopoMap / GUGiK tiles, interactive
+  viewing only) but its reference data is **fixed at build time** (the bundled
+  lists — most program sites block browser CORS), so it has no in-app update.
+  It must stay web-safe: no `dart:io`, no platform channels, no
+  `flutter_compass`, no sqlite/MBTiles in its import graph (use conditional
+  imports like `services/ref_storage.dart`).
+- **User data stays on the device.** Waypoints and activation dates are stored
+  locally per device (GetStorage) or per browser (localStorage on the web).
+  They move between devices only through files the user exports and imports
+  (GPX, activation backup JSON).
 - **One parser for build and device** (`lib/refdata/`). The build tool
   (`tool/fetch_refs.dart`) and the in-app updater use the same pure-Dart
   parsers, so bundled and updated data cannot disagree. `models/`, `refdata/`
@@ -480,10 +502,12 @@ test pins.
 
 ```
 lib/
-├── main.dart                    # App root; stateful theme (day/night aware)
+├── main.dart                    # Phone app root; stateful theme (day/night aware)
+├── main_planner.dart            # Web planner entry point ("QTH Planner") → PlannerApp
 ├── config/
-│   ├── tuning.dart              # Dart tunables: GPS cadence, display thresholds (§5.9)
-│   └── ref_sources.dart         # Ham program download URLs + attribution (pure Dart)
+│   ├── tuning.dart              # Dart tunables: GPS cadence, display, map, downloads (§5.9)
+│   ├── ref_sources.dart         # Ham program download URLs + attribution (pure Dart)
+│   └── data_licences.dart       # Data licence / attribution notices (pure Dart)
 ├── controllers/
 │   └── sensor_lifecycle.dart    # Owns GPS/compass/tick subscriptions + lifecycle (no BuildContext)
 ├── theme/
@@ -495,16 +519,44 @@ lib/
 │   ├── ham_ref.dart             # Ham reference + normalized TSV codec (pure Dart)
 │   ├── poi_category.dart        # Every POI category: city tiers, port, ham programs
 │   ├── poi_hit.dart             # One nearby result (city or reference)
-│   └── waypoint.dart            # Waypoint (mutable name/lat/lon, persistent ID)
-├── refdata/                     # PURE DART — shared with tool/fetch_refs.dart
+│   ├── waypoint.dart            # Waypoint (mutable name/lat/lon, persistent ID)
+│   ├── activation_log.dart      # Activation dates per ref + Show filter + JSON backup v1
+│   ├── activation_import.dart   # ADIF (activator side) + backup import: scan, preview
+│   ├── map_catalog.dart         # Offline-map catalogue.json contract (format 1)
+│   └── text_repair.dart         # Mojibake / HTML-entity repair for reference names
+├── refdata/                     # PURE DART — shared with tool/ build scripts
 │   ├── csv.dart                 # Streaming RFC 4180 reader
 │   ├── parsers.dart             # One parser per program → HamRef
 │   ├── fetch.dart               # Single / multi-part download orchestration (GET injected)
-│   ├── ref_table.dart           # Columnar table + 1° grid nearest-K (antimeridian-safe)
-│   └── activation_rules.dart    # Zone / QSO reminders + summit-zone estimate
+│   ├── ref_table.dart           # Columnar table + 1° grid nearest-K + viewport query
+│   ├── activation_rules.dart    # Zone / QSO reminders + summit-zone estimate
+│   ├── poi_cluster.dart         # Grid clustering of large point sets per zoom/viewport
+│   ├── basemap.dart             # Compact Natural Earth basemap codec + decoder
+│   └── ref_links.dart           # Per-reference program web page ("Reference page")
+├── map/                         # Shared map UI (phone + web) — web-safe, never imports services
+│   ├── qth_map.dart             # QthMap: flutter_map + basemap / tiles / POI / nav layers
+│   ├── basemap_layer.dart       # Bundled vector basemap in Palette colours (LOD by zoom)
+│   ├── poi_layer.dart           # Clustered POIs drawn by ONE painter; tap hit-test
+│   ├── poi_source.dart          # POI data handed in by the caller (refs / cities)
+│   ├── poi_activation.dart      # Activated-POI rings / exclusions, data handed in
+│   ├── nav_layers.dart          # Position + heading, waypoints, target line, MOB, anchor circle
+│   ├── map_tiles.dart           # Tile source (none / online / injected provider) + night recolour
+│   └── map_projection.dart      # Web-Mercator helpers (pure Dart)
+├── planner/                     # Web planner (PC browsers) — no dart:io, no channels
+│   ├── planner_app.dart         # App shell + theme (same Palette look, strict-red night)
+│   ├── planner_screen.dart      # Toolbar, category chips, map, Show filter, waypoint panel
+│   ├── planner_controller.dart  # Screen state; waypoint ops delegated to WaypointService
+│   ├── planner_data.dart        # POI data interface + real impl over bundled lists
+│   ├── planner_search.dart      # Search refs / names / coordinates / locators
+│   ├── planner_gpx.dart         # Browser GPX open / download (plans to / from the phone)
+│   ├── planner_activations.dart # Activation import / export via browser files
+│   ├── planner_widgets.dart     # Chips, legend, search box, side panel, dialogs
+│   └── poi_details.dart         # The phone's detail sheets in a bottom sheet
 ├── screens/
 │   ├── home_screen.dart         # Primary dashboard (large; see §10 for split plan)
-│   ├── settings_screen.dart     # POI category switches + reference data updates
+│   ├── settings_screen.dart     # POI switches, reference updates, offline maps, activations
+│   ├── map_screen.dart          # Phone map: layers, follow-me, POI / waypoint taps, Show filter
+│   ├── offline_maps_screen.dart # Installed maps, catalogue / link / aerial download, import
 │   ├── nearby_poi_screen.dart   # Nearest-first POI list (reached via waypoints ⋮ menu)
 │   ├── waypoints_screen.dart    # Waypoint list + GPX import/export + anchor setup
 │   ├── about_screen.dart        # Legal notices + open-source licences
@@ -517,8 +569,20 @@ lib/
 │   ├── overlay_service.dart     # Floating-compass overlay controller (see §9)
 │   ├── poi_service.dart         # Enabled/current POI category, nearest, nearby list
 │   ├── reference_service.dart   # Bundled vs downloaded ref lists; lazy isolate parse
-│   ├── ref_updater.dart         # On-device update — the ONLY network access
-│   └── waypoint_service.dart    # MOB + nav waypoints; GPX import with dedup + undo
+│   ├── ref_storage.dart         # Conditional import: ref_storage_io (phone) / _web (none)
+│   ├── ref_updater.dart         # On-device reference update (explicit tap only)
+│   ├── waypoint_service.dart    # MOB + nav waypoints; GPX import with dedup + undo
+│   ├── live_position.dart       # Latest foreground GPS fix for the map (no second stream)
+│   ├── activation_service.dart  # Activation dates + Show filter (GetStorage; web-safe)
+│   ├── activation_transfer.dart # Import stage 2 against the reference tables (web-safe)
+│   ├── gugik_tiles.dart         # GUGiK orthophoto WMTS as an XYZ layer (web-safe)
+│   ├── data_licence_registry.dart # registerDataLicences(): LicenseRegistry, both entry points
+│   ├── offline_map_service.dart # PHONE: installed MBTiles (import, validate, active map)
+│   ├── map_download_service.dart # PHONE: catalogue / link / aerial downloads, resume, SHA-256
+│   ├── ortho_downloader.dart    # PHONE: capped, polite aerial tile download → MBTiles
+│   ├── mbtiles_writer.dart      # PHONE: raster MBTiles writer (sqlite)
+│   └── download_http.dart       # PHONE: HTTP GET interface (fake in tests)
+├── widgets/                     # Dashboard sections, detail sheets, activation blocks
 └── utils/
     ├── anchor_math.dart         # Pure anchor alarm level SPEC (unit-tested; native is authority)
     ├── coordinate_utils.dart    # DDM / DD / DMS + Maidenhead encode/decode
@@ -530,6 +594,21 @@ lib/
     ├── units.dart               # Barrel: re-exports palette + formatting + display_settings
     └── waypoint_import.dart     # Pure GPX import dedup/rename planner (unit-tested)
 
+tool/                            # Dart build tools (plain Dart VM; reuse models/refdata/config)
+    ├── fetch_refs.dart          # Reference lists → assets/refs/ (same parsers as the app)
+    ├── fetch_basemap.dart       # Natural Earth GeoJSON → assets/basemap/*.bin
+    └── build_map_catalog.dart   # Region package → catalog.json entry
+
+scripts/
+    ├── build_web.ps1 / .sh      # Build the web planner into build/web (static site)
+    ├── offline_maps/            # PC offline-map tooling (QGIS/GDAL in Docker): regions.json,
+    │                            #   make_region, package_region, render/ (see docs/offline-maps.md)
+    └── …                        # fetch_refs, fetch_cities, fetch_ports, bump, release, icon
+
+assets/basemap/                  # Bundled world basemap (Natural Earth, public domain)
+web/                             # Flutter web shell for the planner (index.html, manifest)
+docs/                            # offline-maps.md (PC tooling + phone), activations.md
+
 android/app/src/main/kotlin/.../
     ├── MainActivity.kt          # Flutter channels (thin bridges)
     ├── Tuning.kt                # Native tunables: anchor thresholds, GPS cadence, audio (§5.9)
@@ -540,6 +619,11 @@ android/app/src/main/kotlin/.../
     ├── OverlayService.kt        # Foreground service hosting the floating overlay
     └── OverlayView.kt           # Native custom-View compass for the overlay
 ```
+
+**PHONE-ONLY** services (dart:io, sqlite, channels) must never be imported from
+`lib/map/`, `lib/planner/` or anything they import; the web build fails or
+pulls sqlite otherwise. `flutter build web -t lib/main_planner.dart` is the
+check.
 
 `units.dart` is a backwards-compatible **barrel** — its contents were split by
 concern into `theme/palette.dart`, `utils/formatting.dart`, and
@@ -555,6 +639,8 @@ concern into `theme/palette.dart`, `utils/formatting.dart`, and
 | `utils/` | Dart core, `xml`, `config/`/`theme/`/`settings/` | Services, models, screens |
 | `services/` | `models/`, `utils/`, `flutter/services` | Screens, widgets |
 | `controllers/` | `config/`/`utils/`, platform plugins | Screens, widgets, `BuildContext` |
+| `map/` | `models/`, `refdata/`, `config/`, `theme/`, `flutter_map` | Services, screens, `dart:io`, channels |
+| `planner/` | `map/`, web-safe services, widgets, `models/`/`utils/` | `dart:io`, channels, `flutter_compass`, PHONE-ONLY services |
 | `screens/` | All of the above | Nothing outside `lib/` |
 
 Services are plain Dart singletons with no Flutter widget dependencies. A
