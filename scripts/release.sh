@@ -26,7 +26,9 @@ if [ "${SKIP_REFS:-0}" != "1" ]; then
 fi
 
 # 4. Build the release APK and stamp the output filename.
-flutter build apk --release
+# One sideloadable APK for real phones (ARM only): x86_64 is emulator-only and
+# added ~23 MB. Debug builds and `flutter run` still cover emulators.
+flutter build apk --release --target-platform android-arm,android-arm64
 mkdir -p dist
 cp build/app/outputs/flutter-apk/app-release.apk "dist/qth_dashboard-v${ver}+${bld}.apk"
 echo ""

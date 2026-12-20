@@ -32,7 +32,9 @@ try {
         }
     }
 
-    flutter build apk --release
+    # One sideloadable APK for real phones (ARM only): x86_64 is emulator-only
+    # and added ~23 MB. Debug builds and `flutter run` still cover emulators.
+    flutter build apk --release --target-platform android-arm,android-arm64
     if ($LASTEXITCODE -ne 0) { throw "flutter build failed" }
 
     $dist = Join-Path $root 'dist'
