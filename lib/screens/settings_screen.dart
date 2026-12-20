@@ -280,8 +280,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           _section('Playgrounds',
-              'Europe is built into the app. Update checks the offline-map catalogue for newer '
-              'data (network only when you tap Update); other regions are POI packs in Offline maps.'),
+              'Playgrounds worldwide are built into the app. Update checks the offline-map catalogue '
+              'for newer data (network only when you tap Update).'),
           PlaygroundDataTile(dayMode: widget.dayMode, onOpenPoiPacks: () => _openOfflineMaps(poiPacks: true)),
           Divider(color: _pal.divider, height: 32),
           _section('Offline maps',

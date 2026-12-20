@@ -315,7 +315,7 @@ abstract final class MapDownloadTuning {
   static const int orthoRetries = 3;
 }
 
-/// Playgrounds (OSM leisure=playground): bundled Europe table, downloadable
+/// Playgrounds (OSM leisure=playground): bundled world table, downloadable
 /// packs and the explicit online lookup (`services/playground_online.dart`).
 abstract final class PlaygroundTuning {
   /// Overpass endpoints for "Find playgrounds around me online", tried in

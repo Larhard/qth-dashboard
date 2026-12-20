@@ -24,6 +24,14 @@ cd "$root"
 if [ "${SKIP_REFS:-0}" != "1" ]; then
   dart run tool/fetch_refs.dart || echo "WARNING: some reference lists failed to update — previous data kept." >&2
 fi
+# Bundled worldwide playground table (assets/refs/playground.tsv): refresh
+# countries older than 80 days, rebuild from the per-country cache. Best effort:
+# on failure the previous file is kept. SKIP_PLAYGROUNDS=1 skips it;
+# PLAYGROUNDS_CACHE_ONLY=1 rebuilds from the cache offline.
+if [ "${SKIP_PLAYGROUNDS:-0}" != "1" ]; then
+  if [ "${PLAYGROUNDS_CACHE_ONLY:-0}" = "1" ]; then pg=(--cache-only); else pg=(--max-age-days 80); fi
+  dart run tool/fetch_playgrounds.dart --pack world "${pg[@]}" || echo "WARNING: playground data not refreshed — previous file kept." >&2
+fi
 
 # 4. Build the release APK and stamp the output filename.
 # One sideloadable APK for real phones (ARM only): x86_64 is emulator-only and

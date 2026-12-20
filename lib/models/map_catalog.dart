@@ -16,7 +16,7 @@
 //   are concatenated in order to reassemble the file.
 // - A part url may be relative: it is resolved against the catalogue's own URL
 //   ([resolveCatalogUrl]) when a download job is created.
-// - POI packs (downloadable point data such as playgrounds outside Europe) are
+// - POI packs (downloadable point data such as newer playground data) are
 //   listed under a separate top-level "poiPacks" key, entries of kind "poi"
 //   (see [MapCatalogPoiPack]). Apps that predate them ignore the key, so the
 //   catalogue stays format 1. A pack entry with an unknown kind or file

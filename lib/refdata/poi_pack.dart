@@ -1,4 +1,4 @@
-/// Downloadable POI packs (e.g. playgrounds outside Europe): what an installed
+/// Downloadable POI packs (e.g. a newer copy of the built-in playgrounds): what an installed
 /// pack is, and how packs are merged with the bundled table. Pure Dart.
 ///
 /// A pack is a normalized reference file (`models/ham_ref.dart` format, the
@@ -14,9 +14,15 @@
 /// The catalogue entry repeats `version`/`updated`/`sha256`, so the app can
 /// say "update available" when the user refreshes the catalogue (the only
 /// time it checks — never in the background), see [poiPackState].
-/// The bundled table (Europe) is ALSO published as a pack with the same id:
-/// an installed copy newer than the bundled one replaces it (never both), an
-/// older one is ignored (an app update shipped fresher data).
+/// The bundled table (playgrounds: the whole world, "playground-world") is
+/// ALSO published as a pack with the same id: an installed copy newer than the
+/// bundled one replaces it (never both), an older one is ignored (an app
+/// update shipped fresher data).
+///
+/// A WORLD table ([isWorldPack]) covers every region: while one is in use,
+/// regional packs (e.g. "playground-europe" installed by older app versions)
+/// are never merged — they would only duplicate its rows — and count as
+/// stale (deleted at start-up), see [selectPackSources].
 library;
 
 import 'dart:typed_data';
@@ -28,13 +34,13 @@ import '../models/ham_ref.dart';
 class PoiPackMeta {
   static const magic = '#pack';
 
-  /// Catalogue id, e.g. "playground-europe".
+  /// Catalogue id, e.g. "playground-world".
   final String id;
 
   /// Monotonic pack version (the build tool uses the build date as yyyymmdd).
   final int version;
 
-  /// What the pack covers, e.g. "europe" (informational).
+  /// What the pack covers, e.g. "world" (informational).
   final String coverage;
 
   const PoiPackMeta(this.id, this.version, [this.coverage = '']);
@@ -129,6 +135,10 @@ class InstalledPoiPack {
 /// Safe file-name stem for a pack id (ids come from a downloaded catalogue).
 String packFileStem(String id) => id.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
 
+/// Whether pack [id] covers the whole world (e.g. "playground-world"): such
+/// a table makes every regional pack of its category redundant.
+bool isWorldPack(String id) => id.endsWith('-world');
+
 /// Gzip magic bytes (packs are published as `.tsv.gz`).
 bool isGzip(Uint8List b) => b.length >= 2 && b[0] == 0x1F && b[1] == 0x8B;
 
@@ -195,9 +205,11 @@ class PackSources {
   /// Installed packs to merge, in installation order.
   final List<InstalledPoiPack> packs;
 
-  /// Installed copies of the bundled table's pack that are NOT newer than the
-  /// bundled table (an app update shipped fresher data): unused — safe to
-  /// delete (ReferenceService does so at start-up).
+  /// Installed packs that are not used and never will be: copies of the
+  /// bundled table's pack that are NOT newer than the bundled table (an app
+  /// update shipped fresher data), and regional packs while a world table is
+  /// in use (it contains their rows) — safe to delete (ReferenceService does
+  /// so at start-up).
   final List<InstalledPoiPack> stale;
 
   const PackSources({required this.useBundled, required this.packs, this.stale = const []});
@@ -215,7 +227,12 @@ class PackSources {
 ///   ([bundledPack], published under the same id) is merged;
 /// * that copy replaces the bundled table only when it is NEWER
 ///   ([isNewerStamp]); otherwise it is ignored ([PackSources.stale]) and the
-///   bundled table is used — bundled and its own pack are never both merged.
+///   bundled table is used — bundled and its own pack are never both merged;
+/// * a WORLD table ([isWorldPack]: the bundled one, its newer installed copy,
+///   or — without bundled world data — an installed world pack) is used
+///   ALONE: every other pack of the category is stale (it would only
+///   duplicate rows). An installed "playground-europe" from older app
+///   versions is migrated away this way.
 ///
 /// [hasBundled]: the app has a bundled table for the category (false on
 /// builds without it). Pure; ReferenceService only feeds it its records.
@@ -238,8 +255,33 @@ PackSources selectPackSources({
       others.add(p);
     }
   }
+  final useBundled = hasBundled && replacement == null;
+  // The world table in use, if any: the bundled one, its newer copy, or
+  // (no bundled world) the last-installed world pack.
+  final bundledIsWorld = bundledPack != null && isWorldPack(bundledPack.packId);
+  InstalledPoiPack? world;
+  var worldIsBundled = false;
+  if (useBundled && bundledIsWorld) {
+    worldIsBundled = true;
+  } else if (replacement != null && isWorldPack(replacement.id)) {
+    world = replacement;
+  } else {
+    for (final p in others) {
+      if (isWorldPack(p.id)) world = p;
+    }
+  }
+  if (worldIsBundled || world != null) {
+    return PackSources(
+      useBundled: worldIsBundled,
+      packs: [if (world != null) world],
+      stale: [
+        for (final p in installed)
+          if (!identical(p, world)) p,
+      ],
+    );
+  }
   return PackSources(
-    useBundled: hasBundled && replacement == null,
+    useBundled: useBundled,
     packs: [
       for (final p in installed)
         if (identical(p, replacement) || others.contains(p)) p,

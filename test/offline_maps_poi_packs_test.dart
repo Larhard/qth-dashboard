@@ -152,6 +152,25 @@ void main() {
     expect(find.byKey(const ValueKey('poiPackRemove_playground-europe')), findsNothing);
   });
 
+  testWidgets('S14: with the built-in world, regional packs are "included" — no Download; the world entry updates',
+      (tester) async {
+    reg.bundled = (packId: 'playground-world', stamp: (date: DateTime.utc(2026, 12, 20), version: 2026122012));
+    await pump(
+        tester,
+        MapCatalog(poiPacks: [
+          _pack('playground-world', 'Playgrounds — World', updated: '2027-03-01', version: 2027030112),
+          ...cat.poiPacks,
+        ]));
+    expect(http.calls, 0);
+    expect(find.textContaining('Included in the worldwide data'), findsNWidgets(3));
+    for (final id in ['playground-europe', 'playground-north-america', 'playground-oceania']) {
+      expect(find.byKey(ValueKey('poiPackDownload_$id')), findsNothing, reason: id);
+      expect(find.byKey(ValueKey('poiPackUpdate_$id')), findsNothing, reason: id);
+    }
+    expect(find.textContaining('Update available (2027-03-01)'), findsOneWidget);
+    expect(find.byKey(const ValueKey('poiPackUpdate_playground-world')), findsOneWidget);
+  });
+
   testWidgets('Download installs through the pipeline; the row turns "Installed"', (tester) async {
     http.files['https://x/playground-north-america.tsv'] = _data;
     await pump(tester, cat);

@@ -1,8 +1,9 @@
 # Playgrounds — data, packs, updates, publishing
 
 The **Playgrounds** POI category shows OpenStreetMap `leisure=playground`
-objects. Europe is built into the app; the rest of the world comes as
-downloadable **POI packs** listed in the offline-map catalogue; and a
+objects. **The whole world is built into the app** (phone and web planner,
+since S14); newer data comes as the downloadable **POI pack**
+`playground-world` listed in the offline-map catalogue; and a
 **"Find playgrounds around me online"** button asks OpenStreetMap's Overpass
 service directly (explicit tap only). Code:
 
@@ -50,7 +51,8 @@ server that hosts the packs.
 
 | pack | countries | est. rows | est. `.tsv.gz` |
 |---|---|---|---|
-| `europe` (bundled + published) | EU 27, IS LI NO CH GB, AL BA ME MK RS XK, UA MD BY, AD MC SM VA FO GI IM JE GG AX | 560 k (measured) | 7.6 MB (18.3 MB raw) |
+| **`world` (bundled + published)** | every country below | ≈ 1 M (est.) | ≈ 13 MB (≈ 32 MB raw) (est.) |
+| `europe` | EU 27, IS LI NO CH GB, AL BA ME MK RS XK, UA MD BY, AD MC SM VA FO GI IM JE GG AX | 560 k (measured) | 7.6 MB (18.3 MB raw) |
 | `north-america` | US CA GL BM PM | ~120 k | ~1.6 MB |
 | `latin-america` | Mexico, Central America, Caribbean, South America | ~45 k | ~0.6 MB |
 | `russia-central-asia` | RU GE AM AZ KZ UZ KG TJ TM MN | ~110 k | ~1.4 MB |
@@ -61,8 +63,13 @@ server that hosts the packs.
 | `oceania` | AU NZ and the Pacific | ~35 k | ~0.5 MB |
 
 Estimates use the measured 13.6 bytes per row gzip (32.7 bytes raw, Europe);
-every pack is below the 10–15 MB target. All nine packs together ≈ 13 MB gzip. `dart tool/fetch_playgrounds.dart --list`
-prints the authoritative list. Each country is in exactly one pack (test).
+the regional packs together ≈ 13 MB gzip — the size of the `world` pack, which
+is their union (bundled since S14: the APK grows by about its gzip size, the
+web planner fetches it raw/gzip-encoded only when PLAY is switched on). The
+regional packs are still built and can be published, but an app with the
+world table never uses them (see §6). `dart tool/fetch_playgrounds.dart --list`
+prints the authoritative list. Each country is in exactly one regional pack
+(test); `world` = all of them (`worldPlaygroundPack`).
 With the Geofabrik source a country's extract is not clipped to its border
 (e.g. Singapore comes from `malaysia-singapore-brunei`), so a pack can contain
 some rows of its neighbours; rows are de-duplicated inside a pack, and the
@@ -77,9 +84,10 @@ Needs only the Dart SDK — no Flutter, no `pub get` (relative imports of the
 pure-Dart app code; SHA-256 and gzip in `tool/src/digest.dart`).
 
 ```bash
-dart tool/fetch_playgrounds.dart                         # Europe → assets/refs/playground.tsv + manifest, dist/poi-packs/
+dart tool/fetch_playgrounds.dart                         # world → assets/refs/playground.tsv + manifest, dist/poi-packs/
+dart tool/fetch_playgrounds.dart --cache-only            # world from the per-country cache only (no network, any age)
 dart tool/fetch_playgrounds.dart --pack north-america    # → dist/poi-packs/playground-north-america.tsv.gz + .package.json
-dart tool/fetch_playgrounds.dart --pack all-downloadable # every pack except Europe (hours, polite pacing)
+dart tool/fetch_playgrounds.dart --pack all-downloadable # every regional pack (hours, polite pacing)
 dart tool/fetch_playgrounds.dart --countries SG --id singapore --name Singapore   # ad-hoc pack
 # Without a local Dart SDK:
 docker run --rm -v "$PWD:/src" -w /src dart:stable dart tool/fetch_playgrounds.dart --pack africa --source overpass
@@ -87,7 +95,7 @@ docker run --rm -v "$PWD:/src" -w /src dart:stable dart tool/fetch_playgrounds.d
 
 Options (`--help`): `--source auto|overpass|geofabrik`, `--cache DIR`
 (`.playgrounds_cache`, git-ignored), `--max-age-days N` (default 60),
-`--refresh`, `--out-dir`, `--assets/--no-assets`, `--publish-dir`,
+`--refresh`, `--cache-only`, `--out-dir`, `--assets/--no-assets`, `--publish-dir`,
 `--base-url`, `--keep-days`, `--endpoint` (repeatable), `--pause-s`,
 `--osmium auto|local|docker`, `--docker-image`, `--keep-pbf`, `--allow-shrink`, `--mirror URL`,
 `--min-free-disk SIZE` (default `1G`), `--log FILE`,
@@ -169,24 +177,30 @@ previous files and catalogue entries · `2` failed: nothing built, publishing
 failed, or bad options · `75` another run holds the lock
 (`<cache>/fetch_playgrounds.lock`; a lock older than 2 days is taken over).
 
-## 4. The bundled Europe table and app releases
+## 4. The bundled world table and app releases
 
 `assets/refs/playground.tsv` is generated like the ham reference lists
 (git-ignored, `assets/refs/*.tsv`) and listed in `assets/refs/manifest.json`
-with its `pack` id (`playground-europe`) and `version`. To refresh it at
-release time add to the release scripts, after the `fetch_refs` step:
+with its `pack` id (`playground-world`) and `version`. It is the `world` pack:
+a streaming merge of every cached country (the k-way merge uses a heap:
+~250 country files), border duplicates dropped, deterministic like every pack.
+To refresh it at release time the release scripts run, after the `fetch_refs`
+step:
 
 ```bash
 # scripts/release.sh
-dart tool/fetch_playgrounds.dart --pack europe --max-age-days 80 || echo "WARNING: playground data not refreshed — previous file kept." >&2
+dart tool/fetch_playgrounds.dart --pack world --max-age-days 80 || echo "WARNING: playground data not refreshed — previous file kept." >&2
 ```
 ```powershell
 # scripts/release.ps1
-dart tool/fetch_playgrounds.dart --pack europe --max-age-days 80; if ($LASTEXITCODE -ne 0) { Write-Warning 'Playground data not refreshed - previous file kept.' }
+dart tool/fetch_playgrounds.dart --pack world --max-age-days 80; if ($LASTEXITCODE -ne 0) { Write-Warning 'Playground data not refreshed - previous file kept.' }
 ```
 
 Thanks to the per-country cache this is instant when the data is younger than
-80 days. Without the file the build still works (the category then has no
+80 days (else only the older countries are re-fetched). For a release without
+any network use `--cache-only` (every country from the cache, whatever its
+age; a country missing from the cache fails the run and the previous file is
+kept). Without the file the build still works (the category then has no
 bundled data).
 
 ## 5. Publishing packs
@@ -243,22 +257,33 @@ table and file format, same entry kind `poi`.
 
 ## 6. Updates on the phone
 
-- **Bundled baseline:** Europe ships in the app; every app release refreshes
-  it (§4).
+- **Bundled baseline:** the world ships in the app; every app release
+  refreshes it (§4).
 - **Checking** happens only when the user opens / refreshes the catalogue
   or taps **Settings → Reference data → Playgrounds → Update** (explicit
   network; never in the background). For each pack entry
   `poiPackState(...)` (`lib/refdata/poi_pack.dart`) compares the entry's
-  `version`/`updated`/`sha256` with the installed pack and, for Europe, the
-  bundled table: `notInstalled` · `upToDate` · `updateAvailable` (show
+  `version`/`updated`/`sha256` with the installed pack and, for
+  `playground-world`, the bundled table: `notInstalled` · `upToDate` · `updateAvailable` (show
   "Update available (<updated>)") · `builtIn`.
 - **Updating** re-downloads through the verified, resumable offline-map
   pipeline and calls `ReferenceService.installPack(...)` with the same id: the
   old file stays in use until the new one is verified and validated, then it
   is replaced atomically and the merged table rebuilt.
-- **Europe:** an installed `playground-europe` newer than the bundled table
+- **World:** an installed `playground-world` newer than the bundled table
   REPLACES it (never both); once an app update brings newer bundled data, the
-  old download is ignored.
+  old download is ignored (and deleted at start-up).
+- **Regional packs** (`selectPackSources`, `isWorldPack` in
+  `lib/refdata/poi_pack.dart`): while a world table is in use (the bundled
+  one or an installed `playground-world`), regional packs are never merged —
+  they would only duplicate its rows — and are deleted at start-up like any
+  unused pack. **Migration:** a `playground-europe` installed by app versions
+  that bundled only Europe is removed this way on the first start of a world
+  build (no duplicate Europe rows, no double counting). Offline maps shows
+  regional catalogue entries as "Included in the worldwide data — no download
+  needed" (`poiPackCoveredByWorld`), and Settings → Update never offers them.
+  The code still merges regional packs for a build WITHOUT world data
+  (bundled Europe or nothing).
 - **Online lookups** are cached on the device with their fetch time: reused
   for 30 days, shown as expired after 90 days but still offered offline or when
   the service is busy (`PlaygroundTuning`).
@@ -272,8 +297,8 @@ table and file format, same entry kind `poi`.
   Palette colour, pure red at night). Restricted playgrounds are hidden by
   default; the **Private** toggle (phone chip / planner lock button, persisted
   in `ActivationService.showRestricted`) shows them. The planner fetches the
-  18 MB Europe table only when its `PLAY` chip is switched on (startup fetch
-  unchanged, 26.85 MB measured 2026-12-20).
+  world table (one file, the same as the phone's) only when its `PLAY` chip is
+  switched on (startup fetch unchanged, 26.85 MB measured 2026-12-20).
 - **Nearby list**: playgrounds as a category (private toggle and ★ filter
   apply); the app-bar action **Find playgrounds around me online** (explicit tap;
   enabled when connected or a saved answer exists) shows the Overpass answer
@@ -290,17 +315,18 @@ table and file format, same entry kind `poi`.
   re-queries when the setting changes).
 - **Settings → Reference data → Playgrounds** (`PlaygroundDataTile`, S13): the
   data in use ("560,030 places · built in 2026-12-20 · + 1 pack"; "updated"
-  when a downloaded Europe copy replaces the built-in one). **Update** fetches
+  when a downloaded world copy replaces the built-in one). **Update** fetches
   the catalogue and installs newer copies of the packs this phone uses (the
-  built-in Europe pack and every installed pack — `planPackUpdates` in
+  built-in `playground-world` pack and every installed pack — `planPackUpdates` in
   `lib/services/poi_pack_updater.dart`) through the same verified, resumable
   POI-pack download as Offline maps; otherwise "up to date (data …)".
   Packs for other regions are not offered there: the globe button opens
   Offline maps scrolled to **POI packs**. Offline / no catalogue: a message.
 - **Offline maps → POI packs**: catalogue entries of kind `poi` with size and
   data date; Download / "Update available (date)" / Remove (disabled while
-  that pack's own download runs); Europe shows "Built into the app" until a
-  newer download replaces it.
+  that pack's own download runs); the world shows "Built into the app" until a
+  newer download replaces it; regional packs show "Included in the worldwide
+  data".
 
 ## 8. Measured (2026-12-20)
 

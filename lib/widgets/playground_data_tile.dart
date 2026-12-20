@@ -10,7 +10,7 @@ import '../theme/palette.dart';
 
 /// Settings → Reference data → Playgrounds: the data date in use and an
 /// explicit "Update" (network only on that tap): fetches the offline-map
-/// catalogue, and installs a newer copy of the built-in Europe pack and of
+/// catalogue, and installs a newer copy of the built-in world pack and of
 /// every installed pack through the verified, resumable POI-pack download
 /// ([PoiPackUpdater] → [MapDownloadService.startPoiPack]); otherwise reports
 /// "Up to date (data …)". [onOpenPoiPacks] opens Offline maps → POI packs

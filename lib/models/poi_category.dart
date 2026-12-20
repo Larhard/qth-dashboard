@@ -39,8 +39,8 @@ enum PoiCategory {
   wlota('wlota', 'WLOTA — Lighthouses', 'WLOTA', PoiKind.reference),
 
   // ── Everyday places (bundled tables, not award programs) ───────────────────
-  /// OpenStreetMap `leisure=playground`. Europe is bundled; the rest of the
-  /// world comes as downloadable POI packs merged into the same table
+  /// OpenStreetMap `leisure=playground`. The whole world is bundled; newer
+  /// data comes as a downloadable POI pack that replaces it
   /// (see `docs/playgrounds.md`).
   playground('playground', 'Playgrounds', 'PLAY', PoiKind.amenity);
 

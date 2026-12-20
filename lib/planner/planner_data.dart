@@ -20,7 +20,7 @@ abstract class PlannerData {
 
   /// Loads one category (once) and returns its map source; null if empty.
   /// Called only for enabled categories — the big bundled tables (e.g. the
-  /// 18 MB Europe playground table) are fetched when their chip is switched on.
+  /// world playground table) are fetched when their chip is switched on.
   Future<PoiSource?> load(PoiCategory c);
 
   /// Frees a category's data where possible.

@@ -1,27 +1,31 @@
 // Builds — and optionally publishes — the playground tables (OpenStreetMap
-// leisure=playground): the bundled Europe file and the downloadable POI packs.
+// leisure=playground): the bundled world file and the (optional) regional POI packs.
 // See docs/playgrounds.md.
 //
 // Runs on a bare Dart SDK (no Flutter, no `pub get`): only dart: imports and
 // RELATIVE imports of pure-Dart app files. So it works from the repo on the PC
 // and unattended on a Linux server (cron / systemd timer):
 //
-//   dart tool/fetch_playgrounds.dart                        # europe → assets/refs/playground.tsv + dist/poi-packs
+//   dart tool/fetch_playgrounds.dart                        # world → assets/refs/playground.tsv + dist/poi-packs
+//   dart tool/fetch_playgrounds.dart --cache-only           # world from the per-country cache only (no network)
 //   dart tool/fetch_playgrounds.dart --pack north-america   # → dist/poi-packs/playground-north-america.tsv.gz
 //   dart tool/fetch_playgrounds.dart --pack all --publish-dir /home/qth/maps   # refresh + publish (cron)
 //   dart tool/fetch_playgrounds.dart --countries SG --id singapore --name Singapore
 //   docker run --rm -v "$PWD:/src" -w /src dart:stable dart tool/fetch_playgrounds.dart --pack all --source overpass ...
 //
 // Options:
-//   --pack ID[,ID]     europe (default) | a pack id | all | all-downloadable   (see --list)
+//   --pack ID[,ID]     world (default; bundled) | a pack id | all (world + regions) |
+//                      all-downloadable (the regional packs)   (see --list)
 //   --countries CC,..  --id ID [--name NAME]   ad-hoc pack
 //   --source S         auto (default) | overpass | geofabrik
 //   --cache DIR        per-country cache + lock file (default .playgrounds_cache)
 //   --max-age-days N   re-fetch a country whose cache is older (default 60) — incremental refresh
 //   --refresh          ignore the cache (re-fetch every country)
+//   --cache-only       never use the network: every country comes from the cache,
+//                      whatever its age; a country missing from the cache fails its pack
 //   --out-dir DIR      pack files + <id>.package.json (default dist/poi-packs)
-//   --assets / --no-assets   write assets/refs/playground.tsv + manifest for europe
-//                      (default: on when building europe without --publish-dir)
+//   --assets / --no-assets   write assets/refs/playground.tsv + manifest for world
+//                      (default: on when building world without --publish-dir)
 //   --publish-dir DIR  copy versioned pack files to DIR/v/<data-date>/ and merge them into
 //                      DIR/catalog.json (atomic; map regions and other entries kept)
 //   --base-url URL     prefix for the part URLs (default: relative to catalog.json, "v/…")
@@ -102,6 +106,8 @@ class _Opts {
   String cache = '.playgrounds_cache';
   int maxAgeDays = 60;
   bool refresh = false;
+  /// Never fetch: every country from the cache (any age).
+  bool cacheOnly = false;
   String outDir = 'dist/poi-packs';
   bool? assets;
   String? publishDir;
@@ -174,9 +180,9 @@ Future<int> _run(_Opts o) async {
     packs = [
       for (final id in o.packs)
         if (id == 'all')
-          ...playgroundPacks
+          ...[worldPlaygroundPack, ...playgroundPacks]
         else if (id == 'all-downloadable')
-          ...playgroundPacks.where((p) => !p.bundled)
+          ...playgroundPacks
         else
           playgroundPack(id) ?? (throw _Usage('unknown pack $id (see --list)')),
     ];
@@ -236,6 +242,8 @@ _Opts _parseArgs(List<String> argv) {
         o.maxAgeDays = nextInt();
       case '--refresh':
         o.refresh = true;
+      case '--cache-only':
+        o.cacheOnly = true;
       case '--out-dir':
         o.outDir = next();
       case '--assets':
@@ -268,7 +276,7 @@ _Opts _parseArgs(List<String> argv) {
       case '--log':
         o.logPath = next();
       case '--list':
-        for (final p in playgroundPacks) {
+        for (final p in [worldPlaygroundPack, ...playgroundPacks]) {
           stdout.writeln('${p.id.padRight(24)} ${p.bundled ? 'bundled+published' : 'download         '} '
               '~${p.estimatedRows} rows  ${p.countries.join(',')}');
         }
@@ -281,6 +289,7 @@ _Opts _parseArgs(List<String> argv) {
     }
   }
   if (o.countries != null && o.id == null) throw _Usage('--countries needs --id');
+  if (o.cacheOnly && o.refresh) throw _Usage('--cache-only and --refresh exclude each other');
   if (o.endpoints.isEmpty) {
     o.endpoints.addAll(['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter']);
   }
@@ -351,17 +360,38 @@ class _CountryFile {
 /// first file's row). Streaming over the byte arrays: no per-row objects.
 ({Uint8List body, int count, ({double w, double s, double e, double n})? bounds}) mergeSortedRows(
     List<Uint8List> files) {
-  final cur = [for (final f in files) _RowCursor(f)..next()];
-  final out = BytesBuilder(copy: false);
+  // A binary min-heap of the cursors, ordered by (type, id, file index): the
+  // world pack merges ~250 country files, so a linear scan of every cursor
+  // per row would cost ~250 comparisons per row. Ties go to the earlier file.
+  final heap = <_RowCursor>[
+    for (var i = 0; i < files.length; i++)
+      if ((_RowCursor(files[i])..order = i..next()) case final c when !c.done) c,
+  ];
+  bool less(_RowCursor a, _RowCursor b) =>
+      a.type != b.type ? a.type < b.type : (a.id != b.id ? a.id < b.id : a.order < b.order);
+  void down(int i) {
+    while (true) {
+      final l = 2 * i + 1, r = l + 1;
+      var m = i;
+      if (l < heap.length && less(heap[l], heap[m])) m = l;
+      if (r < heap.length && less(heap[r], heap[m])) m = r;
+      if (m == i) return;
+      final t = heap[i];
+      heap[i] = heap[m];
+      heap[m] = t;
+      i = m;
+    }
+  }
+
+  for (var i = heap.length ~/ 2 - 1; i >= 0; i--) {
+    down(i);
+  }
+  final out = BytesBuilder(); // copies each row: no per-row views kept alive
   var count = 0;
   int? lastType, lastId;
   var w = 180.0, s = 90.0, e = -180.0, n = -90.0;
-  while (true) {
-    _RowCursor? best;
-    for (final c in cur) {
-      if (!c.done && (best == null || c.type < best.type || (c.type == best.type && c.id < best.id))) best = c;
-    }
-    if (best == null) break;
+  while (heap.isNotEmpty) {
+    final best = heap.first;
     if (best.type != lastType || best.id != lastId) {
       out
         ..add(Uint8List.sublistView(best.bytes, best.start, best.end))
@@ -376,6 +406,15 @@ class _CountryFile {
       if (lon > e) e = lon;
     }
     best.next();
+    if (best.done) {
+      final last = heap.removeLast();
+      if (heap.isNotEmpty) {
+        heap[0] = last;
+        down(0);
+      }
+    } else {
+      down(0);
+    }
   }
   return (body: out.takeBytes(), count: count, bounds: count == 0 ? null : (w: w, s: s, e: e, n: n));
 }
@@ -383,6 +422,8 @@ class _CountryFile {
 class _RowCursor {
   _RowCursor(this.bytes);
   final Uint8List bytes;
+  /// Index of the file (ties between files go to the lower one).
+  int order = 0;
   int _pos = 0;
   int start = 0, end = 0, type = 0, id = 0;
   bool done = false;
@@ -518,7 +559,7 @@ class _Builder {
 
     if (o.assets ?? (pack.bundled && o.publishDir == null)) {
       if (pack.bundled) {
-        final f = File('assets/refs/$bundledPlaygroundAsset');
+        final f = File('assets/refs/$bundledPlaygroundAsset')..parent.createSync(recursive: true);
         _writeIfChanged(f, bytes);
         _updateManifest(header, bytes.length, meta);
         _log('✓ ${f.path} (manifest updated)');
@@ -640,9 +681,10 @@ class _Builder {
     final cached = _cacheFile(cc);
     final legacy = File('${o.cache}/countries/$cc.tsv'); // uncompressed cache of older tool versions
     final have = cached.existsSync() ? cached : (legacy.existsSync() ? legacy : null);
+    if (o.cacheOnly && have == null) throw StateError('$cc is not in the cache (--cache-only: no network)');
     if (!o.refresh && have != null) {
       final age = DateTime.now().difference(have.lastModifiedSync()).inDays;
-      if (age <= o.maxAgeDays) {
+      if (age <= o.maxAgeDays || o.cacheOnly) {
         var bytes = have.readAsBytesSync();
         if (isGzip(bytes)) bytes = Uint8List.fromList(gzip.decode(bytes));
         final meta = PoiPackMeta.of(bytes);

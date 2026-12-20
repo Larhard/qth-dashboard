@@ -175,6 +175,47 @@ void main() {
     });
   });
 
+  group('bundled world (S14)', () {
+    setUp(() => reg.bundled = (packId: 'playground-world', stamp: (date: DateTime.utc(2026, 12, 20), version: 2026122012)));
+
+    test('Update checks playground-world; regional entries are covered, never offered or updated', () {
+      reg.packs.add(_inst('playground-europe', DateTime.utc(2026, 12, 1), 2026120112)); // left by an older app
+      final cat = MapCatalog(poiPacks: [
+        _pack('playground-world', updated: '2027-03-01', version: 2027030112),
+        _pack('playground-europe', updated: '2027-03-01', version: 2027030112),
+        _pack('playground-north-america', updated: '2027-03-01', version: 2027030112),
+      ]);
+      final plan = planPackUpdates(cat, PoiCategory.playground, reg);
+      expect(plan.listed, 1);
+      expect([for (final e in plan.updates) e.id], ['playground-world']);
+      expect(poiPackStateFor(cat.poiPacks[0], reg), PoiPackState.updateAvailable);
+      for (final e in cat.poiPacks.skip(1)) {
+        expect(poiPackCoveredByWorld(e, reg), isTrue, reason: e.id);
+        expect(poiPackStateFor(e, reg), PoiPackState.builtIn, reason: e.id);
+      }
+      expect(poiPackCoveredByWorld(cat.poiPacks[0], reg), isFalse);
+      // Same version as the built-in world → nothing to do.
+      expect(planPackUpdates(MapCatalog(poiPacks: [_pack('playground-world')]), PoiCategory.playground, reg).upToDate,
+          isTrue);
+    });
+
+    test('data summary: regional packs a world table covers are not "extra"', () {
+      reg.packs.add(_inst('playground-europe', DateTime.utc(2027, 1, 1), 2027010112));
+      var s = poiDataSummary(PoiCategory.playground, reg);
+      expect((s.date, s.updated, s.extraPacks), (DateTime.utc(2026, 12, 20), false, 0));
+      reg.packs.add(_inst('playground-world', DateTime.utc(2027, 3, 1), 2027030112));
+      s = poiDataSummary(PoiCategory.playground, reg);
+      expect((s.date, s.updated, s.extraPacks), (DateTime.utc(2027, 3, 1), true, 0));
+    });
+
+    test('without a world table regional entries are not covered', () {
+      reg.bundled = (packId: 'playground-europe', stamp: (date: DateTime.utc(2026, 12, 20), version: 2026122012));
+      expect(poiPackCoveredByWorld(_pack('playground-north-america'), reg), isFalse);
+      reg.packs.add(_inst('playground-world', DateTime.utc(2027, 3, 1), 2027030112));
+      expect(poiPackCoveredByWorld(_pack('playground-north-america'), reg), isTrue);
+    });
+  });
+
   group('PoiPackUpdater', () {
     test('check fetches the configured catalogue; install goes through the POI-pack pipeline', () async {
       await serveCatalog(MapCatalog(poiPacks: [_pack('playground-europe', updated: '2027-03-01', version: 2027030112)]));

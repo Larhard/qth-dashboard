@@ -321,6 +321,73 @@ void main() {
     });
   });
 
+  group('selectPackSources — a world table is used alone (S14)', () {
+    const worldId = 'playground-world';
+    final worldStamp = (date: DateTime.utc(2026, 12, 20), version: 2026122012);
+    final bw = (packId: worldId, stamp: worldStamp);
+    InstalledPoiPack pack(String id, int day, [int version = 0]) => InstalledPoiPack(
+        id: id, categoryId: 'playground', date: DateTime.utc(2026, 12, day), count: 1, bytes: 1, version: version);
+    List<String> ids(Iterable<InstalledPoiPack> s) => [for (final p in s) p.id];
+
+    test('isWorldPack', () {
+      expect(isWorldPack('playground-world'), isTrue);
+      expect(isWorldPack('playground-europe'), isFalse);
+      expect(isWorldPack('playground-north-america'), isFalse);
+    });
+
+    test('migration: an installed playground-europe (older app) is stale under the bundled world — no duplicates', () {
+      final eu = pack('playground-europe', 25, 2026122512); // even NEWER than the world: still redundant
+      final na = pack('playground-north-america', 1, 2026120112);
+      final s = selectPackSources(hasBundled: true, bundledPack: bw, installed: [eu, na]);
+      expect(s.useBundled, isTrue);
+      expect(s.packs, isEmpty, reason: 'the world table already holds every region');
+      expect(ids(s.stale), ['playground-europe', 'playground-north-america']);
+    });
+
+    test('a newer installed playground-world replaces the bundled one; regional packs stay stale', () {
+      final w = pack(worldId, 28, 2026122812), eu = pack('playground-europe', 1);
+      final s = selectPackSources(hasBundled: true, bundledPack: bw, installed: [eu, w]);
+      expect(s.useBundled, isFalse);
+      expect(ids(s.packs), [worldId]);
+      expect(ids(s.stale), ['playground-europe']);
+    });
+
+    test('an older or equal installed playground-world is stale (the app update brought newer data)', () {
+      for (final old in [pack(worldId, 10, 2026121012), pack(worldId, 20, 2026122012)]) {
+        final s = selectPackSources(hasBundled: true, bundledPack: bw, installed: [old]);
+        expect(s.useBundled, isTrue);
+        expect(s.packs, isEmpty);
+        expect(s.stale, [old]);
+      }
+    });
+
+    test('no bundled world (a build without it): an installed world pack is used alone', () {
+      final w = pack(worldId, 5), na = pack('playground-north-america', 1);
+      var s = selectPackSources(hasBundled: false, installed: [na, w]);
+      expect(s.useBundled, isFalse);
+      expect(ids(s.packs), [worldId]);
+      expect(ids(s.stale), ['playground-north-america']);
+      // An old app's bundled Europe + an installed world: the world replaces both.
+      s = selectPackSources(
+          hasBundled: true,
+          bundledPack: (packId: 'playground-europe', stamp: worldStamp),
+          installed: [pack('playground-europe', 1), w]);
+      expect(s.useBundled, isFalse);
+      expect(ids(s.packs), [worldId]);
+      expect(ids(s.stale), ['playground-europe']);
+    });
+
+    test('without any world table the regional rules are unchanged', () {
+      final s = selectPackSources(
+          hasBundled: true,
+          bundledPack: (packId: 'playground-europe', stamp: worldStamp),
+          installed: [pack('playground-north-america', 1)]);
+      expect(s.useBundled, isTrue);
+      expect(ids(s.packs), ['playground-north-america']);
+      expect(s.stale, isEmpty);
+    });
+  });
+
   group('relative catalogue URLs', () {
     test('resolveCatalogUrl', () {
       const cat = 'https://maps.example.org/maps/catalog.json';

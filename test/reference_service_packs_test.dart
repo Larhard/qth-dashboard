@@ -119,10 +119,13 @@ void main() {
       _record(bp.packId, day: 1, version: bp.stamp.version - 1), // caught up by the app's data
       _record('playground-na'),
     ]);
-    expect(rs.packSources(_play).stale.map((p) => p.id), [bp.packId]);
+    // A bundled WORLD table (S14) also makes the regional pack redundant
+    // (reference_service_world_test.dart covers that rule in detail).
+    final world = isWorldPack(bp.packId);
+    expect(rs.packSources(_play).stale.map((p) => p.id), [bp.packId, if (world) 'playground-na']);
     await rs.init();
-    expect(fake.deleted, [bp.packId]);
-    expect(rs.installedPacks(_play).map((p) => p.id), ['playground-na']);
+    expect(fake.deleted, [bp.packId, if (world) 'playground-na']);
+    expect(rs.installedPacks(_play).map((p) => p.id), [if (!world) 'playground-na']);
     // A NEWER copy is kept (it replaces the bundled table).
     await GetStorage().write(_key, [_record(bp.packId, day: 28, version: bp.stamp.version + 1)]);
     fake.deleted.clear();
@@ -132,7 +135,10 @@ void main() {
   }, skip: skip);
 
   test('S13: the dashboard\'s nearest playground follows the shared "Private playgrounds" setting', () async {
-    await GetStorage().write(_key, [_record('playground-na')]);
+    // A newer copy of the bundled pack replaces the bundled table (with any
+    // bundled pack id, regional or world) — the fake merge supplies its rows.
+    final bp = rs.bundledPack(_play)!;
+    await GetStorage().write(_key, [_record(bp.packId, day: 28, version: bp.stamp.version + 1)]);
     // A private playground right here, a public one ~1 km away.
     final t = RefTable.fromTsv(encodePlaygroundFile(DateTime.utc(2026, 12, 1), const [
       Playground(type: OsmType.node, osmId: 1, lat: 10, lon: 10, flags: PlaygroundFlags(restricted: true)),

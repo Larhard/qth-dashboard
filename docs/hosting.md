@@ -409,6 +409,14 @@ files some days after they were replaced. So it runs unattended on the VPS,
 and phones see new packs the next time someone taps **Refresh** in the app.
 Tool details: [playgrounds.md](playgrounds.md).
 
+Playgrounds worldwide are built into the app (and the web planner) since
+S14; the pack phones update from is `playground-world` (the same table as
+the built-in one). `--pack all` publishes it plus the regional packs
+(`playground-europe`, …), which the app no longer needs — it shows them as
+"Included in the worldwide data". `--pack world` publishes only the world
+pack (≈ 13 MB gzip; the per-country cache is shared, so both are equally
+cheap to refresh).
+
 > **The command** is a setting, `QTH_REFRESH_CMD` in `/etc/qth-refresh.env`; default:
 > `dart tool/fetch_playgrounds.dart --pack all --source overpass --publish-dir {MAPS} --max-age-days 80 --keep-days 14 --min-free-disk 1G`.
 > Measured: peak ~360 MB from source, ~170 MB compiled; world cache ~13 MB, all packs ~13 MB

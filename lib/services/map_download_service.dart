@@ -33,7 +33,7 @@ import 'reference_service.dart';
 ///   optional SHA-256.
 /// • GUGiK aerial photo of a small area ([startOrtho]) — tiles into a raster
 ///   MBTiles ([downloadOrtho]); resumes by skipping tiles already stored.
-/// • POI pack ([startPoiPack], e.g. playgrounds outside Europe) — the region
+/// • POI pack ([startPoiPack], e.g. newer playground data) — the region
 ///   pipeline; the verified file goes to `ReferenceService.installPack`.
 ///
 /// The job is persisted (GetStorage `map_download_job`) after every completed

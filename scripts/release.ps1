@@ -35,6 +35,17 @@ try {
             Write-Warning 'Some reference lists failed to update - previous data kept.'
         }
     }
+    # Bundled worldwide playground table (assets/refs/playground.tsv): refresh
+    # countries older than 80 days, rebuild from the per-country cache. Best
+    # effort: on failure the previous file is kept. $env:SKIP_PLAYGROUNDS=1
+    # skips it; $env:PLAYGROUNDS_CACHE_ONLY=1 rebuilds from the cache offline.
+    if ($env:SKIP_PLAYGROUNDS -ne '1') {
+        $pg = if ($env:PLAYGROUNDS_CACHE_ONLY -eq '1') { @('--cache-only') } else { @('--max-age-days', '80') }
+        dart run tool/fetch_playgrounds.dart --pack world @pg
+        if ($LASTEXITCODE -ne 0) {
+            Write-Warning 'Playground data not refreshed - previous file kept.'
+        }
+    }
 
     # One sideloadable APK for real phones (ARM only): x86_64 is emulator-only
     # and added ~23 MB. Debug builds and `flutter run` still cover emulators.

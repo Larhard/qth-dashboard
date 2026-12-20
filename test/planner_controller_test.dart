@@ -74,6 +74,24 @@ void main() {
       expect(d.loads, isNot(contains(PoiCategory.pota)));
     });
 
+    test('S14: the world playground table is fetched only when its chip is switched on, as one source', () async {
+      final world = fakeTable([
+        ('n1', '', 52.2, 21.0), // Europe
+        ('n2', '', 40.7, -74.0), // North America
+        ('n3', '', -33.9, 151.2), // Oceania
+        ('n4', '', -1.3, 36.8), // Africa
+      ]);
+      final d = FakePlannerData(tables: {PoiCategory.sota: sota, PoiCategory.playground: world});
+      final c = PlannerController(data: d);
+      await c.idle;
+      expect(d.loads, isNot(contains(PoiCategory.playground)), reason: 'nothing new at start-up');
+      c.setEnabled(PoiCategory.playground, true);
+      await c.idle;
+      expect(d.loads.where((x) => x == PoiCategory.playground), hasLength(1));
+      expect(c.pointCount(PoiCategory.playground), 4);
+      expect(c.sources.where((s) => s.category == PoiCategory.playground), hasLength(1));
+    });
+
     test('a category without rows is marked empty', () async {
       final d = FakePlannerData(tables: {PoiCategory.sota: fakeTable([])});
       final c = PlannerController(data: d);

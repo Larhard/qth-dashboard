@@ -522,7 +522,7 @@ PlaygroundTableData playgroundTableFromBytes(Uint8List bytes) {
 }
 
 /// The raw-byte scan behind [restrictedPlaygroundRows]: one pass, no per-row
-/// allocation (≈ 560 k rows for Europe, 60–70 ms on a desktop).
+/// allocation (≈ 560 k rows for Europe alone took 60–70 ms on a desktop).
 Int32List scanRestrictedPlaygroundRows(RefTable table) {
   final b = table.rawBytes;
   final out = <int>[];

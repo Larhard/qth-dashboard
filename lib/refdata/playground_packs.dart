@@ -1,17 +1,21 @@
 /// Which countries make up each playground data pack. Pure Dart — used by
 /// `tool/fetch_playgrounds.dart` (and its tests) to build the packs.
 ///
-/// * `europe` is BUNDLED in the app (assets/refs/playground.tsv).
-/// * `europe` is ALSO published as a pack (same bytes, id "playground-europe")
-///   so Europe can be updated without an app release.
-/// * Every other pack is a downloadable POI pack, published like an offline
-///   map (catalogue entry of kind "poi", see `models/map_catalog.dart` and
-///   `docs/playgrounds.md`) and merged with the bundled table on the phone.
+/// * `world` is BUNDLED in the app (assets/refs/playground.tsv): the union of
+///   every regional pack below ([worldPlaygroundPack]).
+/// * `world` is ALSO published as a pack (same bytes, id "playground-world")
+///   so the built-in data can be updated without an app release.
+/// * The regional packs ([playgroundPacks]: europe, north-america, …) are
+///   still built and may be published as downloadable POI packs (catalogue
+///   entries of kind "poi", see `models/map_catalog.dart` and
+///   `docs/playgrounds.md`), but a phone with the world table never uses
+///   them: the world table already contains their rows (see
+///   `selectPackSources` in `poi_pack.dart`).
 ///
-/// Each country belongs to exactly one pack (guarded by a test), so packs
-/// don't overlap except for the odd playground straddling a border.
-/// Codes are ISO 3166-1 alpha-2 (OSM `ISO3166-1` on the country boundary;
-/// "XK" = Kosovo as tagged in OSM).
+/// Each country belongs to exactly one regional pack (guarded by a test), so
+/// regional packs don't overlap except for the odd playground straddling a
+/// border. Codes are ISO 3166-1 alpha-2 (OSM `ISO3166-1` on the country
+/// boundary; "XK" = Kosovo as tagged in OSM).
 library;
 
 class PlaygroundPack {
@@ -29,9 +33,18 @@ class PlaygroundPack {
 }
 
 /// The pack shipped inside the app.
-const bundledPlaygroundPack = 'europe';
+const bundledPlaygroundPack = 'world';
 
-/// "Europe" for the bundled data: EU 27 + EEA (IS, LI, NO) + CH + UK + the
+/// The bundled pack: every country of every regional pack, built by one
+/// streaming merge of the cached per-country files (no extra download).
+final worldPlaygroundPack = PlaygroundPack(
+  bundledPlaygroundPack,
+  'World',
+  [for (final p in playgroundPacks) ...p.countries],
+  playgroundPacks.fold(0, (s, p) => s + p.estimatedRows),
+);
+
+/// "Europe": EU 27 + EEA (IS, LI, NO) + CH + UK + the
 /// Western Balkans + UA, MD, BY, the microstates and the Crown dependencies /
 /// Faroe / Gibraltar / Åland. Russia, Turkey and the Caucasus are in other
 /// packs (they would add most of their size outside Europe).
@@ -79,7 +92,9 @@ const playgroundPacks = <PlaygroundPack>[
   ], 35000),
 ];
 
+/// The pack with [id]: `world` ([worldPlaygroundPack]) or a regional one.
 PlaygroundPack? playgroundPack(String id) {
+  if (id == bundledPlaygroundPack) return worldPlaygroundPack;
   for (final p in playgroundPacks) {
     if (p.id == id) return p;
   }
@@ -89,6 +104,6 @@ PlaygroundPack? playgroundPack(String id) {
 /// File name of the bundled table in `assets/refs/`.
 const bundledPlaygroundAsset = 'playground.tsv';
 
-/// File name of a published pack (also Europe's, identical to the bundled
-/// table, so phones can update it between app releases).
+/// File name of a published pack (also the world pack's, identical to the
+/// bundled table, so phones can update it between app releases).
 String playgroundPackFileName(String packId) => 'playground-$packId.tsv.gz';

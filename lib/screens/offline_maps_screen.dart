@@ -14,7 +14,7 @@ import '../services/poi_pack_updater.dart';
 import '../services/reference_service.dart';
 import '../theme/palette.dart';
 
-export '../services/poi_pack_updater.dart' show poiPackStateFor;
+export '../services/poi_pack_updater.dart' show poiPackStateFor, poiPackCoveredByWorld;
 
 /// Offline maps (phone): installed maps, the download in progress, the
 /// catalogue (map regions and POI packs), download from a link, the Polish
@@ -527,8 +527,10 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
       }
       final bundled = _packs.bundledPack(cat);
       final isBundledPack = bundled?.packId == e.id;
+      final covered = poiPackCoveredByWorld(e, _packs);
       final stateText = switch (state) {
         PoiPackState.notInstalled => 'Not installed',
+        PoiPackState.builtIn when covered => 'Included in the worldwide data — no download needed',
         PoiPackState.builtIn => 'Built into the app (data ${_ymd(bundled!.stamp.date)})',
         PoiPackState.upToDate =>
           'Installed (data ${_ymd(inst!.date)})${isBundledPack ? ' — replaces the built-in data' : ''}',
@@ -573,8 +575,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
       KeyedSubtree(
         key: _poiPacksKey,
         child: _section('POI packs',
-          'Extra points of interest for the map and lists — e.g. playgrounds outside Europe (Europe is built '
-          'in). Updates are checked only when you refresh the catalogue.'),
+          'Points of interest for the map and lists — e.g. newer playground data (playgrounds worldwide are '
+          'built in). Updates are checked only when you refresh the catalogue.'),
       ),
       if (rows.isEmpty)
         ListTile(

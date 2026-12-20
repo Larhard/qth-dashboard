@@ -130,8 +130,11 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
 
   /// C2-2: an installed copy of the bundled table's pack that an app update
   /// caught up with (not newer than the bundled data) is never used — it is
-  /// deleted here, once at start-up, so its file (18 MB for Europe) does not
-  /// stay stuck with no way to remove it. No network; a few file operations.
+  /// deleted here, once at start-up, so its file (tens of MB for the world
+  /// table) does not stay stuck with no way to remove it. Regional packs a
+  /// world table makes redundant (e.g. "playground-europe" installed by
+  /// versions that bundled only Europe) go the same way ([selectPackSources]).
+  /// No network; a few file operations.
   Future<void> _dropStalePacks() async {
     for (final c in PoiCategory.values) {
       if (!c.supportsPacks) continue;
@@ -329,7 +332,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   }
 
   /// Date + version of the bundled table and the pack id it is published
-  /// under (e.g. "playground-europe"), or null — for [poiPackState].
+  /// under (e.g. "playground-world"), or null — for [poiPackState].
   @override
   ({String packId, PoiDataStamp stamp})? bundledPack(PoiCategory c) {
     final b = _bundled[c], p = _bundledPack[c];
@@ -339,7 +342,8 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
 
   /// What [c]'s table is merged from — the pure rule in [selectPackSources]
   /// (bundled + every installed pack; an installed copy of the bundled
-  /// table's pack replaces it only when newer — never both).
+  /// table's pack replaces it only when newer — never both; a world table is
+  /// used alone).
   PackSources packSources(PoiCategory c) => selectPackSources(
         hasBundled: _bundled[c] != null,
         bundledPack: bundledPack(c),

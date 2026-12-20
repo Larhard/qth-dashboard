@@ -110,3 +110,6 @@ android/key.properties       # release signing credentials — NEVER commit
 *.mbtiles
 *.mbtiles.part*
 *.tsv.gz
+
+# Locally rendered server configs (deploy/render-server-config.sh --out …)
+/server-config*/

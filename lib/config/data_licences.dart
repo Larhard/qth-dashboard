@@ -100,9 +100,11 @@ https://www.openstreetmap.org/copyright
 The playground points (OpenStreetMap leisure=playground: position, name,
 access, age range, fee, wheelchair tags) are extracted by
 tool/fetch_playgrounds.dart:
-  assets/refs/playground.tsv  — Europe, bundled in the app;
-  playground-<region>.tsv.gz  — downloadable POI packs for the rest of
-                                the world (offline-map catalogue);
+  assets/refs/playground.tsv  — the whole world, bundled in the app;
+  playground-world.tsv.gz     — the same table as a downloadable POI pack
+                                (newer data between app releases; regional
+                                playground-<region>.tsv.gz packs are
+                                optional, offline-map catalogue);
 and, on an explicit tap, looked up online around the user's position via
 public Overpass API instances (https://overpass-api.de, falling back to
 https://overpass.private.coffee) — they receive a box around the user's

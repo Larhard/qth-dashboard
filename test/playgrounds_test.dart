@@ -228,7 +228,7 @@ void main() {
   });
 
   group('packs', () {
-    test('every country is in exactly one pack; europe is the bundled one', () {
+    test('every country is in exactly one regional pack; the bundled world pack is their union', () {
       final seen = <String, String>{};
       for (final p in playgroundPacks) {
         for (final c in p.countries) {
@@ -237,10 +237,20 @@ void main() {
           seen[c] = p.id;
         }
       }
-      expect(playgroundPack(bundledPlaygroundPack)!.bundled, isTrue);
-      expect(playgroundPacks.where((p) => p.bundled), hasLength(1));
+      // The bundled pack is the world: every regional country, once, in order.
+      expect(bundledPlaygroundPack, 'world');
+      final world = playgroundPack(bundledPlaygroundPack)!;
+      expect(identical(world, worldPlaygroundPack), isTrue);
+      expect(world.bundled, isTrue);
+      expect(world.countries, [for (final p in playgroundPacks) ...p.countries]);
+      expect(world.countries.toSet(), seen.keys.toSet());
+      expect(world.estimatedRows, playgroundPacks.fold(0, (s, p) => s + p.estimatedRows));
+      // Regional packs are all downloadable (none bundled any more).
+      expect(playgroundPacks.where((p) => p.bundled), isEmpty);
+      expect(playgroundPack('europe')!.bundled, isFalse);
       expect(seen['PL'], 'europe');
       expect(seen['RU'], isNot('europe'));
+      expect(playgroundPackFileName('world'), 'playground-world.tsv.gz');
       expect(playgroundPackFileName('europe'), 'playground-europe.tsv.gz');
       expect(bundledPlaygroundAsset, 'playground.tsv');
       expect(playgroundPackFileName('africa'), 'playground-africa.tsv.gz');
