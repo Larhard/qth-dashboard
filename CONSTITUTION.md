@@ -364,6 +364,10 @@ should fit one of these rather than invent a new structure:
   (`tool/fetch_refs.dart`) and the in-app updater use the same pure-Dart
   parsers, so bundled and updated data cannot disagree. `models/`, `refdata/`
   and `config/` must never import Flutter; a test enforces this.
+- **Publishing tools fail closed.** Tools that produce data for users
+  (reference lists, POI packs, offline maps, catalogues) refuse empty, shrunk
+  or unvalidated output and never overwrite a published version with
+  different bytes, unless an explicit flag allows it.
 
 Known debt: `home_screen.dart` is a large `StatefulWidget` (a "god widget"). It is
 the one place that does not yet fit the above cleanly — see §10 for the planned

@@ -104,3 +104,9 @@ android/key.properties       # release signing credentials — NEVER commit
 
 # Playground data build cache (tool output, regenerated)
 /.playgrounds_cache/
+
+# Safety net: large generated/downloaded data must never be committed
+*.osm.pbf
+*.mbtiles
+*.mbtiles.part*
+*.tsv.gz

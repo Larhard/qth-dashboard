@@ -39,15 +39,24 @@ reading, searching, implementing and reviewing.
    that touch disjoint files, each with done-criteria.
 4. **Implement.** One `implementer` per slice. Parallel only when slices touch
    disjoint files; otherwise sequential. Give each the plan excerpt, files,
-   interfaces it must honour, and tests it must add.
+   interfaces it must honour, tests it must add, and the review checklist.
+   Every brief lists "You may edit: <paths>" and "Do not edit: <paths>";
+   before launching two implementers, check the lists do not intersect
+   (shared files → serialise those slices, or give one owner and let the
+   other put its needed changes in its report).
 5. **Test.** `tester` runs `flutter analyze`, `flutter test`, and the relevant
    builds. Failures go back to the implementer of that slice.
 6. **Review** (parallel). Run the reviewers relevant to the change — always
    correctness + tests; battery/performance for anything on the phone's hot
    path; ui for any screen; offline for anything touching data, network or
-   assets. Give them the diff scope (`git diff` paths), not your conclusions.
-7. **Fix.** Verify each finding yourself (reviewers can be wrong); send real
-   ones to an implementer; re-test.
+   assets. Give them the diff scope (`git diff` paths), not your conclusions,
+   plus `.claude/plans/review-checklist.md` — a living list of bug classes
+   found in earlier rounds, so they verify rather than rediscover. Add each
+   new class of real finding to it.
+7. **Fix.** Verify each finding yourself (reviewers can be wrong); an issue
+   found by ≥ 2 reviewers counts as confirmed, a single-reviewer finding needs
+   a repro or a failing test before it goes to an implementer. Send real ones
+   to an implementer with a regression test required per finding; re-test.
 8. **Ship.** Bump the version with `scripts/bump.ps1` (feature → minor, fix →
    patch, unless the user said otherwise), build, report to the user, commit.
 9. **Retro.** Run `retro` with a short factual account of the run (what was
@@ -61,8 +70,14 @@ reading, searching, implementing and reviewing.
 - Keep `.claude/plans/STATUS.md` current: slice table (done / in progress /
   next), next steps in order, open items for the user, how to resume.
 - Update STATUS.md and **commit** after each verified slice, after fixes, and
-  before any long or risky step. If parallel slices are mid-edit, still commit
-  a checkpoint and say in the message which parts are in progress.
+  before any long or risky step. Never `git add -A` / `commit -a`: stage by
+  explicit path from the implementer's touched-file list (`git add -- <paths>`),
+  then check `git diff --cached --stat` (nothing > 1 MB, nothing from another
+  slice). Files of slices still running stay uncommitted; do not commit them.
+- Before trusting a subagent's "already committed" claim, run
+  `git status --short <paths>` yourself.
+- Before a tool first writes a cache or output inside the repo, make sure its
+  directory is in `.gitignore`.
 - On resume, read STATUS.md and `git log` first; don't redo done slices.
 
 ## Rules

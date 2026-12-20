@@ -1,6 +1,6 @@
 # Retro proposals — map run (2026-12-20)
 
-Status of all: proposed.
+Status of all: applied 2026-12-20 (user approved all five).
 
 ## 1. Checkpoint commits by path, never `git add -A` (overlord SKILL.md)
 Problem: `git add -A` mid-parallel-run swept other slices' WIP and a 48 MB cache into commits (55b7858, 9fa14fa); reports were stale about what was committed.
