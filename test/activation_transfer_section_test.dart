@@ -132,6 +132,18 @@ void main() {
     expect(find.text('Nothing new — every date was already stored.'), findsOneWidget);
   });
 
+  testWidgets('summary counts favourites and notes even without activations', (tester) async {
+    await svc.setFavourite(PoiCategory.sota, 'SP/BZ-001', true);
+    await svc.setNote(PoiCategory.pota, 'PL-0001', 'parking by the gate');
+    addTearDown(() async {
+      await svc.setFavourite(PoiCategory.sota, 'SP/BZ-001', false);
+      await svc.setNote(PoiCategory.pota, 'PL-0001', '');
+    });
+    await pump(tester, ActivationTransferSection(dayMode: true, checkRefs: check, now: () => DateTime(2026, 1, 1)));
+    expect(find.text('None stored yet.'), findsNothing);
+    expect(find.text('1 favourite · 1 note stored'), findsOneWidget);
+  });
+
   testWidgets('clear all needs the confirmation tick', (tester) async {
     await svc.addActivation(PoiCategory.sota, 'SP/BT-001', DateTime(2024, 6, 1));
     await pump(tester, const ActivationTransferSection(dayMode: true));

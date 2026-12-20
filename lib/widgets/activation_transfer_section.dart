@@ -194,6 +194,17 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
     if (mounted) _snack('All activations deleted.');
   }
 
+  /// e.g. "3 references · 5 activation dates · 2 favourites · 1 note stored".
+  static String _storedSummary(int refs, int dates, int favs, int notes) {
+    String n(int c, String w) => '$c $w${c == 1 ? '' : 's'}';
+    final parts = [
+      if (refs > 0) ...[n(refs, 'reference'), n(dates, 'activation date')],
+      if (favs > 0) n(favs, 'favourite'),
+      if (notes > 0) n(notes, 'note'),
+    ];
+    return parts.isEmpty ? 'None stored yet.' : '${parts.join(' · ')} stored';
+  }
+
   @override
   Widget build(BuildContext context) {
     final log = _svc.log;
@@ -208,10 +219,7 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
                 child: LinearProgressIndicator(color: _pal.textDim, backgroundColor: _pal.divider),
               )
             : Text(
-                log.isEmpty
-                    ? 'None stored yet.'
-                    : '${log.refCount} reference${log.refCount == 1 ? '' : 's'} · '
-                        '${log.dateCount} activation date${log.dateCount == 1 ? '' : 's'} stored',
+                _storedSummary(log.refCount, log.dateCount, _svc.user.favouriteCount, _svc.user.noteCount),
                 style: sub),
         onTap: _busy ? null : _import,
       ),

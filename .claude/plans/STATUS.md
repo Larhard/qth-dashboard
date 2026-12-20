@@ -36,7 +36,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | F3 | Screens/theme/battery fixes | done (waits on F2 for O4 onAttributionTap + P11 BasemapStore.trim call; map_screen MapBounds import to recheck after F2) |
 | F4 | Web data perf + import matching | done, verified (SOTA web load 1.8–2.5 s → 0.36–0.57 s; startup fetch 42.9 → 26.8 MB; first search 3.9 s → 0.6 s) |
 | F2 | Map core fixes | done, verified (full suite 480 pass, analyze clean) |
-| S11 | Favourites + notes, backup v2, normalised ids (+ O4 attribution link, P11 trim, case-insensitive lookups) | done, verified (full suite 572 per report). Note: commit 55b7858's message is misleading — it also captured S11/S12a WIP. Small follow-up: Settings 'None stored yet' when only favourites/notes exist. |
+| S11 | Favourites + notes, backup v2, normalised ids (+ O4 attribution link, P11 trim, case-insensitive lookups) | done, verified (full suite 572 per report). Note: commit 55b7858's message is misleading — it also captured S11/S12a WIP. |
 | S12a | Playground data (Europe bundled) + POI pack format + online fallback service | **in progress** |
 | H1 | VPS hosting: nginx config (nginx -t OK), deploy scripts, systemd/cron refresh wrapper, docs/hosting.md, build-time QTH_CATALOG_URL | done, verified; refresh command placeholder until S12a; relative part URLs → S12a |
 | D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
