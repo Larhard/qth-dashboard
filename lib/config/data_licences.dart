@@ -154,7 +154,7 @@ online layer while the map is viewed and, on the phone, for an explicit
 download of a small area (capped number of tiles) into an offline map
 file.
 '''),
-      const DataLicence(['Copernicus DEM (offline-map relief)'], '''
+      const DataLicence(['Copernicus DEM (offline-map relief, summit activation zones)'], '''
 $copernicusDemNotice.
 
 Copernicus DEM GLO-30 / GLO-90, licence for the general public by ESA:
@@ -162,7 +162,9 @@ free use; this attribution notice is required.
 https://dataspace.copernicus.eu/explore-data/data-collections/copernicus-contributing-missions/collections-description/COP-DEM
 
 Used for hillshade and contour lines in the offline map files rendered
-by this project (scripts/offline_maps/).
+by this project (scripts/offline_maps/), and for the estimated summit
+activation zones (SOTA, GMA, HEMA) bundled in assets/zones/
+(tool/summit_zones/, docs/summit-zones.md).
 '''),
       // Amateur-radio award program reference lists (assets/refs/*.tsv and
       // lists downloaded on demand from Settings).
