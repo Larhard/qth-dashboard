@@ -38,7 +38,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | F2 | Map core fixes | done, verified (full suite 480 pass, analyze clean) |
 | S11 | Favourites + notes, backup v2, normalised ids (+ O4 attribution link, P11 trim, case-insensitive lookups) | done, verified (full suite 572 per report). Note: commit 55b7858's message is misleading — it also captured S11/S12a WIP. |
 | S12a | Playground data (Europe bundled) + POI pack format + online fallback service | **in progress** |
-| H1 | VPS hosting: nginx config (nginx -t OK), deploy scripts, systemd/cron refresh wrapper, docs/hosting.md, build-time QTH_CATALOG_URL | done, verified; refresh command placeholder until S12a; relative part URLs → S12a |
+| H1 | VPS hosting (small shared VPS: mixed hosting, capped refresh, disk guard, prune-maps, catalog-only deploy) | done, verified (nginx -t, systemd verify, sshd container). Refresh command placeholder until S12a reports; catalogue race (catalog-only vs refresh) documented |
 | D1 | Docs: README, CONSTITUTION, docs/offline-maps.md §6, docs/activations.md, shared `registerDataLicences()` | done, verified (planner wiring in P2) |
 
 ## Next steps (in order)

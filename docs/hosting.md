@@ -20,6 +20,12 @@ Everything here is in `deploy/`:
 
 `qth.example.org` stands for your domain throughout.
 
+> **Small or shared VPS?** (e.g. 4 GB RAM, ≤ 10 GB disk, other services on
+> the same machine.) Read [§11](#11-small-shared-vps-4-gb-ram--10-gb-disk) first:
+> the recommended setup there keeps the big offline-map files on GitHub
+> Releases and only the planner, the catalogue and the small POI packs on
+> the VPS.
+
 ## Contents
 1. [Server layout](#1-server-layout)
 2. [Set up the server](#2-set-up-the-server)
@@ -30,7 +36,8 @@ Everything here is in `deploy/`:
 7. [Bandwidth and disk](#7-bandwidth-and-disk)
 8. [Check and troubleshoot](#8-check-and-troubleshoot)
 9. [Refresh POI packs on the server automatically](#9-refresh-poi-packs-on-the-server-automatically)
-10. [Offline map renders: on the PC, or on a big VPS](#10-offline-map-renders-on-the-pc-or-on-a-big-vps)
+10. [Offline map renders: on the PC](#10-offline-map-renders-on-the-pc)
+11. [Small, shared VPS (4 GB RAM / 10 GB disk)](#11-small-shared-vps-4-gb-ram--10-gb-disk)
 
 ## 1. Server layout
 
@@ -38,7 +45,7 @@ Everything here is in `deploy/`:
 /var/www/qth/
 ├── web -> releases/web-20261220-101500    symlink to the live planner (switched atomically)
 ├── releases/
-│   ├── web-20261220-101500/               one directory per deploy (newest 3 kept)
+│   ├── web-20261220-101500/               one directory per deploy (newest 2 kept)
 │   └── web-20261218-090000/
 ├── maps/                                  served at https://qth.example.org/maps/
 │   ├── catalog.json                       the catalogue (no-cache)
@@ -152,7 +159,10 @@ What it does:
 3. Uploads one `.tgz`, unpacks it into `releases/web-<UTC time>/`, writes
    `.gz` copies of text files for nginx's `gzip_static`, then switches the
    `web` symlink in one step: visitors never see a half-uploaded site.
-4. Keeps the newest 3 releases (`-Keep` / `--keep`).
+4. Keeps the newest 2 releases (`-Keep` / `--keep`), about 120 MB each on
+   the server (Flutter's debug `*.symbols` files are not uploaded).
+5. Checks first that the server keeps at least 1 GB free after the upload
+   (`-MinFreeMB` / `--min-free-mb`), and stops otherwise.
 
 **Roll back** to an older release on the server:
 ```bash
@@ -208,6 +218,14 @@ dart tool/build_map_catalog.dart --check dist/offline-maps/release/catalog.json
   in one step, so phones never see a catalogue that points at missing
   files.
 - `-MapsDir` / `--maps DIR` uploads another directory.
+- `-CatalogOnly` / `--catalog-only` uploads only `catalog.json` (the map
+  files live on GitHub Releases; §5, §11).
+- `-PruneMaps` / `--prune-maps` deletes, after publishing, every offline-map
+  file (`*.mbtiles`, `*.mbtiles.partN`) under `maps/v/` that the new
+  catalogue no longer lists: only **one map version** stays on the server.
+  POI packs are never touched (their refresh tool retires old ones itself).
+- Before uploading, the script checks the server will still have 1 GB free
+  afterwards (`-MinFreeMB` / `--min-free-mb`); otherwise nothing is sent.
 - At the end the script lists where the catalogue's part URLs point. They
   should all be under `https://qth.example.org/maps/v/…/` (or GitHub, if
   you mix on purpose).
@@ -245,9 +263,11 @@ gets a "checksum mismatch" message instead.
   the traffic.
 - **Catalogue on GitHub, files on your server** works the same way round.
 
-Part URLs in `catalog.json` are always **full URLs** (relative URLs are not
-supported by the app yet), so each region can point anywhere that serves
-HTTP Range.
+Part URLs in `catalog.json` may be **full URLs** (each region can point
+anywhere that serves HTTP Range, e.g. GitHub) or **relative** to
+`catalog.json` (e.g. `v/2026-12-20/…`, as the POI refresh writes them),
+which the app resolves against the catalogue's own address. Relative URLs
+make a whole pack set movable to another server unchanged.
 
 ## 6. Point the app at your catalogue
 
@@ -275,7 +295,8 @@ catalogue** / **Refresh** or start a download.
   VPS plan's traffic quota; the commented `limit_rate` / `limit_conn` lines
   in `qth.conf` cap what one client can take.
 - Disk: the live pack set, plus the older `v/<date>/` directories still
-  referenced by the catalogue, plus 3 planner releases (about 40 MB each).
+  referenced by the catalogue, plus 2 planner releases (about 120 MB each
+  with the `.gz` copies). Budget for a small VPS: §11.
 - The planner itself is about 10 MB on the first visit (CanvasKit ≈ 7 MB
   of it, gzip-compressed on the wire), then only revalidation requests.
 
@@ -317,34 +338,36 @@ curl -sI https://qth.example.org/ | grep -i content-security-policy
 ## 9. Refresh POI packs on the server automatically
 
 The POI packs (playgrounds, …) are built from OpenStreetMap by a headless,
-deterministic Dart tool: the same input gives the same pack, it only
-re-fetches countries older than its maximum age, keeps previous pack versions
-for a while, and replaces `catalog.json` atomically. So it can run unattended
-on the VPS and write straight into `/var/www/qth/maps`; phones see the new
-packs the next time someone taps **Refresh** in the app.
+deterministic, plain-Dart tool (no Flutter needed): the same data gives the
+same packs, it only re-fetches countries older than its maximum age,
+publishes into the pack directory (`v/<data-date>/…` plus an atomic merge
+into `catalog.json` that keeps the map regions), and deletes superseded pack
+files some days after they were replaced. So it runs unattended on the VPS,
+and phones see new packs the next time someone taps **Refresh** in the app.
+Tool details: [playgrounds.md](playgrounds.md).
 
-> **Command placeholder.** The exact tool command is set in
-> `/etc/qth-refresh.env` (`QTH_REFRESH_CMD`). The example uses
-> `tool/fetch_playgrounds.dart`; check [playgrounds.md](playgrounds.md) for
-> the final entry point and options before enabling the timer.
+> **The command** is a setting, `QTH_REFRESH_CMD` in `/etc/qth-refresh.env`.
+> The example there follows the tool's current options; check it against
+> `dart tool/fetch_playgrounds.dart --help` before enabling the timer.
 
 ### 9.1 Install
 As root on the VPS (the refresh runs as the same unprivileged `deploy` user
 that owns `/var/www/qth`):
 ```bash
+sudo apt install dart            # Dart SDK, ≈ 0.5 GB (Google's apt repo: see dart.dev/get-dart)
 sudo mkdir -p /opt/qth && sudo chown deploy:deploy /opt/qth
-sudo -u deploy git clone https://github.com/Larhard/qth-dashboard.git /opt/qth/qth-dashboard
+sudo -u deploy git clone --depth 1 https://github.com/Larhard/qth-dashboard.git /opt/qth/qth-dashboard
 sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.env.example /etc/qth-refresh.env
-sudo nano /etc/qth-refresh.env            # paths, mode, the refresh command
+sudo nano /etc/qth-refresh.env            # paths, disk budget, the refresh command
 ```
-Pick how the tool runs (`QTH_REFRESH_MODE`):
-- **`docker`** (default): in the Flutter image `ghcr.io/cirruslabs/flutter`
-  (about 2 GB, pulled once). Install Docker (`apt install docker.io`) and
-  `sudo usermod -aG docker deploy`. Membership of `docker` is root-equivalent:
-  use a dedicated VPS or the local mode if that matters to you.
-- **`local`**: install the Flutter SDK for the `deploy` user (it must be on
-  that user's `PATH`; the tool reuses the app's code, and the project needs
-  Flutter to resolve its packages).
+Runner (`QTH_REFRESH_MODE`):
+- **`local`** (default): the Dart SDK on the `deploy` user's `PATH`
+  (≈ 0.5 GB). No Docker needed.
+- **`docker`**: the official `dart:stable` image (≈ 0.8 GB, pulled once).
+  Needs Docker, `sudo usermod -aG docker deploy` (root-equivalent!) and
+  `SupplementaryGroups=docker` in the unit. The unit's caps don't reach the
+  container, so the wrapper passes `QTH_DOCKER_LIMITS` (`--memory 768m
+  --cpus 0.5`) to `docker run`.
 
 Then schedule it, **systemd timer** (preferred):
 ```bash
@@ -353,80 +376,156 @@ sudo cp qth-refresh.service qth-refresh.timer /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now qth-refresh.timer
 ```
-or **cron**:
+or **cron** (a system cron file; the job still runs as `deploy`, inside a
+resource-capped `systemd-run` scope):
 ```bash
 sudo mkdir -p /var/log/qth && sudo chown deploy:deploy /var/log/qth
 sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.logrotate /etc/logrotate.d/qth-refresh
-sudo crontab -u deploy /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.cron   # replaces deploy's crontab
+sudo cp /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.cron /etc/cron.d/qth-refresh
 ```
 
-What a run does (`deploy/refresh/qth-refresh.sh`): takes a lock (a second
-run while one is going exits with 75 and is not an error), `git pull
---ff-only` (turn off with `QTH_GIT_PULL=0`), runs the tool at low priority
-(`nice 15`, idle I/O class), logs the result and the new `catalog.json`
-size. The tool's own exit status is passed through: 0 ok, non-zero failed
-(the previous packs stay published).
+What a run does (`deploy/refresh/qth-refresh.sh`):
+1. Takes a lock: a second run while one is going exits with 75 (skipped,
+   not an error).
+2. **Disk guard:** before writing anything, refuses with exit 3 if the pack
+   file system has less than `QTH_MIN_FREE_MB` (1 GB) free, or if
+   `/var/www/qth` + `/opt/qth` use more than `QTH_BUDGET_MB` (8 GB). The
+   published data stays as it is.
+3. `git pull --ff-only` (turn off with `QTH_GIT_PULL=0`).
+4. Runs the tool with a capped Dart heap (`QTH_DART_OPTS`,
+   `--old_gen_heap_size=512`). The example command uses **Overpass only**
+   (`--source overpass`): the Geofabrik fallback would download whole
+   country extracts, many GB, which a small VPS can't hold.
+5. Logs the exit status and the new `catalog.json`.
+
+Exit status: 0 all packs published · 1 partial (failed packs keep their
+previous files and entries; retried next time) · 2 failed, nothing
+published · 3 refused by the disk guard · 75 skipped (already running).
+
+**Resource caps** (the server is shared): the unit sets `MemoryHigh=512M`,
+`MemoryMax=768M` (no swap), `CPUQuota=50%`, `CPUWeight=10`, `IOWeight=10`,
+idle I/O class, `Nice=15`, `TasksMax=64`. The cron line applies the same
+caps through `systemd-run --scope` (systemd ≥ 248 for `--uid` with
+`--scope`; Debian 12 / Ubuntu 22.04+). Without systemd only `nice`/`ionice`
+and the Dart heap cap apply (`ulimit -v` breaks the Dart VM, which reserves
+far more address space than it uses).
 
 ### 9.2 Schedule
 The timer runs **weekly** (Monday 03:30, randomised by up to 2 h, caught up
 after downtime). Playground data changes slowly: **weekly or monthly** is
 plenty, and keeps the load on the free public Overpass servers fair (they
-ask for no heavy automated use). Monthly: `OnCalendar=*-*-01 03:30` in the
-timer (`sudo systemctl edit --full qth-refresh.timer`), or `30 3 1 * *` in
-cron. Don't run it daily.
+ask for no heavy automated use; the tool pauses between queries). Since the
+tool only re-fetches countries older than its maximum age, most weekly runs
+are short. Monthly: `OnCalendar=*-*-01 03:30` in the timer (`sudo systemctl
+edit --full qth-refresh.timer`), or `30 3 1 * *` in the cron file. Don't
+run it daily.
 
 ### 9.3 First run and checking results
 ```bash
-sudo systemctl start qth-refresh.service      # first run (may take hours; returns when done)
+sudo systemctl start qth-refresh.service      # first run: every country (hours); returns when done
 systemctl status qth-refresh.service          # last result
 systemctl list-timers qth-refresh.timer       # next run
 journalctl -u qth-refresh.service -n 100      # log (cron: /var/log/qth/refresh.log)
-ls -l /var/www/qth/maps/                      # new pack files + catalog.json
+ls -l /var/www/qth/maps/v/                    # pack files
 curl -s https://qth.example.org/maps/catalog.json | head -c 600
 ```
-The first run fetches every country and is the slow one; later runs only
-re-fetch what is older than the tool's maximum age. Its download cache lives
-in the checkout (`/opt/qth/qth-dashboard/.playgrounds_cache`).
+The first run fetches every country and is the slow one. Its per-country
+cache lives in the checkout (`/opt/qth/qth-dashboard/.playgrounds_cache`),
+so an interrupted run resumes.
 
 **Failure notification (optional).** Install
 `deploy/refresh/qth-refresh-notify@.service` to `/etc/systemd/system/`, set
 your address in it, and uncomment `OnFailure=` in `qth-refresh.service`. It
 mails the last 80 log lines (needs a working `mail` command); swap the
-`ExecStart` for a `curl` to a chat webhook or ntfy if you prefer. With cron,
-set `MAILTO=` and drop the log redirect.
+`ExecStart` for a `curl` to a chat webhook or ntfy if you prefer. Exit 1
+(partial) counts as a failure; use `SuccessExitStatus=1 75` to silence it.
+With cron, set `MAILTO=` and drop the log redirect.
 
 ### 9.4 Disk and RAM
-- **RAM:** about 0.5–1 GB while the tool runs (the Dart VM plus one
-  country's data in memory); 2 GB total on the VPS is comfortable.
-- **Disk:** the Flutter image (≈ 2 GB, docker mode) or SDK (≈ 2 GB), the
-  download cache (tens of MB with Overpass; several GB if the tool falls
-  back to Geofabrik extracts, which it deletes after filtering unless told
-  to keep them), and the packs themselves (≈ 1–30 MB each) plus the
-  previous versions the tool keeps.
-- **CPU:** mostly idle — the run is dominated by polite pauses between
+- **RAM:** ≈ 0.3–0.5 GB during a run, hard-capped at 768 MB.
+- **Disk:** Dart SDK ≈ 0.5 GB (or the `dart:stable` image ≈ 0.8 GB), the
+  shallow checkout ≈ 0.2 GB, the Overpass cache ≈ 50–100 MB, and the packs:
+  about 13 bytes per playground, so all packs together are in the tens of
+  MB; with superseded versions kept for the grace period, plan ≈ 50 MB for
+  the pack directory (current numbers in [playgrounds.md](playgrounds.md)).
+- **CPU:** mostly idle: the run is dominated by the pauses between
   Overpass requests.
 
-## 10. Offline map renders: on the PC, or on a big VPS
+## 10. Offline map renders: on the PC
 
 Rendering offline **maps** (QGIS in Docker, [offline-maps.md](offline-maps.md))
-is a different, much heavier job: 1–2 GB of RAM per render worker, several
-GB of downloads and cache, about 1 GB of output per region, and hours of
-CPU. The default is: **render on the PC, upload with `deploy … --maps`**
-(section 4).
+is a different, much heavier job: about 5 GB of RAM for a useful number of
+render workers, a 2.6 GB Docker image, several GB of OSM / elevation
+downloads and cache, about 1 GB of output per region, and hours of CPU.
+**Render on the PC** and publish the result: to GitHub Releases (the
+recommended setup, §11) or to the VPS with `deploy … --maps` (§4).
 
-On a VPS with **at least 8 GB of RAM** and **50+ GB free disk**, the same
-scripts work there too (they only need Docker and bash):
-```bash
-cd /opt/qth/qth-dashboard
-./scripts/offline_maps/make_region.sh pl-mountains --threads 2        # ~1.5–2 GB RAM per thread
-./scripts/offline_maps/package_region.sh pl-mountains --base-url https://qth.example.org/maps/v/$(date +%F)
-mkdir -p /var/www/qth/maps/v/$(date +%F)
-cp dist/offline-maps/release/pl-mountains.mbtiles* /var/www/qth/maps/v/$(date +%F)/
-cp dist/offline-maps/release/catalog.json /var/www/qth/maps/.catalog.json.upload && \
-  mv -f /var/www/qth/maps/.catalog.json.upload /var/www/qth/maps/catalog.json
+Don't render on a small or shared VPS: it would hold the machine's memory
+and CPU for hours and needs more disk than such a server has.
+
+## 11. Small, shared VPS (4 GB RAM / 10 GB disk)
+
+On a VPS like this, with other services on it, keep to what is small and
+cheap to serve, and let GitHub carry the big files.
+
+**Recommended setup (mixed hosting):**
+
+| what | where | why |
+|---|---|---|
+| Web planner | VPS (`/`) | ≈ 120 MB per release |
+| `catalog.json` | VPS (`/maps/catalog.json`) | you control it; the POI refresh merges into it |
+| POI packs (playgrounds…) | VPS (`/maps/v/…`), refreshed weekly by the timer | ≈ 50 MB in total |
+| Offline **map** files | **GitHub Releases** (absolute URLs in the VPS catalogue) | ≈ 3.4 GB per version (pl-mountains 1.46 GB, pl-country 0.85 GB, pl-baltic 1.12 GB): too big to keep two versions here, and GitHub serves the traffic |
+| Map rendering | **PC** | needs ≈ 5 GB RAM and tens of GB of disk |
+
+**Disk budget (10 GB):**
+
+| item | size |
+|---|---|
+| Planner: 2 releases × ≈ 120 MB | ≈ 0.25 GB |
+| POI packs incl. superseded versions in their grace period | ≈ 0.05 GB |
+| Refresh: Dart SDK (or `dart:stable` image) | ≈ 0.5 GB (0.8 GB) |
+| Refresh: repo checkout + Overpass cache | ≈ 0.3 GB |
+| Logs (journal share, or `refresh.log` rotated, 6 months) | < 0.05 GB |
+| **Total (recommended setup)** | **≈ 1.2 GB** |
+| *Optional: map files on the VPS, one version* | *+ 3.4 GB → ≈ 4.6 GB* |
+| *…while uploading a new map version (old + new)* | *+ 3.4 GB → ≈ 8 GB peak* |
+
+The refresh's disk guard refuses to run when `/var/www/qth` + `/opt/qth`
+exceed 8 GB or less than 1 GB is free; the deploy scripts refuse uploads
+that would leave less than 1 GB free.
+
+**Publishing a new map version in this setup** (on the PC):
+```powershell
+# 1. Start from the live catalogue, so the POI entries are kept.
+curl.exe -fo dist\offline-maps\release\catalog.json https://qth.example.org/maps/catalog.json
+# 2. Package with the default --base-url (the GitHub release): absolute GitHub URLs.
+.\scripts\offline_maps\package_region.ps1 pl-mountains
+# 3. Upload the map files (only) to the GitHub release.
+gh release upload offline-maps --repo Larhard/qth-dashboard --clobber dist\offline-maps\release\pl-mountains.mbtiles*
+# 4. Publish the catalogue on the VPS.
+.\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -CatalogOnly
 ```
-(Fetch the live `catalog.json` into `dist/offline-maps/release/` first, as in
-section 4.2, so POI entries are kept.) Run it by hand, with `nice`, when
-the server is quiet: a monthly map refresh is a manual job, not a timer —
-OSM data for a region changes little month to month, and a render can take
-the VPS's CPU for hours.
+Don't publish the catalogue while the refresh is running
+(`systemctl is-active qth-refresh.service`), or one of the two updates is
+lost (the next refresh re-adds its POI entries; a lost map entry needs
+step 4 again). The phone's catalogue address is then
+`https://qth.example.org/maps/catalog.json` (§6).
+
+**If you host the maps on the VPS anyway:** keep **one** version only.
+Upload with `-PruneMaps` / `--prune-maps`, which deletes the previous
+version's map files once the new catalogue is live. During the upload both
+versions are on disk (≈ 8 GB peak with everything else), so upload one
+region at a time, or delete the old region's files first (that region is
+then unavailable until its upload finishes).
+
+**Sharing the server with other services:**
+- nginx: `qth.conf` adds only its own `server_name` blocks and `qth_`-named
+  maps / zones; global settings (workers, connections, logs,
+  `default_server`) stay untouched. Optional per-IP limits for `/maps/`
+  (`limit_conn`, `limit_req`, `limit_rate`) are in the file, commented.
+- Traffic: with the maps on GitHub, the VPS serves only the planner
+  (≈ 10 MB per first visit, then revalidations) and POI packs (≤ 10 MB per
+  download).
+- The refresh is capped at 768 MB RAM, half a CPU and the lowest I/O
+  priority, and runs at night.

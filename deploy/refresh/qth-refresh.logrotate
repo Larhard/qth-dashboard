@@ -3,7 +3,7 @@
 #   sudo cp deploy/refresh/qth-refresh.logrotate /etc/logrotate.d/qth-refresh
 /var/log/qth/refresh.log {
     monthly
-    rotate 12
+    rotate 6
     compress
     delaycompress
     missingok

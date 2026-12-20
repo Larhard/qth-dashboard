@@ -15,7 +15,7 @@
 #   -Web                 build the planner and switch <root>/web to it atomically
 #   -SkipBuild           with -Web: deploy the existing build\web as it is
 #   -BaseHref PATH       with -Web: base href (default /)
-#   -Keep N              with -Web: web releases kept on the server (default 3)
+#   -Keep N              with -Web: web releases kept on the server (default 2)
 #   -Maps                upload packs from -MapsDir (default dist\offline-maps\release):
 #                        every file except catalog.json and *.package.json goes
 #                        to <root>/maps/<subdir>/ (files of the same size already
@@ -24,11 +24,20 @@
 #   -Subdir PATH         with -Maps: remote sub-directory for the pack files,
 #                        e.g. v/2026-12-20 (match package_region --base-url)
 #   -Verify              with -Maps: compare SHA-256 of the uploaded files
+#   -CatalogOnly         with -Maps: upload only catalog.json (map files live on
+#                        GitHub Releases or elsewhere; the recommended small-VPS setup)
+#   -PruneMaps           with -Maps: after publishing, delete offline-MAP files
+#                        under <root>/maps/v/ that catalog.json no longer lists
+#                        (keeps one map version: for small disks). POI packs
+#                        are never touched (their refresh tool retires them).
+#   -MinFreeMB N         refuse to upload if the server would have less than
+#                        N MB free afterwards (default 1024)
 #   -DryRun              print what would be done, change nothing
 #
 # Examples:
 #   .\deploy\deploy.ps1 -HostName deploy@qth.example.org -Web
 #   .\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -Subdir v/2026-12-20 -Verify
+#   .\deploy\deploy.ps1 -HostName deploy@qth.example.org -Maps -CatalogOnly   # maps on GitHub
 param(
     [string]$HostName = $env:QTH_DEPLOY_HOST,
     [int]$Port = $(if ($env:QTH_DEPLOY_PORT) { [int]$env:QTH_DEPLOY_PORT } else { 22 }),
@@ -38,11 +47,14 @@ param(
     [switch]$Web,
     [switch]$SkipBuild,
     [string]$BaseHref = '/',
-    [int]$Keep = 3,
+    [int]$Keep = 2,
     [switch]$Maps,
     [string]$MapsDir = 'dist\offline-maps\release',
     [string]$Subdir = '',
     [switch]$Verify,
+    [switch]$PruneMaps,
+    [switch]$CatalogOnly,
+    [int]$MinFreeMB = 1024,
     [switch]$DryRun
 )
 $ErrorActionPreference = 'Stop'
@@ -81,6 +93,17 @@ function Get-RemoteOutput([string[]]$argList) {
     $out = & ssh @sshOpts $HostName bash $helper @argList
     if ($LASTEXITCODE -ne 0) { Stop-Deploy "ssh failed (exit $LASTEXITCODE)." }
     return @($out)
+}
+
+function Test-ServerSpace([long]$bytes) {
+    if ($DryRun -or $bytes -le 0) { return }
+    $free = [long](Get-RemoteOutput @('disk-free', $Root))[0]
+    $need = $bytes + [long]$MinFreeMB * 1MB
+    Write-Host ("Server: {0} MB free; this upload: {1} MB (+ {2} MB kept free)." -f [long]($free / 1MB), [long]($bytes / 1MB), $MinFreeMB)
+    if ($free -lt $need) {
+        Stop-Deploy ('Not enough disk space on the server - nothing uploaded. Free space (e.g. -PruneMaps on an ' +
+            'earlier run, or delete old maps/v/<date>/ directories) or lower -MinFreeMB.')
+    }
 }
 
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ("qth-deploy-" + [Guid]::NewGuid().ToString('N'))
@@ -130,8 +153,12 @@ try {
         $tgz = Join-Path $tmp 'web.tgz'
         Write-Host "Packing $webDir ..."
         if (-not $DryRun) {
-            & tar -czf $tgz -C $webDir .
+            & tar -czf $tgz --exclude '*.symbols' -C $webDir .
             if ($LASTEXITCODE -ne 0) { Stop-Deploy 'tar failed.' }
+            # Unpacked size plus the .gz copies: roughly 1.5x the build.
+            $webBytes = (Get-ChildItem -Path $webDir -Recurse -File | Where-Object { $_.Name -notlike '*.symbols' } |
+                    Measure-Object -Property Length -Sum).Sum
+            Test-ServerSpace ([long]($webBytes * 1.5))
         }
         Invoke-Step 'scp' ($scpOpts + @($tgz, "${HostName}:$Root/releases/web-$stamp.tgz"))
         Invoke-Remote @('activate-web', $Root, $stamp, "$Keep")
@@ -148,9 +175,12 @@ try {
         $remoteList = @()
         if (-not $DryRun) { $remoteList = Get-RemoteOutput @('list-maps', $Root) }
 
-        $files = @(Get-ChildItem -Path $src -Recurse -File | Where-Object {
-                $_.Name -ne 'catalog.json' -and $_.Name -notlike '*.package.json' -and -not $_.Name.StartsWith('.')
-            } | Sort-Object FullName)
+        $files = @()
+        if (-not $CatalogOnly) {
+            $files = @(Get-ChildItem -Path $src -Recurse -File | Where-Object {
+                    $_.Name -ne 'catalog.json' -and $_.Name -notlike '*.package.json' -and -not $_.Name.StartsWith('.')
+                } | Sort-Object FullName)
+        }
         $rel = @{}
         foreach ($f in $files) {
             $r = $f.FullName.Substring($src.Length + 1).Replace('\', '/')
@@ -162,12 +192,18 @@ try {
         $dirs = @($dirs | Sort-Object -Unique)
         if ($dirs.Count -gt 0) { Invoke-Remote (@('prepare-maps', $Root) + $dirs) }
 
+        $todo = @(); [long]$total = 0
         foreach ($f in $files) {
             $r = $rel[$f.FullName]
             if ($remoteList -contains "$($f.Length) $prefix$r") {
                 Write-Host "= $prefix$r (same size on the server, skipped)"
                 continue
             }
+            $todo += $f; $total += $f.Length
+        }
+        Test-ServerSpace $total
+        foreach ($f in $todo) {
+            $r = $rel[$f.FullName]
             Invoke-Step 'scp' ($scpOpts + @($f.FullName, "${HostName}:$dest/$r"))
         }
 
@@ -199,6 +235,7 @@ try {
         } else {
             Write-Host "No catalog.json in ${src}: pack files uploaded, catalogue unchanged."
         }
+        if ($PruneMaps) { Invoke-Remote @('prune-maps', $Root) }
     }
 
     Write-Host 'Done.'

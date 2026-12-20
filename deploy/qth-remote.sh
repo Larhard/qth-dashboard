@@ -18,6 +18,14 @@
 #       <root>/maps/catalog.json atomically (the last step of a pack upload).
 #   qth-remote.sh sha256 <root> <relative path>...
 #       prints "<sha256>  <path>" for files under <root>/maps.
+#   qth-remote.sh disk-free <root>
+#       prints the free bytes on the file system of <root>, then the bytes
+#       used by <root> itself.
+#   qth-remote.sh prune-maps <root> [--dry-run]
+#       deletes offline-MAP files (*.mbtiles, *.mbtiles.partN) under
+#       <root>/maps/v/ that the live catalog.json no longer references, then
+#       empty directories. POI packs are left alone (their refresh tool
+#       retires them itself, after a grace period).
 set -euo pipefail
 umask 022
 
@@ -33,9 +41,10 @@ case "$cmd" in
     [[ -f "$rel/index.html" ]] || { echo "release has no index.html" >&2; exit 1; }
     chmod -R a+rX "$rel"
     # Pre-compressed copies for nginx `gzip_static on` (saves CPU per request).
+    find "$rel" -type f -name '*.symbols' -delete   # debug symbols: not needed to run
     find "$rel" -type f -size +1k \( -name '*.js' -o -name '*.mjs' -o -name '*.wasm' -o -name '*.json' \
         -o -name '*.tsv' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.otf' \
-        -o -name '*.ttf' -o -name '*.symbols' -o -name 'NOTICES' \) -exec gzip -k -9 -n -f {} +
+        -o -name '*.ttf' -o -name 'NOTICES' \) -exec gzip -k -9 -n -f {} +
     # First deploy over a plain directory: keep it aside.
     if [[ -d "$root/web" && ! -L "$root/web" ]]; then
       mv "$root/web" "$root/web.before-symlink-$stamp"
@@ -71,6 +80,30 @@ case "$cmd" in
     root="$1"; shift
     cd "$root/maps"
     sha256sum -- "$@"
+    ;;
+  disk-free)
+    root="$1"
+    df -B1 --output=avail "$root" | tail -n 1 | tr -d ' '
+    du -sb "$root" | cut -f1
+    ;;
+  prune-maps)
+    root="$1"; dry="${2:-}"
+    cat="$root/maps/catalog.json"
+    [[ -s "$cat" ]] || { echo "no $cat: nothing pruned" >&2; exit 0; }
+    # Paths the catalogue references, relative to maps/ ("v/<dir>/<file>"):
+    # works for relative URLs and for absolute URLs pointing at this server.
+    refs="$(grep -o '"url"[[:space:]]*:[[:space:]]*"[^"]*"' "$cat" | sed 's/.*"\([^"]*\)"$/\1/' |
+            sed -nE -e 's#^(v/[^?#]*).*$#\1#p' -e 's#^[a-z]+://[^/]+/(.*/)?maps/(v/[^?#]*).*$#\2#p' || true)"
+    n=0
+    while IFS= read -r f; do
+      [[ -n "$f" ]] || continue
+      if ! grep -qxF "$f" <<< "$refs"; then
+        if [[ "$dry" == --dry-run ]]; then echo "would delete maps/$f"; else rm -f -- "$root/maps/$f"; echo "deleted maps/$f"; fi
+        n=$((n + 1))
+      fi
+    done < <(cd "$root/maps" && find v -type f \( -name '*.mbtiles' -o -name '*.mbtiles.part*' \) 2>/dev/null | sort)
+    [[ "$dry" == --dry-run ]] || find "$root/maps/v" -mindepth 1 -type d -empty -delete 2>/dev/null || true
+    echo "prune-maps: $n unreferenced map file(s)"
     ;;
   *)
     echo "unknown command: $cmd" >&2; exit 1 ;;

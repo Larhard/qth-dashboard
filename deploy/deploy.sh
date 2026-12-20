@@ -16,7 +16,7 @@
 #   --web              build the planner and switch <root>/web to it atomically
 #   --skip-build       with --web: deploy the existing build/web as it is
 #   --base-href PATH   with --web: base href (default /)
-#   --keep N           with --web: web releases kept on the server (default 3)
+#   --keep N           with --web: web releases kept on the server (default 2)
 #   --maps [DIR]       upload packs from DIR (default dist/offline-maps/release):
 #                      every file except catalog.json and *.package.json goes
 #                      to <root>/maps/<subdir>/ (files of the same size already
@@ -25,11 +25,20 @@
 #   --subdir PATH      with --maps: remote sub-directory for the pack files,
 #                      e.g. v/2026-12-20 (match package_region --base-url)
 #   --verify           with --maps: compare SHA-256 of the uploaded files
+#   --catalog-only     with --maps: upload only catalog.json (map files live on
+#                      GitHub Releases or elsewhere; the recommended small-VPS setup)
+#   --prune-maps       with --maps: after publishing, delete offline-MAP files
+#                      under <root>/maps/v/ that catalog.json no longer lists
+#                      (keeps one map version: for small disks). POI packs
+#                      are never touched (their refresh tool retires them).
+#   --min-free-mb N    refuse to upload if the server would have less than
+#                      N MB free afterwards (default 1024)
 #   --dry-run          print what would be done, change nothing
 #
 # Examples:
 #   deploy/deploy.sh --host deploy@qth.example.org --web
 #   deploy/deploy.sh --host deploy@qth.example.org --maps --subdir v/2026-12-20 --verify
+#   deploy/deploy.sh --host deploy@qth.example.org --maps --catalog-only   # maps on GitHub
 set -euo pipefail
 
 root_dir="$(cd "$(dirname "$0")/.." && pwd)"
@@ -39,7 +48,7 @@ remote_root="${QTH_DEPLOY_ROOT:-/var/www/qth}"
 identity="${QTH_DEPLOY_IDENTITY:-}"
 extra_opts=()
 do_web=0; do_maps=0; skip_build=0; verify=0; dry=0
-base_href="/"; keep=3; maps_dir="dist/offline-maps/release"; subdir=""
+base_href="/"; keep=2; prune_maps=0; catalog_only=0; min_free_mb=1024; maps_dir="dist/offline-maps/release"; subdir=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -57,8 +66,11 @@ while [[ $# -gt 0 ]]; do
             shift ;;
     --subdir) subdir="${2:?}"; shift 2 ;;
     --verify) verify=1; shift ;;
+    --prune-maps) prune_maps=1; shift ;;
+    --catalog-only) catalog_only=1; shift ;;
+    --min-free-mb) min_free_mb="${2:?}"; shift 2 ;;
     --dry-run) dry=1; shift ;;
-    -h|--help) sed -n '2,35p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,45p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1 (see --help)" >&2; exit 1 ;;
   esac
 done
@@ -66,6 +78,7 @@ done
 [[ -n "$host" ]] || { echo "Missing --host USER@HOST (or QTH_DEPLOY_HOST)." >&2; exit 1; }
 [[ $do_web -eq 1 || $do_maps -eq 1 ]] || { echo "Nothing to do: give --web and/or --maps." >&2; exit 1; }
 [[ "$keep" =~ ^[1-9][0-9]*$ ]] || { echo "--keep must be a positive number" >&2; exit 1; }
+[[ "$min_free_mb" =~ ^[0-9]+$ ]] || { echo "--min-free-mb must be a number" >&2; exit 1; }
 [[ "$remote_root" == /* && "$remote_root" != *" "* ]] || { echo "--root must be an absolute path without spaces" >&2; exit 1; }
 subdir="${subdir#/}"; subdir="${subdir%/}"
 [[ "$subdir" != *..* && "$subdir" != *" "* ]] || { echo "--subdir must not contain '..' or spaces" >&2; exit 1; }
@@ -78,6 +91,18 @@ if [[ ${#extra_opts[@]} -gt 0 ]]; then ssh_opts+=("${extra_opts[@]}"); scp_opts+
 run() {  # prints the command; runs it unless --dry-run
   echo "+ $*"
   [[ $dry -eq 1 ]] || "$@"
+}
+check_space() {  # $1 = bytes about to be uploaded; aborts if the server would get too full
+  [[ $dry -eq 0 && $1 -gt 0 ]] || return 0
+  local free
+  free="$(ssh "${ssh_opts[@]}" "$host" bash "$remote_root/.deploy/qth-remote.sh" disk-free "$remote_root" | head -n 1)"
+  local need=$(( $1 + min_free_mb * 1024 * 1024 ))
+  echo "Server: $(( free / 1048576 )) MB free; this upload: $(( $1 / 1048576 )) MB (+ ${min_free_mb} MB kept free)."
+  if (( free < need )); then
+    echo "Not enough disk space on the server — nothing uploaded. Free space (e.g. --prune-maps on an" >&2
+    echo "earlier run, or delete old maps/v/<date>/ directories) or lower --min-free-mb." >&2
+    exit 1
+  fi
 }
 remote() {  # remote helper call
   run ssh "${ssh_opts[@]}" "$host" bash "$remote_root/.deploy/qth-remote.sh" "$@"
@@ -116,7 +141,9 @@ if [[ $do_web -eq 1 ]]; then
   fi
   stamp="$(date -u +%Y%m%d-%H%M%S)"
   echo "Packing $web ..."
-  [[ $dry -eq 1 ]] || tar -czf "$tmp/web.tgz" -C "$web" .
+  [[ $dry -eq 1 ]] || tar -czf "$tmp/web.tgz" --exclude='*.symbols' -C "$web" .
+  # Unpacked size plus the .gz copies: roughly 1.5x the build.
+  [[ $dry -eq 1 ]] || check_space $(( $(du -sk --exclude='*.symbols' "$web" | cut -f1) * 1536 ))
   run scp "${scp_opts[@]}" "$tmp/web.tgz" "$host:$remote_root/releases/web-$stamp.tgz"
   remote activate-web "$remote_root" "$stamp" "$keep"
 fi
@@ -138,22 +165,25 @@ if [[ $do_maps -eq 1 ]]; then
   while IFS= read -r f; do
     [[ "$f" != *" "* ]] || { echo "File names with spaces are not supported: $f" >&2; exit 1; }
     files+=("$f")
-  done < <(cd "$maps_dir" && find . -type f ! -name catalog.json ! -name '*.package.json' ! -name '.*' |
-           sed 's|^\./||' | sort)
+  done < <([[ $catalog_only -eq 1 ]] || { cd "$maps_dir" && find . -type f ! -name catalog.json ! -name '*.package.json' ! -name '.*' |
+           sed 's|^\./||' | sort; })
   dirs=()
   for f in "${files[@]}"; do d="$(dirname "$f")"; [[ "$d" == . ]] || dirs+=("$prefix$d"); done
   [[ -z "$subdir" ]] || dirs+=("$subdir")
   [[ ${#dirs[@]} -eq 0 ]] || remote prepare-maps "$remote_root" "${dirs[@]}"
 
-  uploaded=()
+  todo=(); total=0
   for f in "${files[@]}"; do
     size="$(wc -c < "$maps_dir/$f" | tr -d ' ')"
     if grep -qxF "$size $prefix$f" <<< "$remote_list"; then
       echo "= $prefix$f (same size on the server, skipped)"
       continue
     fi
+    todo+=("$f"); total=$(( total + size ))
+  done
+  check_space "$total"
+  for f in ${todo[@]+"${todo[@]}"}; do
     run scp "${scp_opts[@]}" "$maps_dir/$f" "$host:$dest/$f"
-    uploaded+=("$f")
   done
 
   if [[ $verify -eq 1 && ${#files[@]} -gt 0 ]]; then
@@ -180,6 +210,9 @@ if [[ $do_maps -eq 1 ]]; then
       sed 's|/[^/]*$|/|' | sort | uniq -c | sed 's/^/  /'
   else
     echo "No catalog.json in $maps_dir: pack files uploaded, catalogue unchanged."
+  fi
+  if [[ $prune_maps -eq 1 ]]; then
+    remote prune-maps "$remote_root"
   fi
 fi
 

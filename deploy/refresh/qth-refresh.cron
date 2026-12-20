@@ -1,8 +1,14 @@
-# Cron alternative to qth-refresh.timer (docs/hosting.md §9). Install for the
-# refresh user:  sudo crontab -u deploy deploy/refresh/qth-refresh.cron
-# (this replaces that user's crontab). Weekly, Monday 03:30; monthly instead:
-# 30 3 1 * *
+# Cron alternative to qth-refresh.timer (docs/hosting.md §9, §11).
+# Install as a system cron file (it names the user, and runs the job in a
+# resource-capped systemd scope, like the timer's caps):
+#   sudo cp deploy/refresh/qth-refresh.cron /etc/cron.d/qth-refresh
+# Weekly, Monday 03:30; monthly instead: 30 3 1 * *
 # Output goes to a log file rotated by deploy/refresh/qth-refresh.logrotate.
-# MAILTO=you@example.org   # cron mails any output if an MTA is set up; the
-#                          # redirect below keeps it quiet: remove it to get mail
-30 3 * * 1  nice -n 15 ionice -c 3 /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /var/log/qth/refresh.log 2>&1
+#
+# Without systemd, use the second line instead (no memory cap — the Dart heap
+# cap QTH_DART_OPTS in /etc/qth-refresh.env still applies; ulimit -v does not
+# work for the Dart VM, which reserves a lot of virtual address space).
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/lib/dart/bin
+30 3 * * 1  root  systemd-run --quiet --scope --uid=deploy --gid=deploy -p MemoryHigh=512M -p MemoryMax=768M -p CPUQuota=50\% -p IOWeight=10 -p TasksMax=64 nice -n 15 ionice -c 3 /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /var/log/qth/refresh.log 2>&1
+#30 3 * * 1  deploy  nice -n 15 ionice -c 3 /opt/qth/qth-dashboard/deploy/refresh/qth-refresh.sh >> /var/log/qth/refresh.log 2>&1
