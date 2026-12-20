@@ -93,6 +93,23 @@ void main() {
       await pumpEventQueue();
       expect(bundle.loads.where((k) => k == 'bm/c.bin').length, 1, reason: 'loaded once');
     });
+
+      // trim(): detailed files are freed (the zoom-0 file stays) and reload on demand.
+      store.trim();
+      expect(store.requestedFiles, {'a.bin'});
+      expect(store.basemap!.layers.length, 1);
+      store.ensureZoom(8);
+      await pumpEventQueue();
+      expect(bundle.loads.where((k) => k == 'bm/c.bin').length, 2, reason: 'reloaded after trim');
+      expect(store.basemap!.layers.length, 2);
+
+      // A load still in flight when trimmed is dropped.
+      store.ensureZoom(5);
+      store.trim();
+      await pumpEventQueue();
+      expect(store.requestedFiles, {'a.bin'});
+      expect(store.basemap!.layers.length, 1);
+    });
   });
 
   group('layer selection and culling', () {

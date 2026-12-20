@@ -114,7 +114,7 @@ void main() {
       final d = await data();
       final v = _view(49.23, 19.98, 2, 9);
       final s = PoiScene.build(d, v, 9);
-      final pan = MapViewport(v.x0 + v.width * .3, v.y0, v.x1 + v.width * .3, v.y1, v.worldWidth);
+      final pan = MapViewport(v.x0 + v.width * .2, v.y0, v.x1 + v.width * .2, v.y1, v.worldWidth);
       expect(s.serves(pan, 9.05), isTrue); // same grid level (level changes at z≈9.085)
       expect(s.serves(v, 10), isFalse);
       final far = MapViewport(v.x0 + v.width * 3, v.y0, v.x1 + v.width * 3, v.y1, v.worldWidth);

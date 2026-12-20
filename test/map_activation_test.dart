@@ -151,6 +151,45 @@ void main() {
       expect(res.computeCount, 9);
     });
 
+    test('filter change: no table rescan; same hidden rows reuse the filtered source (P5)', () {
+      final lg = log();
+      final res = PoiActivationResolver();
+      PoiActivation at(int rev, ActivationFilter f) => PoiActivation(log: lg, filter: f, revision: rev, today: today);
+      final never = res.resolve([sota], at(1, ActivationFilter.never)).single.effective;
+      expect(res.rowScanCount, 1);
+      res.resolve([sota], at(1, ActivationFilter.all));
+      res.resolve([sota], at(1, ActivationFilter.notLast12Months));
+      expect(res.rowScanCount, 1, reason: 'activated rows cached per log revision');
+      final again = res.resolve([sota], at(1, ActivationFilter.never)).single.effective;
+      expect(identical(again, never), isTrue, reason: 'same hidden rows → same source and cluster index');
+      res.resolve([sota], at(2, ActivationFilter.never));
+      expect(res.rowScanCount, 2, reason: 'a new log revision rescans');
+    });
+
+    test('a filtered view of a ready index is derived synchronously and matches a fresh build', () async {
+      final big = RefPoiSource(
+          PoiCategory.sota,
+          _table([
+            for (var i = 0; i < 300; i++) ('SP/XX-${i.toString().padLeft(3, '0')}', 49 + (i % 17) * 0.05, 19 + (i ~/ 17) * 0.05)
+          ]));
+      await clusterIndexFor(big, background: false);
+      final f = withoutRows(big, Int32List.fromList([for (var i = 0; i < 300; i += 3) i])) as FilteredPoiSource;
+      expect(readyClusterIndex(f), isNull);
+      clusterIndexFor(f); // not awaited
+      final derived = readyClusterIndex(f);
+      expect(derived, isNotNull, reason: 'no isolate round trip, no frame without POIs');
+      final fresh = await clusterIndexFor(RefPoiSource(PoiCategory.sota, _table([
+        for (var i = 0; i < f.length; i++) ('X$i', f.lats[i], f.lons[i])
+      ])), background: false);
+      for (final z in [5.0, 9.0, 12.0, 16.0]) {
+        String sig(dynamic ix) => [
+              for (final c in ix.query(south: 48.0, west: 18.0, north: 51.0, east: 21.0, zoom: z))
+                '${c.index}/${c.count}/${c.lat}/${c.lon}'
+            ].join(',');
+        expect(sig(derived), sig(fresh), reason: 'zoom $z');
+      }
+    });
+
     test('nothing activated → sources untouched, no row scan', () {
       final res = PoiActivationResolver();
       final r = res.resolve([sota], PoiActivation.none).single;

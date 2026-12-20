@@ -182,4 +182,49 @@ void main() {
       }
     });
   });
+
+  group('shared coordinates and derived subsets', () {
+    String sig(List<PointCluster> cs) => cs.map((c) => '${c.index}/${c.count}/${c.lat}/${c.lon}').join(',');
+
+    test('withoutCoords + withCoords answers like the original and shares the arrays', () {
+      final copyLats = Float64List.fromList(lats), copyLons = Float64List.fromList(lons);
+      final moved = ix.withoutCoords().withCoords(copyLats, copyLons);
+      for (final z in [2.0, 9.0, 16.0]) {
+        expect(sig(moved.query(south: 40, west: 0, north: 60, east: 30, zoom: z)),
+            sig(ix.query(south: 40, west: 0, north: 60, east: 30, zoom: z)));
+      }
+      // Singles read the attached arrays (no private copy).
+      final (la, lo) = pts[0];
+      copyLats[0] = la + 0.5; // the index still files it under its old cell
+      final one = moved
+          .query(south: la - 1e-4, west: lo - 1e-4, north: la + 1e-4, east: lo + 1e-4, zoom: 22)
+          .where((c) => c.index == 0);
+      expect(one.single.lat, la + 0.5);
+    });
+
+    test('subset gives exactly the clusters of a fresh index over the kept points', () {
+      final r = Random(3);
+      for (final dropShare in [0.0, 0.01, 0.5, 0.99]) {
+        final keep = <int>[for (var i = 0; i < pts.length; i++) if (r.nextDouble() >= dropShare) i];
+        final kl = Float64List.fromList([for (final i in keep) lats[i]]);
+        final ko = Float64List.fromList([for (final i in keep) lons[i]]);
+        final derived = ix.subset(Int32List.fromList(keep), kl, ko);
+        final fresh = ClusterIndex(kl, ko);
+        expect(derived.length, fresh.length);
+        for (final z in [1.0, 5.0, 9.0, 14.0, 20.0]) {
+          for (final (s, w, n, e) in [(-90.0, -180.0, 90.0, 180.0), (45.0, 5.0, 55.0, 25.0), (-30.0, 170.0, 70.0, -170.0)]) {
+            expect(sig(derived.query(south: s, west: w, north: n, east: e, zoom: z)),
+                sig(fresh.query(south: s, west: w, north: n, east: e, zoom: z)),
+                reason: 'drop $dropShare zoom $z box ($s,$w,$n,$e)');
+          }
+        }
+      }
+    });
+
+    test('subset of nothing is empty', () {
+      final e = ix.subset(Int32List(0), Float64List(0), Float64List(0));
+      expect(e.isEmpty, isTrue);
+      expect(e.query(south: -90, west: -180, north: 90, east: 180, zoom: 3), isEmpty);
+    });
+  });
 }

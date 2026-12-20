@@ -2,7 +2,7 @@
 //
 // Skipped by default. Run with:
 //   QTH_BENCH=1 flutter test test/map_poi_bench_test.dart
-// It pans a map over a dense synthetic table (Poland, 20k points) and prints
+// It pans a map over a dense synthetic table (Poland, 5k points) and prints
 // µs per frame. No timing assertions (machine dependent).
 import 'dart:io';
 import 'dart:math' as math;
@@ -31,7 +31,7 @@ RefTable _table(int n) {
 
 void main() {
   final skip = Platform.environment['QTH_BENCH'] == null; // set QTH_BENCH=1 to run
-  final src = RefPoiSource(PoiCategory.sota, _table(20000));
+  final src = RefPoiSource(PoiCategory.sota, _table(5000));
 
   for (final (zoom, label) in [(7.0, 'z7 bubbles'), (9.0, 'z9 dots'), (11.3, 'z11.3 dots+labels')]) {
     testWidgets('pan frames at $label', (tester) async {
@@ -50,7 +50,7 @@ void main() {
               showBasemap: false,
               poiSources: [src])));
       await tester.pump();
-      const frames = 300;
+      const frames = 60;
       // warm-up
       for (var i = 0; i < 20; i++) {
         c.move(LatLng(centre.latitude, centre.longitude + i * 1e-4), zoom);

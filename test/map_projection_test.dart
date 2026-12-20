@@ -4,7 +4,9 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:qth_dashboard/map/map_projection.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/map_tiles.dart';
+import 'package:qth_dashboard/services/gugik_tiles.dart';
 
 void main() {
   group('unit Web-Mercator matches flutter_map EPSG:3857', () {
@@ -58,6 +60,17 @@ void main() {
       expect(v.contains(p), isFalse);
     });
 
+    test('a view taller than the world is served by its clamped padded area (C10)', () {
+      // Zoom 1 on a 2200 px tall screen: the world (512 px) is shorter than the view.
+      const v = MapViewport(-0.5, -1.6, 1.6, 2.7, 512);
+      final p = v.padded(0.25);
+      expect(p.y0, 0);
+      expect(p.y1, 1);
+      expect(p.contains(v), isTrue, reason: 'else the scene is rebuilt every frame');
+      const panned = MapViewport(-0.45, -1.55, 1.65, 2.75, 512);
+      expect(p.contains(panned), isTrue);
+    });
+
     test('world copies across the antimeridian', () {
       const v = MapViewport(0.9, 0.4, 1.1, 0.6, 4096); // straddles 180°
       expect(v.copiesFor(0.05, 0.05), (1, 1)); // a point just east of 180° → next copy
@@ -101,6 +114,41 @@ void main() {
       expect(red(const Color.fromARGB(255, 255, 255, 255)), 0);
       expect(red(const Color.fromARGB(255, 0, 0, 0)), 153); // 0.6 · 255
       expect(red(const Color.fromARGB(255, 128, 128, 128)), lessThan(153));
+    });
+
+    test('aerial photos: pure red, NOT inverted, low gain', () {
+      final m = nightPhotoMatrix();
+      for (var r = 0; r <= 255; r += 51) {
+        for (var g = 0; g <= 255; g += 51) {
+          for (var b = 0; b <= 255; b += 51) {
+            final out = applyColorMatrix(m, Color.fromARGB(200, r, g, b)).toARGB32();
+            expect((out >> 8) & 0xFF, 0, reason: 'green leak for ($r,$g,$b)');
+            expect(out & 0xFF, 0, reason: 'blue leak for ($r,$g,$b)');
+            expect((out >> 24) & 0xFF, 200);
+          }
+        }
+      }
+      int red(Color c) => (applyColorMatrix(m, c).toARGB32() >> 16) & 0xFF;
+      expect(red(const Color.fromARGB(255, 0, 0, 0)), 0, reason: 'dark ground stays dark');
+      expect(red(const Color.fromARGB(255, 255, 255, 255)), (255 * MapTuning.nightPhotoBrightness).round());
+      expect(red(const Color.fromARGB(255, 128, 128, 128)), lessThan(red(const Color(0xFFFFFFFF))));
+      expect(MapTuning.nightPhotoBrightness, lessThan(MapTuning.nightTileBrightness));
+    });
+
+    test('MapTiles: photo flag and bounds; GUGiK online layer is a bounded photo layer', () {
+      expect(const NoTiles().photo, isFalse);
+      expect(OnlineTiles.osm.photo, isFalse);
+      expect(OnlineTiles.osm.bounds, isNull);
+      expect(GugikOrtho.tiles.photo, isTrue);
+      expect(GugikOrtho.tiles.bounds, same(GugikOrtho.coverage));
+      expect(GugikOrtho.isOrthoAttribution(GugikOrtho.attribution), isTrue);
+      expect(GugikOrtho.isOrthoAttribution('© OpenStreetMap contributors'), isFalse);
+      // Same server → same provider even if the attribution text changes.
+      const a = OnlineTiles(urlTemplate: 'https://x/{z}/{x}/{y}.png', attribution: 'a');
+      const b = OnlineTiles(urlTemplate: 'https://x/{z}/{x}/{y}.png', attribution: 'b', photo: true);
+      expect(a.sameSource(b), isTrue);
+      expect(a == b, isFalse);
+      expect(a.sameSource(OnlineTiles.osm), isFalse);
     });
   });
 }
