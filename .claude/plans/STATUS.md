@@ -26,7 +26,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S5 | Web planner (`lib/main_planner.dart`, `lib/planner/`, web/, reference_service web split, camera restore) | done, verified (36 planner tests; web + APK build per report) |
 | S7 | PC tooling for offline map files (`scripts/offline_maps/`, `tool/build_map_catalog.dart`, `lib/models/map_catalog.dart`, docs/offline-maps.md) | **in progress** |
 | S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | done, verified (47 tests) |
-| S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density / label halo | **in progress** |
+| S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density (36 px) / label halo | done, verified (58 tests); desktop cell size not tuned by eye yet |
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto; several maps, one active) | done, verified (51 tests; APK 81.2 MB per report) |
 | S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | **in progress** |
 
@@ -45,8 +45,7 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 
 ## Known issues to fix (from slice reports)
 - Planner: SOTA parse blocks the page ~0.9–1.0 s once (options: chunked assets; raw-row accessor on RefTable for search keys).
-- Clustering too dense on desktop (clusterCellPx 20): make cell size per platform/DPR (~32–40 px on web); ~100 ms/frame pans at z5.
-- POI labels low contrast on light OSM tiles (mapLabel near-white) → halo/outline.
+- Planner cluster cell 36 px + label halo done (S9b) — check by eye at z5–z9.
 - map_download_service.dart:127 deprecated BytesBuilder export (S6).
 
 ## Open items needing the user

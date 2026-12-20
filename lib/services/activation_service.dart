@@ -70,6 +70,11 @@ class ActivationService {
     return n;
   }
 
+  /// Forgets every activation of every reference (Settings → Clear all).
+  Future<void> clearAll() async {
+    if (_log.clearAll()) await _changed();
+  }
+
   Future<void> _changed() async {
     revision.value++;
     await _store.write(activationsKey, _log.toStorage());

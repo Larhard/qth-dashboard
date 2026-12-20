@@ -142,6 +142,18 @@ class ActivationLog {
   /// Number of activated refs of [c] (cheap; no copy).
   int countFor(PoiCategory c) => _m[c]?.length ?? 0;
 
+  /// Number of stored activation days across all refs (a two-fer day counts
+  /// once per reference).
+  int get dateCount =>
+      _m.values.fold(0, (n, refs) => refs.values.fold(n, (k, days) => k + days.length));
+
+  /// Forgets everything; false if it was already empty.
+  bool clearAll() {
+    if (_m.isEmpty) return false;
+    _m.clear();
+    return true;
+  }
+
   /// Refs of [c] that [filter] hides on [today] (activated, last date too recent).
   Set<String> hiddenRefs(PoiCategory c, ActivationFilter filter, DateTime today) {
     final e = _m[c];
