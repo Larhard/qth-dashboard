@@ -45,9 +45,19 @@ abstract final class GugikOrtho {
       .replaceFirst('{x}', '$x');
 
   /// Online layer (interactive viewing; the map draws only tiles in view).
+  /// No requests outside [coverage] (the server has no imagery there); aerial
+  /// photos, so night mode keeps their luminance ([MapTiles.photo]).
   static const OnlineTiles tiles = OnlineTiles(
     urlTemplate: urlTemplate,
     attribution: attribution,
     maxNativeZoom: maxNativeZoom,
+    bounds: coverage,
+    photo: true,
   );
+
+  /// True when an MBTiles [attribution] (metadata) marks a file made from this
+  /// service — i.e. our orthophoto download (ortho_downloader writes
+  /// [attribution]) or another GUGiK export.
+  static bool isOrthoAttribution(String attribution) =>
+      attribution.contains('GUGiK') || attribution.contains('Geoportal.gov.pl');
 }

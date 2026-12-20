@@ -14,6 +14,7 @@ import '../services/waypoint_service.dart';
 import '../settings/display_settings.dart';
 import '../theme/palette.dart';
 import '../utils/formatting.dart';
+import '../widgets/activation_filter_chip.dart';
 import '../widgets/arrow_widget.dart';
 import '../widgets/city_detail_sheet.dart';
 import '../widgets/poi_widgets.dart';
@@ -92,39 +93,9 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
     });
   }
 
-  /// "Show: …" activation filter (persisted; shared with the map).
-  Widget _activationMenu() {
-    final f = ActivationService.instance.filter;
-    final on = f != ActivationFilter.all;
-    return Padding(
-      padding: const EdgeInsets.only(right: 6),
-      child: PopupMenuButton<ActivationFilter>(
-        tooltip: 'Show POIs by activation',
-        initialValue: f,
-        color: _pal.sheetBg,
-        onSelected: ActivationService.instance.setFilter, // revision → _reload
-        itemBuilder: (_) => [
-          for (final v in ActivationFilter.values)
-            PopupMenuItem(
-              value: v,
-              child: Text(v.label,
-                  style: TextStyle(
-                      fontSize: 14,
-                      fontWeight: v == f ? FontWeight.w700 : FontWeight.w400,
-                      color: _pal.textDim)),
-            ),
-        ],
-        child: Chip(
-          avatar: Icon(Icons.filter_alt_outlined, size: 16, color: on ? _pal.textSecondary : _pal.textDim),
-          label: Text(on ? f.label : 'Show: All',
-              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
-                  color: on ? _pal.textSecondary : _pal.textDim)),
-          backgroundColor: _pal.tileBg,
-          side: BorderSide(color: on ? _pal.textSecondary : _pal.divider),
-        ),
-      ),
-    );
-  }
+  /// "Show: …" activation filter (persisted; shared with the map). A change
+  /// bumps the activation revision → [_reload] rebuilds the chip too.
+  Widget _activationMenu() => ActivationFilterChip(dayMode: widget.dayMode);
 
   Future<void> _refreshPosition() async {
     try {

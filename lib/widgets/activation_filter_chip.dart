@@ -1,0 +1,69 @@
+import 'package:flutter/material.dart';
+
+import '../models/activation_log.dart';
+import '../services/activation_service.dart';
+import '../theme/palette.dart';
+
+/// The phone's "Show: …" activation-filter chip (map screen and Nearby POI
+/// list): always labelled "Show: <filter>", opens a menu with a check mark on
+/// the current filter. The choice is persisted and shared
+/// ([ActivationService.setFilter]); callers rebuild on
+/// [ActivationService.revision].
+class ActivationFilterChip extends StatelessWidget {
+  final bool dayMode;
+
+  /// Defaults to [ActivationService.instance].
+  final ActivationService? service;
+
+  const ActivationFilterChip({super.key, required this.dayMode, this.service});
+
+  /// The chip's text for [f].
+  static String labelFor(ActivationFilter f) => 'Show: ${f.label}';
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final svc = service ?? ActivationService.instance;
+    final f = svc.filter;
+    final on = f != ActivationFilter.all;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: PopupMenuButton<ActivationFilter>(
+        tooltip: 'Show POIs by activation',
+        initialValue: f,
+        color: p.sheetBg,
+        onSelected: svc.setFilter, // revision → callers rebuild
+        itemBuilder: (_) => [
+          for (final v in ActivationFilter.values)
+            PopupMenuItem(
+              value: v,
+              child: Row(children: [
+                SizedBox(
+                  width: 28,
+                  child: v == f
+                      ? Icon(Icons.check, size: 18, color: p.textPrimary, semanticLabel: 'Current')
+                      : null,
+                ),
+                Flexible(
+                  child: Text(v.label,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: v == f ? FontWeight.w700 : FontWeight.w400,
+                          color: v == f ? p.textPrimary : p.textSecondary)),
+                ),
+              ]),
+            ),
+        ],
+        child: Chip(
+          avatar: Icon(Icons.filter_alt_outlined, size: 16, color: on ? p.textSecondary : p.textDim),
+          label: Text(labelFor(f),
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
+                  color: on ? p.textSecondary : p.textDim)),
+          backgroundColor: p.tileBg,
+          side: BorderSide(color: on ? p.textSecondary : p.divider),
+        ),
+      ),
+    );
+  }
+}

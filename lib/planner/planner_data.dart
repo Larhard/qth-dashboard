@@ -29,11 +29,6 @@ abstract class PlannerData {
 class ServicePlannerData implements PlannerData {
   ServicePlannerData();
 
-  // Cities are parsed only when a city chip is first enabled — keeps the
-  // page's start fast (≈ 16 MB of city/port TSV, parsed on the main thread on
-  // web).
-  Future<void>? _citiesLoading;
-
   @override
   List<PoiCategory> get categories => [
         for (final c in PoiCategory.values)
@@ -70,16 +65,14 @@ class ServicePlannerData implements PlannerData {
     return src;
   }
 
+  /// Only [mode]'s list is fetched and parsed, when its chip is first
+  /// enabled — the lists total ≈ 16 MB and parse on the main thread on web,
+  /// so the default set (large cities) must not pull in the others. A failed
+  /// load is retried the next time the chip is enabled.
   Future<PoiSource?> _loadCities(PoiCategory c, CityMode mode) async {
     final cs = CityService.instance;
-    await (_citiesLoading ??= cs.load());
-    // CityService.load() awaits only the large list; the others are parsed in
-    // the background right after it. Wait briefly (bounded) for them.
-    var list = cs.allForMode(mode);
-    for (var i = 0; list.isEmpty && i < 40; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 100));
-      list = cs.allForMode(mode);
-    }
+    if (!await cs.loadMode(mode)) return null;
+    final list = cs.allForMode(mode);
     return list.isEmpty ? null : CityPoiSource(c, list);
   }
 

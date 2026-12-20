@@ -40,7 +40,9 @@ Future<void> showPlannerPoiDetails(
 }
 
 /// The detail sheet with an "Add as waypoint" button floating at its bottom
-/// right. No own position on the PC, so distance-dependent rows stay hidden.
+/// right; the sheet's content ends with room for it, so the button never covers
+/// a row or the sheet's own buttons. No own position on the PC, so
+/// distance-dependent rows stay hidden.
 class PlannerPoiDetails extends StatelessWidget {
   final PoiHit hit;
   final bool dayMode;
@@ -57,20 +59,22 @@ class PlannerPoiDetails extends StatelessWidget {
             position: null,
             speedUnit: loadSpeedUnit(),
             coordFormat: loadCoordFormat(),
-            locatorType: loadLocatorType())
+            locatorType: loadLocatorType(),
+            bottomInset: RefDetailSheet.floatingActionInset)
         : CityDetailSheet(
             nc: (city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg),
             dayMode: dayMode,
             position: null,
             speedUnit: loadSpeedUnit(),
             coordFormat: loadCoordFormat(),
-            locatorType: loadLocatorType());
+            locatorType: loadLocatorType(),
+            bottomInset: RefDetailSheet.floatingActionInset);
     return Stack(
       children: [
         sheet,
         Positioned(
           right: 16,
-          bottom: 16,
+          bottom: 16 + MediaQuery.paddingOf(context).bottom,
           child: FilledButton.icon(
             key: const ValueKey('poi_add'),
             style: FilledButton.styleFrom(

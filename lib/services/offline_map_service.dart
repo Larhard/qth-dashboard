@@ -11,6 +11,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 import '../map/map_tiles.dart';
+import 'gugik_tiles.dart';
 
 /// Raster MBTiles files shown under the map overlays (phone only): imported
 /// from the device, downloaded from the catalogue / a link, or the GUGiK aerial
@@ -238,6 +239,10 @@ class OfflineMapService {
       attribution: i.attribution,
       minNativeZoom: i.minZoom ?? 0,
       maxNativeZoom: i.maxZoom ?? 19,
+      // Our orthophoto download (and other GUGiK exports) are aerial photos:
+      // night mode must not invert them. Detected from the attribution the
+      // ortho downloader writes into the MBTiles metadata.
+      photo: GugikOrtho.isOrthoAttribution(i.attribution),
     );
   }
 

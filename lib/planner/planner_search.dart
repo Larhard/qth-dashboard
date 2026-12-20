@@ -6,6 +6,9 @@
 /// plain string scans.
 library;
 
+import 'dart:convert';
+import 'dart:typed_data';
+
 import '../config/tuning.dart';
 import '../models/city.dart';
 import '../models/poi_category.dart';
@@ -153,32 +156,93 @@ final _tableKeys = Expando<List<String>>('plannerSearchKeys');
 final _cityKeys = Expando<List<String>>('plannerCityKeys');
 
 /// Per-row search keys "ref<TAB>folded name" (lower case), built once per
-/// table on its first search (decodes every row once — SOTA ≈ 1 s in a
-/// browser) and cached, so later searches only scan strings.
-List<String> searchKeys(RefTable t) => _tableKeys[t] ??= [
-      for (var i = 0; i < t.length; i++) _key(t, i),
-    ];
+/// table on its first search and cached, so later searches only scan strings.
+/// On web prefer [prepareSearchKeys] first: it builds the same list without
+/// blocking the page.
+List<String> searchKeys(RefTable t) {
+  final cached = _tableKeys[t];
+  if (cached != null) return cached;
+  final b = _KeyBuilder(t)..run(null);
+  return _tableKeys[t] = b.keys;
+}
 
 final _preparing = Expando<Future<void>>('plannerSearchKeysPrep');
 
-/// Builds [searchKeys] for [t] in chunks of [chunk] rows, yielding to the
-/// event loop between chunks — on web this keeps the page responsive (the
-/// first search over SOTA would otherwise block it for seconds).
-Future<void> prepareSearchKeys(RefTable t, {int chunk = 10000}) {
+/// Builds [searchKeys] for [t] in slices of about [sliceMs], yielding to the
+/// event loop between them — on web this keeps the page responsive (SOTA's
+/// 170k keys are several hundred ms of work in a browser). Concurrent calls
+/// share one build.
+Future<void> prepareSearchKeys(RefTable t, {int sliceMs = PlannerTuning.webWorkSliceMs}) {
   if (_tableKeys[t] != null) return Future.value();
   return _preparing[t] ??= () async {
-    final keys = <String>[];
-    for (var i = 0; i < t.length; i++) {
-      keys.add(_key(t, i));
-      if (i % chunk == chunk - 1) await Future<void>.delayed(Duration.zero);
+    final b = _KeyBuilder(t);
+    final sw = Stopwatch()..start();
+    final budgetUs = sliceMs * 1000;
+    bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
+    while (!b.run(timeUp)) {
+      await Future<void>.delayed(Duration.zero);
+      sw.reset();
     }
-    _tableKeys[t] = keys;
+    _tableKeys[t] ??= b.keys;
   }();
 }
 
-String _key(RefTable t, int i) {
-  final r = t.row(i);
-  return '${r.ref.toLowerCase()}\t${foldText(r.name)}';
+/// Builds the keys straight from the table's raw row bytes (ref and name
+/// columns) — no [HamRef] per row. ASCII rows (almost all) are lower-cased
+/// byte-wise into a reused buffer; others are decoded and go through
+/// [foldText], the same semantics as before (ref lower-cased, name folded).
+class _KeyBuilder {
+  _KeyBuilder(this.t);
+  final RefTable t;
+  final keys = <String>[];
+  var _buf = Uint8List(256);
+
+  /// Builds until done (true) or [timeUp] — asked every 64 rows — says stop.
+  bool run(bool Function()? timeUp) {
+    final data = t.rawBytes;
+    var done = 0;
+    for (var i = keys.length; i < t.length; i++) {
+      if (timeUp != null && (++done & 63) == 0 && timeUp()) return false;
+      final s = t.rowStart(i), e = t.rowEnd(i);
+      var t1 = s;
+      while (t1 < e && data[t1] != 0x09) {
+        t1++;
+      }
+      var t2 = t1 < e ? t1 + 1 : e;
+      while (t2 < e && data[t2] != 0x09) {
+        t2++;
+      }
+      final nameFrom = t1 < e ? t1 + 1 : e;
+      // ASCII fast path: lower-case "ref<TAB>name" byte-wise into the buffer.
+      final n = t2 - s;
+      var ascii = true;
+      for (var k = s; k < t2; k++) {
+        if (data[k] >= 0x80) {
+          ascii = false;
+          break;
+        }
+      }
+      if (ascii) {
+        if (_buf.length < n + 1) _buf = Uint8List(n * 2 + 1);
+        var o = 0;
+        for (var k = s; k < t1; k++) {
+          _buf[o++] = _lower(data[k]);
+        }
+        _buf[o++] = 0x09;
+        for (var k = nameFrom; k < t2; k++) {
+          _buf[o++] = _lower(data[k]);
+        }
+        keys.add(String.fromCharCodes(_buf, 0, o));
+      } else {
+        final ref = utf8.decode(Uint8List.sublistView(data, s, t1), allowMalformed: true);
+        final name = utf8.decode(Uint8List.sublistView(data, nameFrom, t2), allowMalformed: true);
+        keys.add('${ref.toLowerCase()}\t${foldText(name)}');
+      }
+    }
+    return true;
+  }
+
+  static int _lower(int c) => c >= 0x41 && c <= 0x5A ? c + 0x20 : c;
 }
 
 /// Lower-case and strip common Latin diacritics ("Kępa" → "kepa").

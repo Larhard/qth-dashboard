@@ -15,8 +15,6 @@ import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
-import '../models/activation_log.dart';
-import '../models/map_catalog.dart' show MapBounds;
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
@@ -34,6 +32,7 @@ import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart' show formatLatF, formatLonF;
 import '../utils/formatting.dart';
 import '../utils/geo_utils.dart';
+import '../widgets/activation_filter_chip.dart';
 import '../widgets/city_detail_sheet.dart';
 import '../widgets/ref_detail_sheet.dart';
 import 'offline_maps_screen.dart';
@@ -81,6 +80,16 @@ MapSource resolveMapSource(String? savedId, {required bool fileAvailable}) {
   return (center: const LatLng(PhoneMapTuning.noFixLat, PhoneMapTuning.noFixLon), zoom: PhoneMapTuning.noFixZoom);
 }
 
+/// Follow-me: whether moving the camera to [to] would visibly change the view —
+/// false when [to] is within [PhoneMapTuning.followMinMovePx] screen pixels of
+/// the current centre (GPS jitter while standing / at anchor) and no zoom-in is
+/// requested ([minZoom] at or below the current zoom).
+bool followMoveNeeded(MapCamera camera, LatLng to, {double? minZoom}) {
+  if (minZoom != null && minZoom > camera.zoom) return true;
+  final d = camera.projectAtZoom(to) - camera.projectAtZoom(camera.center);
+  return d.distance >= PhoneMapTuning.followMinMovePx;
+}
+
 /// Where the map screen gets its POI data. The default ([ServicePoiData]) reads
 /// the app services; tests inject fakes.
 abstract class MapPoiData {
@@ -97,6 +106,10 @@ abstract class MapPoiData {
 
   /// Loads the category's data (may take a second for big reference lists).
   Future<PoiSource?> load(PoiCategory c);
+
+  /// The category was switched off on the map: free its data unless something
+  /// else (the dashboard's current category) still uses it.
+  void unload(PoiCategory c);
 
   /// The screen is closing: free what it loaded.
   void release();
@@ -139,6 +152,11 @@ class ServicePoiData implements MapPoiData {
     if (now != null || !c.isReference) return now;
     final t = await ReferenceService.instance.load(c);
     return t == null ? null : RefPoiSource(c, t);
+  }
+
+  @override
+  void unload(PoiCategory c) {
+    if (c.isReference && c != PoiService.instance.current) ReferenceService.instance.unload(c);
   }
 
   /// Keep only the dashboard's table resident (a table costs about its file
@@ -423,10 +441,13 @@ class _MapScreenState extends State<MapScreen> {
           s = null;
         }
         if (!mounted) return;
+        final keep = _selected.contains(c);
         setState(() {
           _loading.remove(c);
-          if (s != null) _sources[c] = s;
+          if (s != null && keep) _sources[c] = s;
         });
+        // Switched off while it was loading → free it again.
+        if (s != null && !keep) widget.poiData.unload(c);
       }
     } finally {
       _loaderRunning = false;
@@ -434,10 +455,24 @@ class _MapScreenState extends State<MapScreen> {
     if (mounted) setState(() => _loading.removeWhere((c) => !_selected.contains(c)));
   }
 
+  /// Switching a category off frees its source and (unless the dashboard uses
+  /// it) its table — the map can show many big lists, so memory follows what
+  /// is on screen. Switching it back on reloads it.
   void _toggle(PoiCategory c, bool on) {
-    setState(() => on ? _selected.add(c) : _selected.remove(c));
+    setState(() {
+      if (on) {
+        _selected.add(c);
+      } else {
+        _selected.remove(c);
+        _sources.remove(c);
+      }
+    });
     widget.poiData.saveSelection(_selected);
-    if (on) _syncSources();
+    if (on) {
+      _syncSources();
+    } else if (!_loading.contains(c)) {
+      widget.poiData.unload(c); // a load in flight is freed when it lands
+    }
   }
 
   List<PoiSource> get _visibleSources => [
@@ -455,13 +490,17 @@ class _MapScreenState extends State<MapScreen> {
     // The first fix after opening without a position zooms in to the local view
     // (unless the user has panned — that turned follow off).
     if (_follow) {
-      _moveTo(LatLng(p.latitude, p.longitude), minZoom: first ? PhoneMapTuning.initialZoom : null);
+      _moveTo(LatLng(p.latitude, p.longitude),
+          minZoom: first ? PhoneMapTuning.initialZoom : null, skipTiny: true);
     }
   }
 
-  void _moveTo(LatLng to, {double? minZoom}) {
+  void _moveTo(LatLng to, {double? minZoom, bool skipTiny = false}) {
     try {
-      final z = _controller.camera.zoom;
+      final cam = _controller.camera;
+      // Follow-me skips sub-pixel GPS jitter: no camera move, no map repaint.
+      if (skipTiny && !followMoveNeeded(cam, to, minZoom: minZoom)) return;
+      final z = cam.zoom;
       _controller.move(to, minZoom == null ? z : math.max(z, minZoom));
     } catch (_) {
       // Map not laid out yet — the initial centre already covers it.
@@ -529,18 +568,23 @@ class _MapScreenState extends State<MapScreen> {
       builder: (sheetCtx) => Stack(
         alignment: Alignment.bottomCenter,
         children: [
+          // The sheet's content ends with room for the floating button, so it
+          // never covers a row or the activation dates' remove buttons.
           h.isRef
               ? RefDetailSheet(
                   hit: h, dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
-                  coordFormat: widget.coordFormat, locatorType: widget.locatorType)
+                  coordFormat: widget.coordFormat, locatorType: widget.locatorType,
+                  bottomInset: RefDetailSheet.floatingActionInset)
               : CityDetailSheet(
                   nc: (city: h.city!, distKm: h.distKm, bearingDeg: h.bearingDeg),
                   dayMode: widget.dayMode, position: _pos, speedUnit: widget.speedUnit,
-                  coordFormat: widget.coordFormat, locatorType: widget.locatorType),
+                  coordFormat: widget.coordFormat, locatorType: widget.locatorType,
+                  bottomInset: RefDetailSheet.floatingActionInset),
           Positioned(
-            right: 16,
-            bottom: 16,
+            right: 16 + MediaQuery.paddingOf(sheetCtx).right,
+            bottom: 16 + MediaQuery.paddingOf(sheetCtx).bottom, // above the system nav bar
             child: FilledButton.icon(
+              key: const ValueKey('mapNavigateHere'),
               style: _actionStyle,
               onPressed: () => Navigator.pop(sheetCtx, true),
               icon: const Icon(Icons.navigation_outlined),
@@ -569,10 +613,15 @@ class _MapScreenState extends State<MapScreen> {
       backgroundColor: _pal.sheetBg,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
       builder: (sheetCtx) => SafeArea(
-        child: Padding(
+        // Scrolls when it does not fit (landscape: the sheet is capped at 9/16
+        // of the screen height).
+        child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
           child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(w.name, style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: color)),
+            Text(w.name,
+                maxLines: 3,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: color)),
             const SizedBox(height: 4),
             Text('${formatLatF(w.lat, widget.coordFormat)}  ${formatLonF(w.lon, widget.coordFormat)}',
                 style: TextStyle(fontSize: 14, color: _pal.textSecondary)),
@@ -639,38 +688,7 @@ class _MapScreenState extends State<MapScreen> {
   /// "Show: …" activation filter (persisted; shared with the Nearby list).
   Widget _activationMenu() => ValueListenableBuilder<int>(
         valueListenable: ActivationService.instance.revision,
-        builder: (context, rev, child) {
-          final f = ActivationService.instance.filter;
-          final on = f != ActivationFilter.all;
-          return Padding(
-            padding: const EdgeInsets.only(right: 6),
-            child: PopupMenuButton<ActivationFilter>(
-              tooltip: 'Show POIs by activation',
-              initialValue: f,
-              color: _pal.sheetBg,
-              onSelected: ActivationService.instance.setFilter, // revision → map + chip rebuild
-              itemBuilder: (_) => [
-                for (final v in ActivationFilter.values)
-                  PopupMenuItem(
-                    value: v,
-                    child: Text(v.label,
-                        style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: v == f ? FontWeight.w700 : FontWeight.w400,
-                            color: _pal.textDim)),
-                  ),
-              ],
-              child: Chip(
-                avatar: Icon(Icons.filter_alt_outlined, size: 16, color: on ? _pal.textSecondary : _pal.textDim),
-                label: Text(on ? f.label : 'Show: All',
-                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700,
-                        color: on ? _pal.textSecondary : _pal.textDim)),
-                backgroundColor: _pal.tileBg,
-                side: BorderSide(color: on ? _pal.textSecondary : _pal.divider),
-              ),
-            ),
-          );
-        },
+        builder: (context, rev, child) => ActivationFilterChip(dayMode: widget.dayMode),
       );
 
   Widget _filters() => SizedBox(
@@ -762,8 +780,10 @@ class _MapScreenState extends State<MapScreen> {
               ),
             ),
             Positioned(
-              right: 12,
-              bottom: 28,
+              // Edge-to-edge: stay clear of the system navigation bar (bottom in
+              // portrait, side in landscape).
+              right: 12 + MediaQuery.paddingOf(context).right,
+              bottom: 28 + MediaQuery.paddingOf(context).bottom,
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 _mapButton(
                   tooltip: _follow ? 'Follow position: on' : 'Follow position: off',
@@ -811,6 +831,7 @@ class _AddWaypointDialogState extends State<_AddWaypointDialog> {
     final pal = widget.pal;
     return AlertDialog(
       backgroundColor: pal.sheetBg,
+      scrollable: true, // landscape + keyboard leaves little height
       title: Text('Add waypoint here?', style: TextStyle(color: pal.textPrimary)),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(widget.coords, style: TextStyle(color: pal.textSecondary, fontSize: 13)),

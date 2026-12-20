@@ -126,10 +126,32 @@ abstract final class MapTuning {
   /// grown by this fraction on every side, so small pans reuse the last result.
   static const double queryPadFraction = 0.5;
 
+  /// The POI layer pads its cluster query less than the basemap: every padded
+  /// item is drawn into the scene picture, and 0.5 meant 4× the visible items.
+  static const double poiQueryPadFraction = 0.25;
+
+  /// The POI picture (dots, bubbles, counts, labels) is re-recorded when the
+  /// zoom moves by more than half this step from the recorded zoom; in between
+  /// it is only translated / scaled, so sizes drift by at most 2^(step/2)
+  /// (≈ ±9 % at 0.25) during a pinch.
+  static const double poiPictureZoomStep = 0.25;
+
   /// Night mode recolours raster tiles to inverted luminance on the red channel,
   /// scaled by this brightness (0..1): light paper → dim red, dark ink → black-ish
   /// red stays readable without glare.
   static const double nightTileBrightness = 0.6;
+
+  /// Aerial photos (orthophoto) at night: NON-inverted luminance on the red
+  /// channel at this low gain — an inverted photo is an unreadable bright
+  /// negative. Dark ground stays dark, roofs / roads become dim red.
+  static const double nightPhotoBrightness = 0.35;
+
+  /// Online tiles (planner / phone online layers) use flutter_map's built-in
+  /// disk cache, capped at this many bytes. It honours the servers' HTTP
+  /// freshness headers, lives in the OS cache directory (the OS may clear it)
+  /// and is trimmed to the cap when the cache opens (the first online tile of
+  /// an app run). Web: no-op (the browser's HTTP cache applies).
+  static const int onlineTileCacheBytes = 100 * 1000 * 1000;
 
   /// Stroke widths (px) of basemap lines and nav overlays.
   static const double coastStrokePx = 1.2;
@@ -202,6 +224,11 @@ abstract final class PhoneMapTuning {
 
   /// Re-centre zooms in to at least this level (keeps the current zoom if deeper).
   static const double recentreMinZoom = 10;
+
+  /// Follow-me moves the camera only when the new fix is at least this many
+  /// screen pixels from the current centre — GPS jitter (standing still, at
+  /// anchor) then costs no camera move and no map repaint.
+  static const double followMinMovePx = 2;
 }
 
 /// Offline-map downloads on the phone (lib/services/map_download_service.dart,

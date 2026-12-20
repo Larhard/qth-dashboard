@@ -112,6 +112,10 @@ class _FakeData implements MapPoiData {
     return c == PoiCategory.pota ? potaLoad.future : Future.value(sourceNow(c));
   }
 
+  final unloaded = <PoiCategory>[];
+  @override
+  void unload(PoiCategory c) => unloaded.add(c);
+
   @override
   void release() => released++;
 }
@@ -274,6 +278,13 @@ void main() {
     await tester.pump();
     expect(map(tester).poiSources, [pota]);
     expect(data.saved, {PoiCategory.pota});
+    expect(data.unloaded, [PoiCategory.sota], reason: 'switching off frees the table (P10)');
+
+    // Back on: available again (from memory or reloaded).
+    await tester.tap(find.text('SOTA'));
+    await tester.pump();
+    await tester.pump();
+    expect(map(tester).poiSources, [sota, pota]);
 
     await tester.pageBack();
     await tester.pumpAndSettle();
@@ -436,7 +447,18 @@ void main() {
     expect(a.filter, ActivationFilter.never);
     expect(a.revision, greaterThan(rev));
     expect(GetStorage().read<String>(ActivationService.filterKey), ActivationFilter.never.id);
-    expect(find.text(ActivationFilter.never.label), findsOneWidget, reason: 'chip shows the active filter');
+    expect(find.text('Show: ${ActivationFilter.never.label}'), findsOneWidget,
+        reason: 'chip always reads "Show: <filter>"');
+
+    // The menu marks the current filter with a check.
+    await tester.tap(find.text('Show: ${ActivationFilter.never.label}'));
+    await tester.pumpAndSettle();
+    final check = find.byIcon(Icons.check);
+    expect(check, findsOneWidget);
+    expect((tester.getCenter(check).dy - tester.getCenter(find.text(ActivationFilter.never.label).last).dy).abs(),
+        lessThan(2), reason: 'check mark on the current row');
+    await tester.tapAt(const Offset(5, 5)); // close the menu
+    await tester.pumpAndSettle();
 
     // A change elsewhere (e.g. the detail sheet) reaches the map too.
     await act.clearAll();

@@ -68,9 +68,15 @@ class MapViewport {
     return MapViewport(x0 - dx, math.max(0, y0 - dy), x1 + dx, math.min(1, y1 + dy), worldWidth);
   }
 
-  /// True when [other] lies entirely inside this viewport.
+  /// True when [other] lies entirely inside this viewport. y is compared
+  /// clamped to the world ([0, 1]): there is nothing to show above the north
+  /// or below the south edge, and [padded] areas are clamped the same way — so
+  /// a view taller than the world (low zoom, tall screen) is still served.
   bool contains(MapViewport other) =>
-      other.x0 >= x0 && other.x1 <= x1 && other.y0 >= y0 && other.y1 <= y1;
+      other.x0 >= x0 &&
+      other.x1 <= x1 &&
+      math.max(0.0, other.y0) >= y0 &&
+      math.min(1.0, other.y1) <= y1;
 
   /// Geographic bounds (west/east unwrapped, so west < east always; a span
   /// ≥ 360° means the whole world).

@@ -178,10 +178,9 @@ Future<({int stored, int skipped, int inFile})> downloadOrtho({
     final it = plan.tiles().iterator;
     Object? failure;
 
-    // Shared "nobody requests before this" (set by a 429 / 503) — every worker
-    // honours it, so a throttled server gets a real pause, not the other worker.
-    final clock = Stopwatch()..start();
-    var notBeforeMs = 0;
+    // Shared pause set by a 429 / 503 — every worker awaits it before its next
+    // request, so a throttled server gets a real pause, not the other worker.
+    Future<void>? gate;
 
     // Sleeps [d] in short slices so Pause / Cancel stay responsive.
     Future<void> wait(Duration d) async {
@@ -204,8 +203,8 @@ Future<({int stored, int skipped, int inFile})> downloadOrtho({
         Uint8List? data;
         var errors = 0, throttles = 0;
         while (data == null) {
-          final hold = notBeforeMs - clock.elapsedMilliseconds;
-          if (hold > 0) await wait(Duration(milliseconds: hold));
+          final g = gate;
+          if (g != null) await g;
           if (isCancelled() || failure != null) return;
           try {
             final res = await http.get(Uri.parse(urlOf(z, x, y)));
@@ -229,8 +228,9 @@ Future<({int stored, int skipped, int inFile})> downloadOrtho({
               failure = e;
               return;
             }
-            final until = clock.elapsedMilliseconds + orthoBackoff(throttles, retryAfter: e.retryAfter).inMilliseconds;
-            if (until > notBeforeMs) notBeforeMs = until;
+            final g = wait(orthoBackoff(throttles, retryAfter: e.retryAfter));
+            gate = g;
+            await g;
             continue;
           } catch (e) {
             if (++errors >= MapDownloadTuning.orthoRetries) {

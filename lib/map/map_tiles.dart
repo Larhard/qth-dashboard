@@ -10,6 +10,9 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart' show TileProvider;
 
 import '../config/tuning.dart';
+import '../models/map_catalog.dart' show MapBounds;
+
+export '../models/map_catalog.dart' show MapBounds;
 
 /// Where raster tiles come from. Sealed: [NoTiles], [OnlineTiles], [ProviderTiles].
 sealed class MapTiles {
@@ -20,6 +23,13 @@ sealed class MapTiles {
 
   /// Highest zoom the source has real tiles for (deeper zooms upscale).
   int get maxNativeZoom;
+
+  /// Area with tiles; none are requested outside it. Null = the whole world.
+  MapBounds? get bounds => null;
+
+  /// Aerial photos (orthophoto) rather than map paper: night mode keeps their
+  /// luminance instead of inverting it ([nightPhotoMatrix]).
+  bool get photo => false;
 }
 
 /// Vector basemap only (the phone without an imported MBTiles file).
@@ -31,8 +41,9 @@ class NoTiles extends MapTiles {
   int get maxNativeZoom => 0;
 }
 
-/// Online XYZ tiles (web planner only — the phone never uses the network for
-/// maps). Interactive viewing only; no prefetch / bulk download.
+/// Online XYZ tiles (web planner; on the phone only an online layer the user
+/// picks while connected — the phone map never needs them). Interactive
+/// viewing only; no prefetch / bulk download.
 class OnlineTiles extends MapTiles {
   /// e.g. `https://tile.openstreetmap.org/{z}/{x}/{y}.png`.
   final String urlTemplate;
@@ -44,12 +55,18 @@ class OnlineTiles extends MapTiles {
   final String userAgentPackageName;
   @override
   final int maxNativeZoom;
+  @override
+  final MapBounds? bounds;
+  @override
+  final bool photo;
 
   const OnlineTiles({
     required this.urlTemplate,
     required this.attribution,
     this.userAgentPackageName = 'qth_dashboard',
     this.maxNativeZoom = 19,
+    this.bounds,
+    this.photo = false,
   });
 
   /// OpenStreetMap standard tiles (tile usage policy: attribution, no bulk use).
@@ -65,12 +82,32 @@ class OnlineTiles extends MapTiles {
     maxNativeZoom: 17,
   );
 
+  /// Same server and tile URLs: the map keeps one tile provider (and HTTP
+  /// client) per source.
+  bool sameSource(OnlineTiles other) =>
+      other.urlTemplate == urlTemplate && other.userAgentPackageName == userAgentPackageName;
+
   @override
   bool operator ==(Object other) =>
-      other is OnlineTiles && other.urlTemplate == urlTemplate && other.attribution == attribution;
+      other is OnlineTiles &&
+      other.urlTemplate == urlTemplate &&
+      other.attribution == attribution &&
+      other.userAgentPackageName == userAgentPackageName &&
+      other.maxNativeZoom == maxNativeZoom &&
+      other.photo == photo &&
+      _sameBounds(other.bounds, bounds);
   @override
-  int get hashCode => Object.hash(urlTemplate, attribution);
+  int get hashCode => Object.hash(urlTemplate, attribution, maxNativeZoom, photo);
 }
+
+bool _sameBounds(MapBounds? a, MapBounds? b) =>
+    identical(a, b) ||
+    (a != null &&
+        b != null &&
+        a.west == b.west &&
+        a.south == b.south &&
+        a.east == b.east &&
+        a.north == b.north);
 
 /// Tiles from a provider built by the caller (phone: an MBTiles provider over
 /// a file the user imported). [attribution] comes from the file's metadata.
@@ -81,12 +118,18 @@ class ProviderTiles extends MapTiles {
   @override
   final int maxNativeZoom;
   final int minNativeZoom;
+  @override
+  final MapBounds? bounds;
+  @override
+  final bool photo;
 
   const ProviderTiles({
     required this.provider,
     this.attribution = '',
     this.maxNativeZoom = 19,
     this.minNativeZoom = 0,
+    this.bounds,
+    this.photo = false,
   });
 }
 
@@ -103,8 +146,24 @@ List<double> nightTileMatrix([double brightness = MapTuning.nightTileBrightness]
   ];
 }
 
-/// The night [ColorFilter] for raster tiles (see [nightTileMatrix]).
-ColorFilter nightTileFilter() => ColorFilter.matrix(nightTileMatrix());
+/// 4×5 colour matrix for aerial photos at night: luminance (NOT inverted) on
+/// the red channel only, scaled by a low [brightness] — dark fields and forest
+/// stay near black, roofs and roads become dim red. Inverting a photo (as
+/// [nightTileMatrix] does for map paper) gives a glaring negative.
+List<double> nightPhotoMatrix([double brightness = MapTuning.nightPhotoBrightness]) {
+  final k = brightness;
+  return <double>[
+    0.2126 * k, 0.7152 * k, 0.0722 * k, 0, 0, // R' = k·luminance
+    0, 0, 0, 0, 0, // G' = 0
+    0, 0, 0, 0, 0, // B' = 0
+    0, 0, 0, 1, 0, // A' = A
+  ];
+}
+
+/// The night [ColorFilter] for raster tiles: [nightPhotoMatrix] for aerial
+/// photos ([photo]), else [nightTileMatrix].
+ColorFilter nightTileFilter({bool photo = false}) =>
+    ColorFilter.matrix(photo ? nightPhotoMatrix() : nightTileMatrix());
 
 /// Applies a 4×5 colour [matrix] to one ARGB colour the way the engine does
 /// (channels 0–255, clamped). For tests and previews.
