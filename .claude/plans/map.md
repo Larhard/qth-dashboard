@@ -228,3 +228,8 @@ Hosted as a release asset under the fixed tag `offline-maps`:
   Build-time extraction: no single download > 5 GB without asking the user (europe-latest.osm.pbf is ~30 GB);
   prefer per-country Overpass `out center` queries with polite pacing in a tool (like tool/fetch_refs.dart)
   or per-country Geofabrik extracts via osmium in Docker — implementer measures and chooses.
+- **User (2026-12-20): worldwide playgrounds must also be deliverable** → rest of the world as downloadable
+  POI packs (≤ ~10–15 MB each; continents or large countries) via the offline-map catalogue (new entry kind
+  "poi", same parts/sha256/resume pipeline); bundled Europe + installed packs merged for the category.
+  S12a: tool + pack format + catalogue kind + loading API; S12b: download UI + map/sheet/filters + online button.
+  Building the whole world is a long polite-paced background job; publishing needs the user's OK.
