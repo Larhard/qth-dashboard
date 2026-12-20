@@ -31,10 +31,10 @@ RefTable _table(int n) {
 
 void main() {
   final skip = Platform.environment['QTH_BENCH'] == null; // set QTH_BENCH=1 to run
-  final src = RefPoiSource(PoiCategory.sota, _table(5000));
 
   for (final (zoom, label) in [(7.0, 'z7 bubbles'), (9.0, 'z9 dots'), (11.3, 'z11.3 dots+labels')]) {
     testWidgets('pan frames at $label', (tester) async {
+      final src = RefPoiSource(PoiCategory.sota, _table(5000));
       await clusterIndexFor(src, background: false);
       tester.view.physicalSize = const Size(1080, 2200);
       tester.view.devicePixelRatio = 1;

@@ -92,7 +92,6 @@ void main() {
       store.ensureZoom(9);
       await pumpEventQueue();
       expect(bundle.loads.where((k) => k == 'bm/c.bin').length, 1, reason: 'loaded once');
-    });
 
       // trim(): detailed files are freed (the zoom-0 file stays) and reload on demand.
       store.trim();

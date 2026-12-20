@@ -158,10 +158,10 @@ void main() {
       final never = res.resolve([sota], at(1, ActivationFilter.never)).single.effective;
       expect(res.rowScanCount, 1);
       res.resolve([sota], at(1, ActivationFilter.all));
-      res.resolve([sota], at(1, ActivationFilter.notLast12Months));
-      expect(res.rowScanCount, 1, reason: 'activated rows cached per log revision');
       final again = res.resolve([sota], at(1, ActivationFilter.never)).single.effective;
       expect(identical(again, never), isTrue, reason: 'same hidden rows → same source and cluster index');
+      res.resolve([sota], at(1, ActivationFilter.notLast12Months));
+      expect(res.rowScanCount, 1, reason: 'activated rows cached per log revision');
       res.resolve([sota], at(2, ActivationFilter.never));
       expect(res.rowScanCount, 2, reason: 'a new log revision rescans');
     });
@@ -188,6 +188,23 @@ void main() {
             ].join(',');
         expect(sig(derived), sig(fresh), reason: 'zoom $z');
       }
+    });
+
+    test('lower-case table refs match upper-case imported log entries', () {
+      final llota = RefPoiSource(
+          PoiCategory.llota, _table([('llro-0156', 45.1, 25.1), ('llro-0157', 45.2, 25.2)]));
+      final lg = ActivationLog()..add(PoiCategory.llota, 'LLRO-0156', DateTime(2026, 5, 1));
+      final all = PoiActivationResolver()
+          .resolve([llota], PoiActivation(log: lg, filter: ActivationFilter.all, revision: 1, today: today))
+          .single;
+      expect(all.marks, {0: ActivationMark.recent});
+      final never = PoiActivationResolver()
+          .resolve([llota], PoiActivation(log: lg, filter: ActivationFilter.never, revision: 1, today: today))
+          .single;
+      expect([for (var i = 0; i < never.effective.length; i++) never.effective.label(i)], ['llro-0157']);
+      expect(lastActivationIgnoreCase(lg, PoiCategory.llota, 'llro-0156'), DateTime(2026, 5, 1));
+      lg.add(PoiCategory.llota, 'llro-0156', DateTime(2026, 6, 1));
+      expect(lastActivationIgnoreCase(lg, PoiCategory.llota, 'llro-0156'), DateTime(2026, 6, 1));
     });
 
     test('nothing activated → sources untouched, no row scan', () {

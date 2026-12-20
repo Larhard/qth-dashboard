@@ -46,8 +46,8 @@ sealed class PoiSource {
   /// Full hit for a tapped point; distance / bearing from ([fromLat], [fromLon]).
   PoiHit hit(int index, double fromLat, double fromLon);
 
-  /// Rows (ascending) whose activation key is in [refs]. Only program
-  /// references can be activated; cities / ports return none.
+  /// Rows (ascending) whose activation key is in [refs], ignoring ASCII case.
+  /// Only program references can be activated; cities / ports return none.
   Int32List activatedRows(Set<String> refs) => Int32List(0);
 
   /// The unfiltered source this one views ([FilteredPoiSource]), else itself.
@@ -89,7 +89,9 @@ class RefPoiSource extends PoiSource {
   @override
   RefPoiSource get root => this;
   @override
-  Int32List activatedRows(Set<String> refs) => table.rowsWithRefs(refs);
+  // Case-insensitive: imported refs are upper-cased, some tables (llota) use
+  // lower-case codes.
+  Int32List activatedRows(Set<String> refs) => table.rowsWithRefsIgnoreCase(refs);
   @override
   String? activationKey(int index) => table.row(index).ref;
 }

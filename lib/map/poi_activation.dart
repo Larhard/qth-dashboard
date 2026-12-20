@@ -16,6 +16,7 @@ library;
 import 'dart:typed_data';
 
 import '../models/activation_log.dart';
+import '../models/poi_category.dart';
 import 'poi_source.dart';
 
 class PoiActivation {
@@ -131,7 +132,7 @@ class PoiActivationResolver {
     final shown = <int, ActivationMark>{};
     for (final r in rows) {
       final ref = s.activationKey(r);
-      final last = ref == null ? null : a.log.lastActivation(c, ref);
+      final last = ref == null ? null : lastActivationIgnoreCase(a.log, c, ref);
       if (last == null) continue;
       if (judge.passes(last)) {
         shown[r] = judge.mark(last);
@@ -150,4 +151,17 @@ class PoiActivationResolver {
     });
     return ResolvedPoiSource(s, eff, keepMarks);
   }
+}
+
+/// Last activation of [ref] in [log], matching the ref as written in the table
+/// or upper-cased (imports store refs upper-cased; some tables, e.g. llota,
+/// have lower-case codes). The later date wins if both forms are logged.
+DateTime? lastActivationIgnoreCase(ActivationLog log, PoiCategory c, String ref) {
+  final exact = log.lastActivation(c, ref);
+  final up = ref.toUpperCase();
+  if (up == ref) return exact;
+  final other = log.lastActivation(c, up);
+  if (exact == null) return other;
+  if (other == null) return exact;
+  return other.isAfter(exact) ? other : exact;
 }

@@ -214,3 +214,10 @@ Hosted as a release asset under the fixed tag `offline-maps`:
 - New POI category "Playgrounds" (OSM leisure=playground) to find one near you, ideally inside an activation zone.
 - Detail sheet of a program POI: "Playgrounds within the activation zone / nearby: n (nearest X m)".
 - Open: data size/coverage/delivery (bundled vs downloadable pack vs on-demand) — researcher.
+- Playground research (2026-12-20): OSM leisure=playground; Poland 45,076 (Overpass), only 2.8% named,
+  11.6% access=private/no/customers; world ~1.03 M (79% areas → point-on-surface). Poland TSV ≈1–2 MB
+  (gz ≈1 MB); Europe est. 14–30 MB. Pipeline: osmium tags-filter nwr/leisure=playground → export with
+  ST_PointOnSurface → TSV (lat, lon, flags, optional name/access/ages/fee/wheelchair), in our Docker image.
+  ODbL: TSV likely a derivative database → publish it under ODbL (share-alike), credit "© OpenStreetMap contributors".
+  Overpass public instances discourage app backends (fair use ~10k req/day); CORS * works. Labels: "Playground"
+  + distance (+ age hints), name only if tagged. "Within X m" wording (no vertical zone logic).
