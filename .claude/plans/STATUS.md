@@ -11,8 +11,9 @@ Branch: `feature/map`.
    slice with an `implementer` agent using its brief in map.md (+ the notes below). Don't redo **done** slices.
 4. Continue with the next steps below, following the overlord playbook (test → reviewers → fix → bump → retro).
 
-## Current state — 2026-12-19
+## Current state — 2026-12-20
 Version in pubspec: 1.4.2+22 (not yet bumped for the map work).
+Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work committed (51cc2a2), agents resumed.
 
 | Slice | What | State |
 |---|---|---|
