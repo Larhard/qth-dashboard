@@ -57,8 +57,12 @@ reading, searching, implementing and reviewing.
    found by ≥ 2 reviewers counts as confirmed, a single-reviewer finding needs
    a repro or a failing test before it goes to an implementer. Send real ones
    to an implementer with a regression test required per finding; re-test.
-8. **Ship.** Bump the version with `scripts/bump.ps1` (feature → minor, fix →
-   patch, unless the user said otherwise), build, report to the user, commit.
+8. **Ship.** Release with `scripts/release.ps1 <part>` (or `release.sh`;
+   feature → minor, fix → patch, unless the user said otherwise): it bumps the
+   version, refreshes reference lists, builds the ARM release APK and publishes
+   it as `dist/qth_dashboard-vX.Y.Z+B.apk`. Never ship from a bare
+   `flutter build apk` — every shipped APK must end up in `dist/`. Build the web
+   planner too when it changed. Report the `dist/` path to the user, commit.
 9. **Retro.** Run `retro` with a short factual account of the run (what was
    redone, wrong turns, reviewer hits/misses). Show the user its top proposals;
    apply agent/skill edits only on their yes.
