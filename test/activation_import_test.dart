@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/models/activation_import.dart';
@@ -255,5 +256,19 @@ void main() {
     expect(normalizeActivationRef(PoiCategory.iota, 'EU-5'), 'EU-005');
     expect(normalizeActivationRef(PoiCategory.iota, 'na 123'), 'NA-123');
     expect(normalizeActivationRef(PoiCategory.sota, ' @x'), isNull);
+  });
+
+  test('a big log scans in a background isolate (result is sendable)', () async {
+    final b = StringBuffer('<ADIF_VER:5>3.1.4<EOH>\n');
+    for (var i = 0; i < 20000; i++) {
+      b.write('<CALL:5>SP9AB<QSO_DATE:8>2025${(1 + i % 12).toString().padLeft(2, '0')}01'
+          '<MY_SOTA_REF:9>SP/BT-00${i % 10}<MY_POTA_REF:7>PL-0001<EOR>\n');
+    }
+    final text = b.toString();
+    final scan = await Isolate.run(() => scanActivationImport(text, today: DateTime(2026, 1, 1)));
+    final r = finishActivationImport(scan, knownRef: allKnown);
+    expect(r.records, 20000);
+    expect(r.refs, 11);
+    expect(r.activationDays, 10 * 12 ~/ 2 + 12); // i%10 and i%12 share factor 2 → 60 pairs; POTA 12 days
   });
 }

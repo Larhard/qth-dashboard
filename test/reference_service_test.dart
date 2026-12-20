@@ -3,7 +3,9 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/models/activation_import.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/services/activation_transfer.dart';
 import 'package:qth_dashboard/services/poi_service.dart';
 import 'package:qth_dashboard/services/reference_service.dart';
 
@@ -42,4 +44,15 @@ void main() {
     ReferenceService.instance.retainOnly(const {});
     expect(ReferenceService.instance.isLoaded(PoiCategory.sota), isFalse);
   }, timeout: const Timeout(Duration(seconds: 90)), skip: bundled ? false : 'no bundled reference data');
+
+  test('activation import checks refs against the real tables and frees what it loaded', () async {
+    final rs = ReferenceService.instance..retainOnly(const {});
+    final scan = scanAdif(
+        '<QSO_DATE:8>20250501<MY_SIG:3>GIA<MY_SIG_INFO:22>dai/bb-001, DAI/XX-999<EOR>',
+        today: DateTime(2026, 1, 1));
+    final r = await checkImportAgainstTables(scan).timeout(const Duration(seconds: 20));
+    expect(r.log.refsFor(PoiCategory.gia), {'DAI/BB-001'});
+    expect(r.unknownRefs, ['GIA DAI/XX-999']);
+    expect(rs.isLoaded(PoiCategory.gia), isFalse);
+  }, skip: bundled ? false : 'no bundled reference data');
 }

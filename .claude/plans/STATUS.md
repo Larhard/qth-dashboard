@@ -29,7 +29,9 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 | S9 | Activations phase 1: dates + filter service, map/nearby filtering (`lib/services/activation_service.dart`, `lib/models/activation_log.dart`) | done, verified (47 tests) |
 | S9b | Activations phase 2 (sheet date UI, planner filter + init) + planner cluster density (36 px) / label halo | done, verified (58 tests); desktop cell size not tuned by eye yet |
 | S6 | In-app offline map downloads (catalogue, link, GUGiK orthophoto; several maps, one active) | done, verified (51 tests; APK 81.2 MB per report) |
-| S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | **in progress** |
+| S10 | Activations import/export (phone: Settings; ADIF + JSON) + phone map Show filter | done, verified |
+| P2 | Planner: GUGiK aerial layer + activation import/export buttons | **in progress** |
+| D1 | Docs: README, CONSTITUTION, LicenseRegistry, docs/offline-maps.md §6 | **in progress** |
 
 ## Next steps (in order)
 1. Wait for S5, S6, S7, S9; verify each (analyze, tests, spot-check claims); commit after each.
