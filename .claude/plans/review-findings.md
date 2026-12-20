@@ -26,3 +26,14 @@
 - T8 low: offline_map_service tests: order dependence, prune missing file, NO_SPACE import.
 - T9 low: ortho downloader retry/failure/404 tests.
 - T10 low: offline maps screen with persisted paused job (restore → Paused, Cancel deletes).
+
+## UI (reviewer-ui)
+- U1 med CONFIRMED: main.dart ColorScheme.dark() only sets surface/surfaceTint → M3 primary purple/onSurface white overlays & text selection leak in night mode on new buttons/chips/TextFields. Fix: full app ColorScheme from Palette (like activationPickerTheme) + textSelectionTheme; share a helper with the planner theme (U5).
+- U2 med CONFIRMED: night tile filter inverts luminance — right for map paper, wrong for aerial photos (GUGiK online + ortho MBTiles) → bright red negative. Fix: MapTiles `isPhoto` → non-inverted lum, low gain (~0.35); set for GugikOrtho.tiles and ortho-downloaded MBTiles (metadata flag).
+- U3 med: floating "Navigate here" button covers sheet's last row / activation date X buttons → accidental navigate+pop. Fix: bottom padding ≥72 dp in sheet when an action floats, or a non-overlapping bottom bar. Same in planner "Add as waypoint".
+- U4 med: edge-to-edge map screen ignores bottom system inset (map buttons, attribution, sheet button under 3-button nav bar). Fix: add MediaQuery.paddingOf(context).bottom / SafeArea.
+- U5 med: planner ColorScheme error pink, outline white at night. Fix with shared full scheme.
+- U6 low: LicensePage grey/white in night (cardColor, textTheme) — planner + phone.
+- U7 low: phone Show chip label "Show: X" consistently; check mark for current item (map_screen + nearby duplicate code → shared widget).
+- U8 low: waypoint action sheet / add-waypoint dialog not scrollable in landscape → maxLines/SingleChildScrollView.
+- U9 (other): offline_maps_screen _run/_remove use context after long awaits without mounted check → snack lost / exception.
