@@ -108,3 +108,12 @@
 - O2-5 [low, uncertain] qth_map.dart:242-276 add "POI © OpenStreetMap contributors" to attribution when an OSM-derived POI layer is visible on non-OSM basemap.
 - O2-6 [low] MainActivity.kt:433-434 isOnline should require NET_CAPABILITY_VALIDATED (captive portals).
 - (dup of T2-6) antimeridian bbox clamp.
+### Correctness (reviewer-correctness)
+- C2-1 [medium] fetch_playgrounds.dart:494-512,964-975 version not bumped when rows change (newest-country timestamp unchanged) → same versioned path overwritten in place (breaks immutable parts; phones stay "up to date"). Fix: version = max(stamp, prev+1) when body differs; refuse overwriting a versioned file with different sha.
+- C2-2 [low] offline_maps_screen.dart:524 + reference_service.dart:270-280 installed Europe pack caught up by bundled data can't be removed (18 MB stuck). Fix: Remove whenever installed, or clean up at init.
+- C2-3 [low] reference_service.dart:139-148,333-338 install/remove during an in-flight load stores a stale table. Fix: per-category generation counter.
+- C2-4 [low] playground_widgets.dart:289-295 sheet dispose unloads table the map just started using → duplicate 18 MB load. Fix: ref-count / don't unload on onShowPlaygrounds path.
+- C2-5 [low] fetch_playgrounds.dart:845-867,915-938 corrupt resumed .osm.pbf never re-downloaded (416 = complete, no If-Range). Fix: delete on osmium failure; If-Range / size check.
+- C2-6 [low] fetch_playgrounds.dart:960,983-992 merge-publish drops unknown catalogue fields/entries. Fix: raw-JSON merge of poiPacks only, validate after.
+- C2-7 [low] antimeridian: playground_online.dart:178-182 and playgrounds.dart:440-443 (dup T2-6/O2).
+- C2-8 [low] planner_screen.dart:172-175 planner search ignores Private toggle.
