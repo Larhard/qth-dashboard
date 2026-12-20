@@ -32,8 +32,8 @@ OSM water polygons ────┘                         └─ GeoPackage ┘
 
 ## 1. Prerequisites
 
-- **Docker** (Docker Desktop on Windows, or Docker Engine on Linux), with
-  about 16 GB of RAM for the default of one render worker per CPU. Lower
+- **Docker** (Docker Desktop on Windows, or Docker Engine on Linux). The
+  pl-mountains run with 8 render workers peaked at about 5 GB of RAM. Lower
   `--threads` on smaller machines.
 - **Disk space:** about 3 GB for the image, plus downloads (Poland about 2.1 GB,
   water polygons about 0.9 GB, DEM about 40 MB per 1°×1° tile), plus a work
@@ -318,23 +318,33 @@ spends a few minutes downloading. Average tile sizes:
 - mountains: about 14 kB at z15, 19 kB at z14, 22–26 kB at z12–13;
 - sea or flat coast: about 3–4 kB.
 
-Rendering is **CPU-bound and scales with workers**. Data preparation is
-dominated by osmium on the large extracts and by `ogr2ogr`. The table below is
-**extrapolated** from the bench run (about 30 tiles/s). Tile counts come from
-`--estimate`. Real runs of the full regions have not been done yet.
+**First full region: `pl-mountains` (z6–15, two boxes; Poland + Slovakia +
+Czechia), same machine:**
+- **File:** 101,373 tiles, **1,458 MB** in one file (under the 1.9 GiB split
+  limit). Average tile size: 12 kB at z15, 17 kB at z14, 20–25 kB at z12–13.
+- **Data prep:** 15 min. osmium extract and tags-filter over the three
+  countries took about 11 min; ogr2ogr took about 3.5 min and produced 0.64 M
+  points, 1.73 M lines, 4.24 M areas and 3,659 trail relations.
+- **Render:** 19.5–28 min with 8 workers, about **61–87 tiles/s** (two runs).
+  Peak memory was about 5 GB.
+- **Downloads (first run only):** 3.4 GB of OSM extracts. These took 45+ min
+  at the speeds seen here.
+
+Rendering is **CPU-bound and scales with workers**. The other regions below
+are **extrapolated** from the pl-mountains run. Tile counts come from
+`--estimate`.
 
 | region | tiles | estimated file | estimated render (8 workers) | estimated data prep |
 |---|---|---|---|---|
-| `pl-mountains` z6–15 | 101 373 | **1.4–1.8 GB** (may cross 1.9 GiB → 2 parts) | **1–1.5 h** | 30–60 min (osmium over Poland + Slovakia + Czechia, 3.4 GB) |
-| `pl-country` z5–13 | 68 137 (51 k at z13) | **0.9–1.4 GB** | **1–2 h** (low-zoom tiles draw a whole country of features) | 45–90 min (all of Poland without buildings) |
-| `pl-baltic` z6–15 | 159 805 (≈60% sea) | **0.8–1.3 GB** | **1–1.5 h** | 30–60 min |
-| `pl-baltic` z6–14 (fallback) | 40 231 | 0.3–0.4 GB | 20–30 min | same |
+| `pl-mountains` z6–15 | 101,373 | **measured 1.46 GB** | **measured 20–28 min** | measured 15 min |
+| `pl-country` z5–13 | 68,137 (51 k at z13) | **0.9–1.4 GB** | **0.5–1.5 h** (each low-zoom tile draws a whole country of features) | 20–40 min (all of Poland without buildings) |
+| `pl-baltic` z6–15 | 159,805 (≈60% sea) | **0.9–1.4 GB** | **35–60 min** | 15–25 min + 0.9 GB water polygons on first run |
+| `pl-baltic` z6–14 (fallback) | 40,231 | 0.3–0.5 GB | 10–20 min | same |
 
-Run the full regions overnight. They are resumable at step level: if a render
-is interrupted, re-running redoes only the render step. Memory use of the
-8-worker runs above stayed well within the 20 GB Docker limit, but it has not
-been measured for whole-country renders; lower `--threads` if workers are
-killed.
+Every step is resumable: if a run is interrupted, re-running redoes only the
+steps whose output is missing or out of date. Partial outputs are written
+under temporary names and only renamed into place after they validate (see
+§11).
 
 ## 8. Licences and attribution
 
@@ -445,6 +455,11 @@ Known trade-offs of the chosen route:
     `multipolygons` is empty, or if contours or sea are empty when expected.
   - The log prints `layers: points …, lines …, multipolygons …,
     multilinestrings …`. Check it.
+  - `style.py` also refuses to build the project when a style rule refers to a
+    column the layer doesn't have. QGIS would silently treat such a column as
+    NULL. This happened with `osmc:symbol`: OGR renames the column to
+    `osmc_symbol`, and every Czech and Slovak trail was drawn in the fallback
+    purple.
 - **`attribution` shows `�` instead of `©`.** The stored value is valid UTF-8
   (`C2 A9`). The Windows console is decoding it in the wrong code page. Check
   with `SELECT hex(value) FROM metadata WHERE name='attribution'`.

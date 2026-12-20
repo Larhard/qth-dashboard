@@ -256,6 +256,10 @@ def clip_osm(extracts, bboxes, work, buffer_deg, max_zoom):
         log('clip: up to date')
         return out
     log('clip: osmium extract + tags-filter')
+    # Drop the stamp first: an interrupted rebuild must never look up to date.
+    for stale in (out + '.bbox', out):
+        if os.path.exists(stale):
+            os.remove(stale)
     parts = []
     for i, src in enumerate(extracts):
         for j, b in enumerate(bboxes):
@@ -383,6 +387,8 @@ def terrain(dem_files, bboxes, work, res_m, interval, buffer_deg):
         log('terrain: up to date')
         return hs_vrt, contours
     log('terrain: DEM → hillshade + contours')
+    if os.path.exists(stamp):  # an interrupted rebuild must never look up to date
+        os.remove(stamp)
     src_vrt = os.path.join(work, 'dem_src.vrt')
     run(['gdalbuildvrt', '-overwrite', src_vrt] + dem_files)
     hillshades = []

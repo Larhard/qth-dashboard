@@ -21,6 +21,7 @@ from qgis.core import (
     QgsBilinearRasterResampler,
     QgsContrastEnhancement,
     QgsCoordinateReferenceSystem,
+    QgsFeatureRequest,
     QgsFillSymbol,
     QgsLineSymbol,
     QgsMarkerSymbol,
@@ -150,8 +151,28 @@ def marker(shape, size, color, stroke='#ffffff', stroke_width=0.8):
     return QgsMarkerSymbol([sl])
 
 
+def check_fields(layer, *exprs):
+    """Fail on expressions that reference columns the layer doesn't have.
+
+    QGIS evaluates an unknown column as NULL without any error, which once
+    turned every Czech/Slovak trail purple ("osmc:symbol" vs osmc_symbol).
+    """
+    from qgis.core import QgsExpression
+    names = set(layer.fields().names())
+    for e in exprs:
+        if not e:
+            continue
+        x = QgsExpression(e)
+        if x.hasParserError():
+            raise RuntimeError(f'{layer.name()}: bad expression {e!r}: {x.parserErrorString()}')
+        missing = {c for c in x.referencedColumns() if c != QgsFeatureRequest.ALL_ATTRIBUTES} - names
+        if missing:
+            raise RuntimeError(f'{layer.name()}: expression {e!r} uses unknown column(s) {sorted(missing)}')
+
+
 def rules(layer, items):
     """items: (symbol, zmin, zmax|None, filter)."""
+    check_fields(layer, *(it[3] for it in items))
     root = QgsRuleBasedRenderer.Rule(None)
     for sym, zmin, zmax, flt in items:
         hi, lo = zrange(zmin, zmax)
@@ -208,6 +229,7 @@ def label(expr, fmt, placement, priority=5, priority_expr=None, dist=0.0, repeat
 
 def labels(layer, items):
     """items: (settings, zmin, zmax|None, filter)."""
+    check_fields(layer, *(it[3] for it in items), *(it[0].fieldName for it in items))
     root = QgsRuleBasedLabeling.Rule(None)
     for s, zmin, zmax, flt in items:
         hi, lo = zrange(zmin, zmax)
@@ -368,7 +390,8 @@ def build_project(path, src, cfg):
 
     # 10. marked hiking trails (route relations), under-laid colour bands
     tr = vec('hiking-trails', 'multilinestrings', "route IN ('hiking','foot')")
-    col = "lower(coalesce(\"colour\", regexp_substr(\"osmc:symbol\", '^([a-z]+)')))"
+    # OGR launders the tag key osmc:symbol to the column osmc_symbol.
+    col = "lower(coalesce(\"colour\", regexp_substr(\"osmc_symbol\", '^([a-z]+)')))"
     trail_rules = []
     for name, (color, off) in TRAILS.items():
         trail_rules.append((line(color, 2.4, opacity=0.75, offset=off * 0.7), 11, 13, f"{col} = '{name}'"))
