@@ -6,6 +6,7 @@ import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_user_data.dart';
 import 'package:qth_dashboard/planner/planner_search.dart';
+import 'package:qth_dashboard/refdata/playgrounds.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
 
 RefTable fakeTableFor(List<(String, String, double, double)> rows) => _table(rows);
@@ -205,5 +206,50 @@ void main() {
     for (var i = 0; i < a.length; i += 997) {
       expect(ka[i], '${a.row(i).ref.toLowerCase()}\t${foldText(a.row(i).name)}');
     }
+  });
+
+  group('playgrounds (P2-8 / C2-8)', () {
+    RefTable playgrounds() => RefTable.fromTsv(encodePlaygroundFile(DateTime.utc(2026, 12, 20), const [
+          Playground(type: OsmType.node, osmId: 1, lat: 50, lon: 20), // unnamed
+          Playground(type: OsmType.node, osmId: 2, name: 'Plac Zabaw Słoneczko', lat: 50.1, lon: 20),
+          Playground(
+              type: OsmType.way,
+              osmId: 3,
+              name: 'Słoneczko (osiedle)',
+              lat: 50.2,
+              lon: 20,
+              flags: PlaygroundFlags(restricted: true)),
+          Playground(type: OsmType.way, osmId: 4, lat: 50.3, lon: 20), // unnamed
+        ]));
+
+    test('unnamed playgrounds make no search keys; named ones map back to their rows', () {
+      final t = playgrounds();
+      final ix = searchKeyIndex(t, namedOnly: searchNamedOnly(PoiCategory.playground));
+      expect(ix.keys, ['n2\tplac zabaw sloneczko', 'w3\tsloneczko (osiedle)']);
+      expect([for (var j = 0; j < ix.keys.length; j++) ix.rowOf(j)], [1, 2]);
+      expect(searchNamedOnly(PoiCategory.sota), isFalse);
+      expect(searchKeys(t), hasLength(4), reason: 'the full key list is a separate cache');
+    });
+
+    test('the "Private" toggle: restricted playgrounds found only when shown', () async {
+      final t = playgrounds();
+      await prepareSearchKeys(t, namedOnly: true, sliceMs: 0);
+      final shown = plannerSearch('sloneczko', tables: {PoiCategory.playground: t});
+      expect([for (final r in shown) r.hit!.ref!.ref], ['w3', 'n2'], reason: 'name prefix before substring');
+      final hidden = plannerSearch('sloneczko', tables: {PoiCategory.playground: t}, showRestricted: false);
+      expect([for (final r in hidden) r.hit!.ref!.ref], ['n2']);
+      expect(plannerSearch('n1', tables: {PoiCategory.playground: t}), isEmpty, reason: 'unnamed: not searchable');
+    });
+
+    test('a note on a restricted playground is found only when shown', () {
+      final t = playgrounds();
+      final notes = PoiUserData()
+        ..setNote(PoiCategory.playground, 'W3', 'gate code 1234')
+        ..setNote(PoiCategory.playground, 'N1', 'gate is broken');
+      final shown = plannerSearch('gate', tables: {PoiCategory.playground: t}, notes: notes);
+      expect({for (final r in shown) r.hit!.ref!.ref}, {'w3', 'n1'});
+      final hidden = plannerSearch('gate', tables: {PoiCategory.playground: t}, notes: notes, showRestricted: false);
+      expect([for (final r in hidden) r.hit!.ref!.ref], ['n1']);
+    });
   });
 }

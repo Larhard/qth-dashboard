@@ -1,0 +1,5 @@
+# Benchmarks (wall clock, real bundled data) are not part of the default run:
+#   flutter test --run-skipped -t bench
+tags:
+  bench:
+    skip: "benchmark: run with --run-skipped -t bench"

@@ -13,8 +13,12 @@
 ///   hollow ring if activated within 12 months, a faint one if older.
 ///   Favourites get a small star (both can apply).
 ///
-/// [PoiActivationResolver] does this work only when the revision, filters or
-/// calendar day change (or a new source appears), never per frame.
+/// [PoiActivationResolver] redoes the per-source work only when the revision,
+/// filters or calendar day change (or a new source appears), never per frame;
+/// the costly part — finding a source's activated / favourite rows (a table
+/// scan) — only when the activation log ([PoiActivation.logRevision]) or the
+/// favourites ([PoiActivation.favouritesRevision]) of that category changed,
+/// not on a filter or chip change.
 library;
 
 import 'dart:typed_data';
@@ -36,9 +40,18 @@ class PoiActivation {
   /// Show only favourites (combined with [filter]).
   final bool favouritesOnly;
 
-  /// Change counter: bump it whenever [log] or [user] changes. Work is redone
-  /// only when this, a filter or [today]'s calendar day differs from the last value.
+  /// Change counter: bump it whenever [log], [user] or a filter changes. The
+  /// resolved sources are recomputed only when this, a filter or [today]'s
+  /// calendar day differs from the last value.
   final int revision;
+
+  /// Bumps only when [log] changes (activation dates): activated-row scans
+  /// are redone only then. Defaults to [revision] (always rescan on a change).
+  final int logRevision;
+
+  /// Bumps only when the favourites in [user] change: favourite-row scans are
+  /// redone only then. Defaults to [revision].
+  final int favouritesRevision;
 
   /// "Now" for the date windows (only its calendar day matters).
   final DateTime today;
@@ -47,10 +60,14 @@ class PoiActivation {
     required this.log,
     required this.filter,
     required this.revision,
+    int? logRevision,
+    int? favouritesRevision,
     PoiUserData? user,
     this.favouritesOnly = false,
     DateTime? today,
   })  : user = user ?? _noUser,
+        logRevision = logRevision ?? revision,
+        favouritesRevision = favouritesRevision ?? revision,
         today = dayOf(today ?? DateTime.now());
 
   static final _noUser = PoiUserData();
@@ -62,6 +79,8 @@ class PoiActivation {
   bool operator ==(Object other) =>
       other is PoiActivation &&
       other.revision == revision &&
+      other.logRevision == logRevision &&
+      other.favouritesRevision == favouritesRevision &&
       other.filter == filter &&
       other.favouritesOnly == favouritesOnly &&
       other.today == today &&
@@ -70,7 +89,8 @@ class PoiActivation {
 
   @override
   int get hashCode =>
-      Object.hash(revision, filter, favouritesOnly, today, identityHashCode(log), identityHashCode(user));
+      Object.hash(revision, logRevision, favouritesRevision, filter, favouritesOnly, today, identityHashCode(log),
+          identityHashCode(user));
 }
 
 /// One source after applying a [PoiActivation].
@@ -92,16 +112,18 @@ class ResolvedPoiSource {
 
 /// Caches [ResolvedPoiSource]s per source until the user data changes.
 ///
-/// Further caches make a filter change cheap (P5): the activated rows and
-/// the favourite rows of a source (table scans) are kept per data object +
-/// revision, so switching a filter does not rescan; and the filtered source
-/// of the last kept / hidden row set is reused when the same rows are
-/// filtered again (its cluster index too).
+/// Further caches make a filter change cheap (P5, P2-4): the activated rows
+/// and the favourite rows of a source (table scans) are kept per data object
+/// and rescanned only when [PoiActivation.logRevision] /
+/// [PoiActivation.favouritesRevision] moved AND the category's refs / ids
+/// actually differ (toggling a SOTA favourite does not rescan playgrounds);
+/// and the filtered source of the last kept / hidden row set is reused when
+/// the same rows are filtered again (its cluster index too).
 class PoiActivationResolver {
   final _cache = <PoiSource, ResolvedPoiSource>{};
   PoiActivation? _last;
-  final _rows = <PoiSource, (ActivationLog, int, Int32List)>{};
-  final _favRows = <PoiSource, (PoiUserData, int, Int32List)>{};
+  final _rows = <PoiSource, _RowsMemo>{};
+  final _favRows = <PoiSource, _RowsMemo>{};
   final _filtered = <PoiSource, (bool, Int32List, PoiSource)>{};
 
   /// How many sources were (re)computed — for tests.
@@ -125,21 +147,34 @@ class PoiActivationResolver {
     return out;
   }
 
-  Int32List _activatedRows(PoiSource s, PoiActivation a) {
-    final hit = _rows[s];
-    if (hit != null && identical(hit.$1, a.log) && hit.$2 == a.revision) return hit.$3;
-    rowScanCount++;
-    final rows = s.activatedRows(a.log.refsFor(s.category));
-    _rows[s] = (a.log, a.revision, rows);
-    return rows;
+  Int32List _activatedRows(PoiSource s, PoiActivation a) => _memo(_rows, s, a.log, a.logRevision,
+      () => a.log.refsFor(s.category), s.activatedRows);
+
+  Int32List _favouriteRows(PoiSource s, PoiActivation a) => _memo(_favRows, s, a.user, a.favouritesRevision,
+      () => a.user.favouritesFor(s.category), s.rowsWithUserIds);
+
+  /// Rows of [s] for the ids [ids] gives, cached per (owner, revision); on a
+  /// new revision the ids are compared first and the scan reused when equal.
+  Int32List _memo(Map<PoiSource, _RowsMemo> cache, PoiSource s, Object owner, int rev, Set<String> Function() ids,
+      Int32List Function(Set<String>) scan) {
+    final hit = cache[s];
+    if (hit != null && identical(hit.owner, owner)) {
+      if (hit.rev == rev) return hit.rows;
+      final now = ids();
+      if (now.length == hit.ids.length && hit.ids.containsAll(now)) {
+        cache[s] = _RowsMemo(owner, rev, hit.ids, hit.rows);
+        return hit.rows;
+      }
+      return _scan(cache, s, owner, rev, now, scan);
+    }
+    return _scan(cache, s, owner, rev, ids(), scan);
   }
 
-  Int32List _favouriteRows(PoiSource s, PoiActivation a) {
-    final hit = _favRows[s];
-    if (hit != null && identical(hit.$1, a.user) && hit.$2 == a.revision) return hit.$3;
+  Int32List _scan(Map<PoiSource, _RowsMemo> cache, PoiSource s, Object owner, int rev, Set<String> ids,
+      Int32List Function(Set<String>) scan) {
     rowScanCount++;
-    final rows = s.rowsWithUserIds(a.user.favouritesFor(s.category));
-    _favRows[s] = (a.user, a.revision, rows);
+    final rows = scan(ids);
+    cache[s] = _RowsMemo(owner, rev, Set.of(ids), rows);
     return rows;
   }
 
@@ -206,3 +241,12 @@ class PoiActivationResolver {
   }
 }
 
+/// A cached row lookup: whose data ([owner]: the log / user data), at which
+/// data revision, for which ids, and the rows found.
+class _RowsMemo {
+  final Object owner;
+  final int rev;
+  final Set<String> ids;
+  final Int32List rows;
+  const _RowsMemo(this.owner, this.rev, this.ids, this.rows);
+}

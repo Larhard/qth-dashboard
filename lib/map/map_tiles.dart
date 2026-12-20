@@ -23,6 +23,19 @@ final osmCopyrightUrl = Uri.parse('https://www.openstreetmap.org/copyright');
 Uri? attributionLinkFor(String attribution) =>
     attribution.toLowerCase().contains('openstreetmap') ? osmCopyrightUrl : null;
 
+/// Credit for OpenStreetMap-derived POIs (playgrounds) on a map whose tiles
+/// don't already credit OpenStreetMap (ODbL attribution).
+const osmPoiAttribution = 'POI © OpenStreetMap contributors';
+
+/// The map's attribution line: the [tiles]' credit, plus
+/// [osmPoiAttribution] when an OSM-derived POI layer is shown ([osmPoi]) and
+/// the tiles' credit doesn't name OpenStreetMap (bundled basemap, GUGiK
+/// aerial photo, an offline file without OSM data).
+String mapAttributionText(String tiles, {required bool osmPoi}) {
+  if (!osmPoi || tiles.toLowerCase().contains('openstreetmap')) return tiles;
+  return tiles.isEmpty ? osmPoiAttribution : '$tiles | $osmPoiAttribution';
+}
+
 /// Where raster tiles come from. Sealed: [NoTiles], [OnlineTiles], [ProviderTiles].
 sealed class MapTiles {
   const MapTiles();

@@ -12,7 +12,7 @@ import 'package:url_launcher/url_launcher.dart' as launcher;
 import '../config/tuning.dart';
 import '../map/basemap_layer.dart';
 import '../map/map_projection.dart' show zoomToShowRadius;
-import '../map/map_tiles.dart' show attributionLinkFor;
+import '../map/map_tiles.dart' show attributionLinkFor, mapAttributionText;
 import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
@@ -179,11 +179,11 @@ class _PlannerScreenState extends State<PlannerScreen> {
     }
     final sw = Stopwatch()..start();
     // First search over a table: build its keys in chunks (page stays live).
-    for (final t in tables.values) {
-      await prepareSearchKeys(t);
+    for (final e in tables.entries) {
+      await prepareSearchKeys(e.value, namedOnly: searchNamedOnly(e.key));
     }
     final tKeys = sw.elapsedMilliseconds;
-    final r = plannerSearch(q, tables: tables, cities: cities, notes: _act.user);
+    final r = plannerSearch(q, tables: tables, cities: cities, notes: _act.user, showRestricted: _act.showRestricted);
     debugPrint('[planner] search "$q": ${r.length} results in ${sw.elapsedMilliseconds}ms '
         '(keys ${tKeys}ms)');
     return r;
@@ -273,9 +273,11 @@ class _PlannerScreenState extends State<PlannerScreen> {
     return total > shown ? total - shown : 0;
   }
 
-  /// Tap on the attribution line: the licence page of OSM-based tiles.
+  /// Tap on the attribution line: the licence page of OSM-based tiles or
+  /// OSM-derived POIs (playgrounds) shown.
   VoidCallback? _attributionTap() {
-    final url = attributionLinkFor(c.tiles.tiles.attribution);
+    final url = attributionLinkFor(
+        mapAttributionText(c.tiles.tiles.attribution, osmPoi: c.sources.any((s) => s.category.isOsmDerived)));
     if (url == null) return null;
     return () => (widget.openLink ?? launcher.launchUrl)(url);
   }
@@ -388,7 +390,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
                       filter: _act.filter,
                       user: _act.user,
                       favouritesOnly: _act.favouritesOnly,
-                      revision: rev),
+                      revision: rev,
+                      logRevision: _act.logRevision,
+                      favouritesRevision: _act.favouritesRevision),
                   clusterCellPx: PlannerTuning.clusterCellPx,
                   nav: NavOverlay(waypoints: c.waypoints, target: c.active),
                   onTapPoi: _onTapPoi,

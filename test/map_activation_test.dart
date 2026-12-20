@@ -165,7 +165,46 @@ void main() {
       res.resolve([sota], at(1, ActivationFilter.notLast12Months));
       expect(res.rowScanCount, 1, reason: 'activated rows cached per log revision');
       res.resolve([sota], at(2, ActivationFilter.never));
-      expect(res.rowScanCount, 2, reason: 'a new log revision rescans');
+      expect(res.rowScanCount, 1, reason: 'a new revision with the same activated refs reuses the rows');
+      lg.add(PoiCategory.sota, 'SP/TA-003', DateTime(2026, 6, 1));
+      res.resolve([sota], at(3, ActivationFilter.never));
+      expect(res.rowScanCount, 2, reason: 'a new activated ref rescans');
+      lg.add(PoiCategory.sota, 'SP/TA-003', DateTime(2026, 6, 2)); // another date, same refs
+      res.resolve([sota], at(4, ActivationFilter.never));
+      expect(res.rowScanCount, 2, reason: 'dates alone do not change the activated rows');
+    });
+
+    test('P2-4: data-only revisions — filter / chip changes never rescan; another category\'s change neither', () {
+      final lg = log();
+      final user = PoiUserData()..setFavourite(PoiCategory.sota, 'SP/TA-001', true);
+      final res = PoiActivationResolver();
+      var rev = 0, logRev = 0, favRev = 0;
+      PoiActivation at(ActivationFilter f, {bool only = false}) => PoiActivation(
+          log: lg,
+          filter: f,
+          user: user,
+          favouritesOnly: only,
+          revision: ++rev,
+          logRevision: logRev,
+          favouritesRevision: favRev,
+          today: today);
+      res.resolve([sota], at(ActivationFilter.all));
+      final scans = res.rowScanCount;
+      expect(scans, 2, reason: 'activated + favourite rows, once');
+      for (final f in ActivationFilter.values) {
+        res.resolve([sota], at(f));
+        res.resolve([sota], at(f, only: true));
+      }
+      expect(res.rowScanCount, scans, reason: 'filter / favourites-only changes bump only revision');
+      // A favourite in ANOTHER category: favouritesRevision moves, SOTA's ids don't.
+      user.setFavourite(PoiCategory.port, poiPlaceId('Gdynia', 54.53, 18.55), true);
+      favRev++;
+      res.resolve([sota], at(ActivationFilter.all));
+      expect(res.rowScanCount, scans, reason: 'same SOTA favourites → no rescan');
+      user.setFavourite(PoiCategory.sota, 'SP/TA-002', true);
+      favRev++;
+      res.resolve([sota], at(ActivationFilter.all));
+      expect(res.rowScanCount, scans + 1, reason: 'a new SOTA favourite rescans');
     });
 
     test('a filtered view of a ready index is derived synchronously and matches a fresh build', () async {
@@ -309,7 +348,10 @@ void main() {
       res.resolve([sota], at(false, 1));
       expect(res.rowScanCount, scans);
       res.resolve([sota], at(true, 2));
-      expect(res.rowScanCount, scans + 1);
+      expect(res.rowScanCount, scans, reason: 'new revision, same favourites → rows reused');
+      user.setFavourite(PoiCategory.sota, 'SP/TA-002', true);
+      res.resolve([sota], at(true, 3));
+      expect(res.rowScanCount, scans + 1, reason: 'changed favourites → rescan');
     });
 
     test('nearby: only favourites, nearest first, hidden refs excluded (any case)', () {

@@ -8,6 +8,7 @@ import 'widgets/covered_route_aware.dart';
 import 'services/data_licence_registry.dart';
 import 'services/activation_service.dart';
 import 'services/city_service.dart';
+import 'services/playground_online.dart';
 import 'services/poi_service.dart';
 import 'services/reference_service.dart';
 import 'services/waypoint_service.dart';
@@ -18,6 +19,7 @@ void main() async {
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   registerDataLicences(); // data notices on the licences page (shared with the planner)
   await GetStorage.init();
+  await PlaygroundOnline.initStorage(); // online playground lookups: own container
   await AppInfo.load(); // version from pubspec via package metadata
   WaypointService.instance.load();
   await CityService.instance.load();

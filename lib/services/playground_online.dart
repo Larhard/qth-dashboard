@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, visibleForTesting;
 import 'package:get_storage/get_storage.dart';
 import 'package:http/http.dart' as http;
 
@@ -68,13 +68,16 @@ abstract interface class PlaygroundCacheStore {
   Future<void> write(List<Object?> entries);
 }
 
+/// The lookup cache in its OWN GetStorage container ([PlaygroundOnline.storageContainer]):
+/// GetStorage rewrites a container's whole file on every write, and these
+/// entries (up to 20 lookups of a few hundred rows) must not make every
+/// favourite / waypoint / setting write in the shared app box slower (P2-9).
 class _GetStorageCache implements PlaygroundCacheStore {
-  static const _key = 'playground_online_cache';
-  final _box = GetStorage();
+  final _box = GetStorage(PlaygroundOnline.storageContainer);
   @override
-  List<Object?>? read() => _box.read<List>(_key);
+  List<Object?>? read() => _box.read<List>(PlaygroundOnline.cacheKey);
   @override
-  Future<void> write(List<Object?> entries) => _box.write(_key, entries);
+  Future<void> write(List<Object?> entries) => _box.write(PlaygroundOnline.cacheKey, entries);
 }
 
 /// In-memory [PlaygroundCacheStore] (tests, or when no storage is wanted).
@@ -103,18 +106,42 @@ class PlaygroundOnline {
     PlaygroundCacheStore? cache,
     DateTime Function()? now,
     List<String>? endpoints,
+    Duration? clientTimeout,
   })  : _client = client ?? http.Client.new,
         _cacheOverride = cache,
         _now = now ?? DateTime.now,
-        _endpoints = endpoints ?? PlaygroundTuning.overpassEndpoints;
+        _endpoints = endpoints ?? PlaygroundTuning.overpassEndpoints,
+        _timeout = clientTimeout ?? const Duration(seconds: PlaygroundTuning.onlineClientTimeoutS);
 
   static final instance = PlaygroundOnline();
+
+  /// GetStorage container of the lookup cache, and its key.
+  static const storageContainer = 'playground_online';
+  static const cacheKey = 'playground_online_cache';
+
+  /// Opens the cache container (call once at start-up, after
+  /// `GetStorage.init()`) and moves entries an older version kept in the
+  /// shared app box into it — once; the shared key is then removed.
+  static Future<void> initStorage() async {
+    await GetStorage.init(storageContainer);
+    await migrateLegacyCache(GetStorage(), GetStorage(storageContainer));
+  }
+
+  /// The one-time move of [initStorage] (test seam).
+  @visibleForTesting
+  static Future<void> migrateLegacyCache(GetStorage shared, GetStorage own) async {
+    final old = shared.read<List>(cacheKey);
+    if (old == null) return;
+    if (own.read<List>(cacheKey) == null) await own.write(cacheKey, old);
+    await shared.remove(cacheKey);
+  }
 
   final http.Client Function() _client;
   final PlaygroundCacheStore? _cacheOverride;
   PlaygroundCacheStore? _defaultCache;
   final DateTime Function() _now;
   final List<String> _endpoints;
+  final Duration _timeout;
 
   PlaygroundCacheStore get _cache => _cacheOverride ?? (_defaultCache ??= _GetStorageCache());
 
@@ -171,10 +198,11 @@ class PlaygroundOnline {
 
   Future<List<Playground>> _query(double lat, double lon, double r) async {
     final dLat = r / 110.574;
-    final dLon = r / (111.320 * math.max(0.01, math.cos(lat * math.pi / 180)));
-    final q = overpassBboxJsonQuery(
-        (lat - dLat).clamp(-90, 90), lon - dLon, (lat + dLat).clamp(-90, 90), lon + dLon,
-        timeoutS: PlaygroundTuning.onlineServerTimeoutS);
+    final dLon = r / (111.320 * math.max(1e-9, math.cos(lat * math.pi / 180)).abs());
+    // Longitudes wrapped into ±180 (near the antimeridian: two boxes; near a
+    // pole the box spans every longitude).
+    final b = wrappedBox(lat, lon, dLat, dLon);
+    final q = overpassBboxJsonQuery(b.south, b.west, b.north, b.east, timeoutS: PlaygroundTuning.onlineServerTimeoutS);
     PlaygroundLookupException? last;
     for (final ep in _endpoints) {
       final client = _client();
@@ -186,7 +214,7 @@ class PlaygroundOnline {
                   if (!kIsWeb) 'User-Agent': PlaygroundTuning.userAgent,
                 },
                 body: 'data=${Uri.encodeQueryComponent(q)}')
-            .timeout(const Duration(seconds: PlaygroundTuning.onlineClientTimeoutS));
+            .timeout(_timeout);
         final body = utf8.decode(res.bodyBytes, allowMalformed: true);
         if (res.statusCode == 200 && !isOverpassErrorBody(body)) {
           try {

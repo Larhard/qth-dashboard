@@ -186,6 +186,68 @@ bool isNewerStamp(PoiDataStamp a, PoiDataStamp b) {
 
 String _ymd(DateTime d) => d.toIso8601String().substring(0, 10);
 
+/// Which files make up a pack-enabled category's ONE merged table.
+class PackSources {
+  /// Merge the bundled table (false when there is none, or when an installed
+  /// copy of its pack is newer and replaces it — never both).
+  final bool useBundled;
+
+  /// Installed packs to merge, in installation order.
+  final List<InstalledPoiPack> packs;
+
+  /// Installed copies of the bundled table's pack that are NOT newer than the
+  /// bundled table (an app update shipped fresher data): unused — safe to
+  /// delete (ReferenceService does so at start-up).
+  final List<InstalledPoiPack> stale;
+
+  const PackSources({required this.useBundled, required this.packs, this.stale = const []});
+
+  /// Nothing to load.
+  bool get isEmpty => !useBundled && packs.isEmpty;
+
+  @override
+  String toString() => 'PackSources(bundled: $useBundled, packs: $packs, stale: $stale)';
+}
+
+/// The single rule deciding what is merged for a category with POI packs:
+///
+/// * every installed pack except a copy of the bundled table's pack
+///   ([bundledPack], published under the same id) is merged;
+/// * that copy replaces the bundled table only when it is NEWER
+///   ([isNewerStamp]); otherwise it is ignored ([PackSources.stale]) and the
+///   bundled table is used — bundled and its own pack are never both merged.
+///
+/// [hasBundled]: the app has a bundled table for the category (false on
+/// builds without it). Pure; ReferenceService only feeds it its records.
+PackSources selectPackSources({
+  required bool hasBundled,
+  ({String packId, PoiDataStamp stamp})? bundledPack,
+  required List<InstalledPoiPack> installed,
+}) {
+  InstalledPoiPack? replacement;
+  final stale = <InstalledPoiPack>[];
+  final others = <InstalledPoiPack>[];
+  for (final p in installed) {
+    if (bundledPack != null && hasBundled && p.id == bundledPack.packId) {
+      if (isNewerStamp((date: p.date, version: p.version), bundledPack.stamp)) {
+        replacement = p;
+      } else {
+        stale.add(p);
+      }
+    } else {
+      others.add(p);
+    }
+  }
+  return PackSources(
+    useBundled: hasBundled && replacement == null,
+    packs: [
+      for (final p in installed)
+        if (identical(p, replacement) || others.contains(p)) p,
+    ],
+    stale: stale,
+  );
+}
+
 /// What the catalogue screen shows for one pack entry.
 enum PoiPackState {
   /// Not installed (and not the bundled data, or newer than it): "Download".

@@ -162,4 +162,52 @@ void main() {
     expect(GetStorage().read<Map>(ActivationService.activationsKey), isEmpty);
     expect(find.text('Clear all activations…'), findsNothing);
   });
+
+  testWidgets('T2-11: favourites only (no activations) export, and the v2 backup imports them back', (tester) async {
+    await svc.setFavourite(PoiCategory.sota, 'SP/BZ-001', true);
+    await svc.setNote(PoiCategory.pota, 'PL-0001', 'parking by the gate');
+    String? content;
+    await pump(
+        tester,
+        ActivationTransferSection(
+          dayMode: true,
+          now: () => DateTime(2026, 3, 7),
+          share: (n, c) async => content = c,
+        ));
+    await tester.tap(find.text('Export backup…'));
+    await tester.pumpAndSettle();
+    expect(content, isNotNull, reason: 'favourites / notes alone are worth a backup');
+    expect(find.textContaining('No activations'), findsNothing);
+    final backup = parseActivationJson(content!);
+    expect(backup.format, ActivationImportFormat.json);
+    expect(backup.log.isEmpty, isTrue);
+    expect(backup.user!.favouriteCount, 1);
+
+    // A fresh phone: everything gone, then the v2 backup is imported.
+    await svc.setFavourite(PoiCategory.sota, 'SP/BZ-001', false);
+    await svc.setNote(PoiCategory.pota, 'PL-0001', '');
+    await svc.clearAll();
+    await pump(tester, ActivationTransferSection(dayMode: true, pickText: () async => content));
+    await tester.tap(find.text('Import (ADIF / backup)…'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Favourites: 1 (1 new).'), findsOneWidget);
+    expect(find.textContaining('Notes: 1 — 1 added'), findsOneWidget);
+    expect(find.textContaining('Backup:'), findsNothing, reason: 'no activations in the file');
+    await tester.tap(find.text('Import'));
+    await tester.pumpAndSettle();
+    expect(find.text('Added 1 favourite, 1 note.'), findsOneWidget);
+    expect(svc.isFavourite(PoiCategory.sota, 'SP/BZ-001'), isTrue);
+    expect(svc.noteFor(PoiCategory.pota, 'PL-0001'), 'parking by the gate');
+    await svc.setFavourite(PoiCategory.sota, 'SP/BZ-001', false);
+    await svc.setNote(PoiCategory.pota, 'PL-0001', '');
+  });
+
+  testWidgets('nothing stored → export says so and shares nothing', (tester) async {
+    var shared = false;
+    await pump(tester, ActivationTransferSection(dayMode: true, share: (_, __) async => shared = true));
+    await tester.tap(find.text('Export backup…'));
+    await tester.pumpAndSettle();
+    expect(shared, isFalse);
+    expect(find.text('No activations, favourites or notes to export.'), findsOneWidget);
+  });
 }

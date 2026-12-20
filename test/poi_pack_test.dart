@@ -228,6 +228,99 @@ void main() {
     });
   });
 
+  group('poiPackState "changed" (same version 0, other sha) — negative cases (T2-10)', () {
+    PoiDataStamp st(int day, [int v = 0]) => (date: DateTime.utc(2026, 12, day), version: v);
+    InstalledPoiPack inst(int day, [int v = 0, String sha = '']) => InstalledPoiPack(
+        id: 'playground-x', categoryId: 'playground', date: DateTime.utc(2026, 12, day), count: 1, bytes: 1,
+        version: v, sha256: sha);
+
+    test('no update when the catalogue lists a version (versions decide)', () {
+      expect(poiPackState(catalog: st(20, 5), catalogSha256: 'b', installed: inst(20, 5, 'a')), PoiPackState.upToDate);
+    });
+    test('no update when either checksum is unknown', () {
+      expect(poiPackState(catalog: st(20), catalogSha256: '', installed: inst(20, 0, 'a')), PoiPackState.upToDate);
+      expect(poiPackState(catalog: st(20), catalogSha256: 'b', installed: inst(20, 0, '')), PoiPackState.upToDate);
+    });
+    test('no update when the checksums match', () {
+      expect(poiPackState(catalog: st(20), catalogSha256: 'a', installed: inst(20, 0, 'a')), PoiPackState.upToDate);
+    });
+    test('no update when the installed data is newer than the catalogue entry', () {
+      expect(poiPackState(catalog: st(10), catalogSha256: 'b', installed: inst(20, 0, 'a')), PoiPackState.upToDate);
+    });
+    test('not "changed" when the bundled copy is in use (download not newer)', () {
+      expect(
+          poiPackState(catalog: st(20), catalogSha256: 'b', installed: inst(10, 0, 'a'), bundled: st(15)),
+          PoiPackState.updateAvailable,
+          reason: 'catalogue newer than the bundled copy in use — a date update, not a checksum one');
+      expect(poiPackState(catalog: st(15), catalogSha256: 'b', installed: inst(10, 0, 'a'), bundled: st(15)),
+          PoiPackState.builtIn);
+    });
+  });
+
+  group('selectPackSources — what is merged into one table (T2-1)', () {
+    const bundledId = 'playground-europe';
+    final bundledStamp = (date: DateTime.utc(2026, 12, 10), version: 2026121000);
+    final bp = (packId: bundledId, stamp: bundledStamp);
+    InstalledPoiPack pack(String id, int day, [int version = 0]) => InstalledPoiPack(
+        id: id, categoryId: 'playground', date: DateTime.utc(2026, 12, day), count: 1, bytes: 1, version: version);
+    List<String> ids(PackSources s) => [for (final p in s.packs) p.id];
+
+    test('(a) nothing installed → the bundled table alone', () {
+      final s = selectPackSources(hasBundled: true, bundledPack: bp, installed: const []);
+      expect(s.useBundled, isTrue);
+      expect(s.packs, isEmpty);
+      expect(s.stale, isEmpty);
+      expect(s.isEmpty, isFalse);
+    });
+
+    test('(b) other regions are merged with the bundled table', () {
+      final s = selectPackSources(
+          hasBundled: true, bundledPack: bp, installed: [pack('playground-na', 1), pack('playground-oc', 2)]);
+      expect(s.useBundled, isTrue);
+      expect(ids(s), ['playground-na', 'playground-oc']);
+    });
+
+    test('(c) a NEWER copy of the bundled pack replaces the bundled table — never both', () {
+      final s = selectPackSources(
+          hasBundled: true, bundledPack: bp, installed: [pack(bundledId, 20, 2026122000), pack('playground-na', 1)]);
+      expect(s.useBundled, isFalse);
+      expect(ids(s), [bundledId, 'playground-na'], reason: 'installation order kept');
+      expect(s.stale, isEmpty);
+    });
+
+    test('(d) an older or equal copy is ignored and reported stale (app update shipped fresher data)', () {
+      for (final old in [pack(bundledId, 5, 2026120500), pack(bundledId, 10, 2026121000)]) {
+        final s = selectPackSources(hasBundled: true, bundledPack: bp, installed: [old, pack('playground-na', 1)]);
+        expect(s.useBundled, isTrue);
+        expect(ids(s), ['playground-na']);
+        expect(s.stale, [old]);
+      }
+    });
+
+    test('(e) no bundled table (other builds / web): every pack, none stale', () {
+      final s = selectPackSources(hasBundled: false, installed: [pack(bundledId, 5), pack('playground-na', 1)]);
+      expect(s.useBundled, isFalse);
+      expect(ids(s), [bundledId, 'playground-na']);
+      expect(s.stale, isEmpty);
+      expect(selectPackSources(hasBundled: false, installed: const []).isEmpty, isTrue);
+    });
+
+    test('(f) version decides over the date; an unknown version (0) falls back to the date', () {
+      // Later date but lower version → older.
+      var s = selectPackSources(hasBundled: true, bundledPack: bp, installed: [pack(bundledId, 25, 2026110100)]);
+      expect(s.useBundled, isTrue);
+      expect(s.stale, hasLength(1));
+      // No version in the file: the later date wins.
+      s = selectPackSources(hasBundled: true, bundledPack: bp, installed: [pack(bundledId, 25)]);
+      expect(s.useBundled, isFalse);
+      expect(ids(s), [bundledId]);
+      // A bundled table that isn't published as a pack: every pack merges.
+      s = selectPackSources(hasBundled: true, installed: [pack(bundledId, 1)]);
+      expect(s.useBundled, isTrue);
+      expect(ids(s), [bundledId]);
+    });
+  });
+
   group('relative catalogue URLs', () {
     test('resolveCatalogUrl', () {
       const cat = 'https://maps.example.org/maps/catalog.json';

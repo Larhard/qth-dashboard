@@ -83,8 +83,19 @@ class PoiUserData {
   final Map<PoiCategory, Set<String>> _fav = {};
   final Map<PoiCategory, Map<String, String>> _notes = {};
 
-  /// Longest note kept (characters); longer text is cut when set by the user.
+  /// Longest note the user can type (characters). A note can be longer when
+  /// an import merged two texts ([mergeNoteText]); such a note is never cut —
+  /// see [noteLimitFor].
   static const maxNoteLength = 2000;
+
+  /// How long a note may be when the user edits one whose current text is
+  /// [current]: [maxNoteLength], or the current length if that is longer
+  /// (merged imports) — editing never silently drops existing text; only new
+  /// typing beyond the limit is cut.
+  static int noteLimitFor(String? current) {
+    final n = current?.trim().length ?? 0;
+    return n > maxNoteLength ? n : maxNoteLength;
+  }
 
   PoiUserData();
 
@@ -127,14 +138,16 @@ class PoiUserData {
     return m == null ? const <String, String>{} : Map.unmodifiable(m);
   }
 
-  /// Sets the note (trimmed, cut to [maxNoteLength]); empty text deletes it.
-  /// False if nothing changed.
+  /// Sets the note (trimmed, cut to [noteLimitFor] the current note — so a
+  /// longer merged note is kept whole); empty text deletes it. False if
+  /// nothing changed.
   bool setNote(PoiCategory c, String id, String text) {
     c = poiUserCategory(c);
     final k = normalizePoiId(id);
     if (k.isEmpty) return false;
     var t = text.trim();
-    if (t.length > maxNoteLength) t = t.substring(0, maxNoteLength).trimRight();
+    final limit = noteLimitFor(_notes[c]?[k]);
+    if (t.length > limit) t = t.substring(0, limit).trimRight();
     return _putNote(c, k, t);
   }
 

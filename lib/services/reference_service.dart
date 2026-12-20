@@ -6,6 +6,7 @@ import 'package:get_storage/get_storage.dart';
 
 import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
+import '../refdata/playgrounds.dart';
 import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
 import 'ref_storage.dart';
@@ -78,6 +79,21 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   final Map<PoiCategory, Future<RefTable?>> _loading = {};
   RefStorage? _storage;
 
+  /// Per-category data generation: bumped when the category's files change
+  /// (install / remove a pack, a downloaded list). A load that started under
+  /// an older generation throws its result away and loads again, so an
+  /// install during an in-flight load never leaves a stale table (C2-3).
+  final Map<PoiCategory, int> _gen = {};
+
+  /// Recent "Playgrounds within X m" answers computed without the table
+  /// (see [playgroundsNearOffline]), newest last; cleared when the data changes.
+  final _nearMemo = <(double, double, double, int), List<PlaygroundNearHit>>{};
+  static const _nearMemoSize = 16;
+
+  /// Test hook: how many offline playground scans ran.
+  @visibleForTesting
+  int nearScanCount = 0;
+
   /// Bumped whenever a table finishes loading or is replaced — listeners
   /// (dashboard, list view) re-query when it changes.
   @override
@@ -101,7 +117,28 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     } catch (_) {
       // No bundled references in this build (fetch_refs not run) — that's fine.
     }
-    _storage = await RefStorage.open();
+    _storage = _storageOverride ?? await RefStorage.open();
+    await _dropStalePacks();
+  }
+
+  RefStorage? _storageOverride;
+
+  /// Test seam: use [s] (e.g. a fake) instead of the app-support directory;
+  /// also for a later [init].
+  @visibleForTesting
+  void debugUseStorage(RefStorage s) => _storage = _storageOverride = s;
+
+  /// C2-2: an installed copy of the bundled table's pack that an app update
+  /// caught up with (not newer than the bundled data) is never used — it is
+  /// deleted here, once at start-up, so its file (18 MB for Europe) does not
+  /// stay stuck with no way to remove it. No network; a few file operations.
+  Future<void> _dropStalePacks() async {
+    for (final c in PoiCategory.values) {
+      if (!c.supportsPacks) continue;
+      for (final p in packSources(c).stale) {
+        await removePack(c, p.id);
+      }
+    }
   }
 
   RefInfo? _downloaded(PoiCategory c) {
@@ -149,42 +186,89 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     });
   }
 
-  Future<RefTable?> _load(PoiCategory c) async {
+  Future<RefTable?> _load(PoiCategory c, {bool skipPacks = false}) async {
     final which = info(c);
     if (which == null) return null;
+    final gen = _gen[c] ?? 0;
+    final sources = c.supportsPacks ? packSources(c) : null;
+    final usePacks = !skipPacks && sources != null && sources.packs.isNotEmpty && _storage != null;
     try {
       // Raw bytes → table in ONE background isolate: no UTF-8 decode of the
-      // whole file and no copy of a 14 MB String between isolates.
+      // whole file and no copy of a 14 MB String between isolates. Playground
+      // tables get their restricted rows computed in the same isolate (P2-2).
+      final playground = c == PoiCategory.playground;
       final RefTable table;
-      final packs = activePacks(c);
-      if (c.supportsPacks && packs.isNotEmpty && _storage != null) {
-        Uint8List? bundled;
-        if (_bundled[c] != null && _bundledInUse(c)) {
-          final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
-          bundled = bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
-        }
-        table = await _storage!.loadMerged(bundled, [for (final p in packs) p.id]);
-      } else if (which.origin == RefOrigin.downloaded) {
+      Int32List? restricted;
+      if (usePacks) {
+        final bundled = sources.useBundled ? await _bundledBytes(c) : null;
+        (table, restricted) =
+            await _storage!.loadMerged(bundled, [for (final p in sources.packs) p.id], playground: playground);
+      } else if (which.origin == RefOrigin.downloaded && c.isReference) {
         table = await _storage!.load(c.id);
       } else {
-        final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
-        final bytes = bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
-        // Web has no isolates (compute() would block the page for ~1 s on
-        // SOTA): parse in short slices on the main thread instead.
-        table = kIsWeb ? await RefTable.fromBytesAsync(bytes) : await compute(RefTable.fromBytes, bytes);
+        if (_bundled[c] == null) return null; // only packs, and they were skipped
+        final bytes = await _bundledBytes(c);
+        if (kIsWeb) {
+          // Web has no isolates (compute() would block the page for ~1 s on
+          // SOTA): parse in short slices on the main thread instead.
+          table = await RefTable.fromBytesAsync(bytes);
+        } else if (playground) {
+          final d = await compute(playgroundTableFromBytes, bytes);
+          (table, restricted) = (d.table, d.restricted);
+        } else {
+          table = await compute(RefTable.fromBytes, bytes);
+        }
       }
       if (table.isEmpty) throw const FormatException('empty table');
+      if ((_gen[c] ?? 0) != gen) return _load(c); // data changed meanwhile: start over
+      if (restricted != null) rememberRestrictedPlaygroundRows(table, restricted);
       _tables[c] = table;
       revision.value++;
       return table;
     } catch (_) {
+      if ((_gen[c] ?? 0) != gen) return _load(c);
       // A broken download must not hide the bundled copy: drop it and retry once.
       if (which.origin == RefOrigin.downloaded && c.isReference) {
         await deleteDownloaded(c);
         return _bundled[c] == null ? null : _load(c);
       }
+      // T2-13: a pack that can't be read must not hide the bundled table:
+      // fall back to the bundled data alone (the packs stay installed; the
+      // Offline maps screen can update or remove them).
+      if (usePacks && sources.useBundled) return _load(c, skipPacks: true);
       return null;
     }
+  }
+
+  Future<Uint8List> _bundledBytes(PoiCategory c) async {
+    final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
+    return bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
+  }
+
+  /// Playgrounds within [radiusM] of ([lat], [lon]) for a program POI's
+  /// detail sheet when the playground table is NOT in memory: one streaming
+  /// scan of the bundled file + packs in a background isolate that returns
+  /// only the hits — the 18 MB table is never built or kept for a sheet
+  /// (P2-1), and nothing is loaded or unloaded here (C2-4). Recent answers are
+  /// reused. Null on web or without playground data.
+  Future<List<PlaygroundNearHit>?> playgroundsNearOffline(double lat, double lon, double radiusM) async {
+    const c = PoiCategory.playground;
+    final storage = _storage;
+    if (storage == null || !hasData(c)) return null;
+    final gen = _gen[c] ?? 0;
+    final key = (lat, lon, radiusM, gen);
+    final hit = _nearMemo.remove(key);
+    if (hit != null) return _nearMemo[key] = hit;
+    final sources = packSources(c);
+    if (sources.isEmpty) return null;
+    final bundled = sources.useBundled ? await _bundledBytes(c) : null;
+    nearScanCount++;
+    final out = await storage.scanPlaygroundsNear(bundled, [for (final p in sources.packs) p.id], lat, lon, radiusM);
+    if ((_gen[c] ?? 0) == gen) {
+      _nearMemo[key] = out;
+      if (_nearMemo.length > _nearMemoSize) _nearMemo.remove(_nearMemo.keys.first);
+    }
+    return out;
   }
 
   /// Frees memory for a category the user disabled.
@@ -208,12 +292,14 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
       'date': header.date.toIso8601String().substring(0, 10),
       'count': header.count,
     });
+    _bumpGen(c);
     _tables[c] = await compute(RefTable.fromTsv, normalizedText);
     revision.value++;
   }
 
   /// Forget a download and fall back to the bundled copy (if any).
   Future<void> deleteDownloaded(PoiCategory c) async {
+    _bumpGen(c);
     await _store.remove(_metaKey(c));
     await _storage?.delete(c.id);
     _tables.remove(c);
@@ -251,29 +337,19 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     return (packId: p.id, stamp: (date: b.date, version: p.version));
   }
 
-  /// The installed copy of the bundled table's pack, when it is NEWER than the
-  /// bundled table (then it replaces the bundled table — never both).
-  InstalledPoiPack? _bundledReplacement(PoiCategory c) {
-    final bp = bundledPack(c);
-    if (bp == null) return null;
-    final p = installedPack(c, bp.packId);
-    if (p == null) return null;
-    return isNewerStamp((date: p.date, version: p.version), bp.stamp) ? p : null;
-  }
+  /// What [c]'s table is merged from — the pure rule in [selectPackSources]
+  /// (bundled + every installed pack; an installed copy of the bundled
+  /// table's pack replaces it only when newer — never both).
+  PackSources packSources(PoiCategory c) => selectPackSources(
+        hasBundled: _bundled[c] != null,
+        bundledPack: bundledPack(c),
+        installed: installedPacks(c),
+      );
 
-  bool _bundledInUse(PoiCategory c) => _bundledReplacement(c) == null;
+  bool _bundledInUse(PoiCategory c) => packSources(c).useBundled;
 
-  /// Installed packs that are merged into [c]'s table: every installed pack
-  /// except an installed copy of the bundled pack that is not newer than the
-  /// bundled table (an app update brought fresher data; it is ignored).
-  List<InstalledPoiPack> activePacks(PoiCategory c) {
-    final bp = bundledPack(c);
-    final repl = _bundledReplacement(c);
-    return [
-      for (final p in installedPacks(c))
-        if (bp == null || p.id != bp.packId || repl != null) p,
-    ];
-  }
+  /// Installed packs that are merged into [c]'s table ([PackSources.packs]).
+  List<InstalledPoiPack> activePacks(PoiCategory c) => packSources(c).packs;
 
   RefInfo? _packsInfo(PoiCategory c) {
     final packs = activePacks(c);
@@ -331,10 +407,17 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   }
 
   /// Drops [c]'s table so the next [load] merges the current packs; reloads
-  /// right away if the table was in use.
+  /// right away if the table was in use. A load already in flight sees the
+  /// new generation and starts over with the current files.
   void _invalidate(PoiCategory c) {
+    _bumpGen(c);
     final wasLoaded = _tables.remove(c) != null;
     revision.value++;
     if (wasLoaded) load(c);
+  }
+
+  void _bumpGen(PoiCategory c) {
+    _gen[c] = (_gen[c] ?? 0) + 1;
+    if (c == PoiCategory.playground) _nearMemo.clear();
   }
 }

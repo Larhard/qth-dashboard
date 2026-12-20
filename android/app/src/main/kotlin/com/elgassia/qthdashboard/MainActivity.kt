@@ -426,18 +426,6 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             )
                         }
                     }
-                    "isOnline" -> {
-                        // One-shot check (no listener): is there a network with
-                        // internet capability? Enables "Find playgrounds online".
-                        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager?
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                            val caps = cm?.let { it.getNetworkCapabilities(it.activeNetwork) }
-                            result.success(caps?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) == true)
-                        } else {
-                            @Suppress("DEPRECATION")
-                            result.success(cm?.activeNetworkInfo?.isConnected == true)
-                        }
-                    }
                     "freeBytes" -> {
                         // Usable bytes on the volume holding `path` (offline-map downloads).
                         val p = call.argument<String>("path")
@@ -454,6 +442,31 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         // Consumed once so repeated calls return null.
                         result.success(pendingGpxContent)
                         pendingGpxContent = null
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        // ── Network status (one-shot, no listener) ───────────────────────────
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qth_helper/network")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "isOnline" -> {
+                        // Is there a network with VALIDATED internet access? A
+                        // captive portal (hotel / marina Wi-Fi before login) has
+                        // INTERNET but not VALIDATED. Enables "Find playgrounds online".
+                        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager?
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                            val caps = cm?.let { it.getNetworkCapabilities(it.activeNetwork) }
+                            result.success(
+                                caps != null &&
+                                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                                    caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            result.success(cm?.activeNetworkInfo?.isConnected == true)
+                        }
                     }
                     else -> result.notImplemented()
                 }

@@ -239,7 +239,8 @@ class _QthMapState extends State<QthMap> {
   Widget build(BuildContext context) {
     final p = Palette.of(widget.dayMode);
     final tiles = _tileLayer();
-    final attribution = widget.tiles.attribution;
+    final attribution =
+        mapAttributionText(widget.tiles.attribution, osmPoi: widget.poiSources.any((s) => s.category.isOsmDerived));
     // No categories shown → no stale scene may answer taps.
     if (widget.poiSources.isEmpty) _poiHolder.scene = null;
     return FlutterMap(

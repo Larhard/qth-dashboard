@@ -305,8 +305,8 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
         child: ListView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12),
+          // Categories first, the filters after them (U2-2, as on the map).
           children: [
-            _activationMenu(),
             for (final c in _available)
               Padding(
                 padding: const EdgeInsets.only(right: 6),
@@ -324,6 +324,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                   side: BorderSide(color: _pal.poi(c).withValues(alpha: 0.7)),
                 ),
               ),
+            _activationMenu(),
           ],
         ),
       );

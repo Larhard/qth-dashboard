@@ -63,6 +63,10 @@ enum PoiCategory {
   /// catalogue entries of kind "poi"), merged with the bundled file.
   bool get supportsPacks => this == playground;
 
+  /// Data derived from OpenStreetMap (ODbL): shown on a map, the attribution
+  /// line credits OpenStreetMap even over a non-OSM basemap.
+  bool get isOsmDerived => this == playground;
+
   static PoiCategory? byId(String id) {
     for (final c in values) {
       if (c.id == id) return c;

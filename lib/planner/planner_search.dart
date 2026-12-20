@@ -11,9 +11,11 @@ import 'dart:typed_data';
 
 import '../config/tuning.dart';
 import '../models/city.dart';
+import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/poi_user_data.dart';
+import '../refdata/playgrounds.dart' show isRestrictedExtra;
 import '../refdata/ref_table.dart';
 import '../utils/coordinate_utils.dart' show parseCoordValue, maidenhead;
 
@@ -53,11 +55,16 @@ typedef LatLon = ({double lat, double lon});
 /// a snippet). Ranking: coordinates / locator first, then exact reference
 /// matches, then reference prefix, then name prefix, then note text, then
 /// name substring (accent-insensitive).
+///
+/// Amenity tables (playgrounds) are searched by name only — their rows
+/// without a name are not keys at all ([searchNamedOnly]); restricted
+/// playgrounds are left out unless [showRestricted] (the "Private" toggle).
 List<SearchResult> plannerSearch(
   String query, {
   Map<PoiCategory, RefTable> tables = const {},
   Map<PoiCategory, List<City>> cities = const {},
   PoiUserData? notes,
+  bool showRestricted = true,
   int limit = PlannerTuning.searchMaxResults,
 }) {
   final q = query.trim();
@@ -103,11 +110,14 @@ List<SearchResult> plannerSearch(
         hit: h,
       );
 
+  bool hidden(PoiCategory c, HamRef row) => !showRestricted && c == PoiCategory.playground && isRestrictedExtra(row.extra);
+
   for (final e in tables.entries) {
     final t = e.value;
-    final keys = searchKeys(t);
-    for (var i = 0; i < keys.length && !full(); i++) {
-      final k = keys[i];
+    final sk = searchKeyIndex(t, namedOnly: searchNamedOnly(e.key));
+    final keys = sk.keys;
+    for (var j = 0; j < keys.length && !full(); j++) {
+      final k = keys[j];
       final tab = k.indexOf('\t');
       final List<SearchResult> bucket;
       if (_eqAt(k, 0, tab, needle)) {
@@ -122,7 +132,8 @@ List<SearchResult> plannerSearch(
         continue;
       }
       if (bucket.length < cap) {
-        final r = t.row(i);
+        final r = t.row(sk.rowOf(j));
+        if (hidden(e.key, r)) continue;
         bucket.add(poi(PoiHit.ref(e.key, r, r.lat, r.lon)));
       }
     }
@@ -148,7 +159,7 @@ List<SearchResult> plannerSearch(
   final noteHits = notes == null || notes.noteCount == 0
       ? const <SearchResult>[]
       : _searchNotes(needle, notes, tables, cities, cap,
-          {for (final r in [...exact, ...refPrefix, ...namePrefix, ...nameSub]) _hitKey(r.hit!)});
+          {for (final r in [...exact, ...refPrefix, ...namePrefix, ...nameSub]) _hitKey(r.hit!)}, hidden);
   out
     ..addAll(exact)
     ..addAll(refPrefix)
@@ -163,7 +174,7 @@ String _hitKey(PoiHit h) => '${poiUserCategoryId(h.category)}|${h.userId}';
 /// POIs whose note contains [needle] (folded), at most [cap], skipping POIs
 /// already found ([seen]). One table scan per category with matching notes.
 List<SearchResult> _searchNotes(String needle, PoiUserData notes, Map<PoiCategory, RefTable> tables,
-    Map<PoiCategory, List<City>> cities, int cap, Set<String> seen) {
+    Map<PoiCategory, List<City>> cities, int cap, Set<String> seen, bool Function(PoiCategory, HamRef) hidden) {
   final out = <SearchResult>[];
   SearchResult result(PoiHit h, String note) => SearchResult(
         kind: SearchKind.poi,
@@ -184,6 +195,7 @@ List<SearchResult> _searchNotes(String needle, PoiUserData notes, Map<PoiCategor
     final t = e.value;
     for (final r in t.rowsWithRefsIgnoreCase(m.keys.toSet())) {
       final row = t.row(r);
+      if (hidden(e.key, row)) continue;
       final h = PoiHit.ref(e.key, row, row.lat, row.lon);
       final note = m[poiRefId(row.ref)];
       if (note == null || !seen.add(_hitKey(h))) continue;
@@ -227,30 +239,57 @@ String noteSnippet(String note, String needle, {int before = 20, int after = 50}
 bool _eqAt(String k, int from, int to, String needle) =>
     to - from == needle.length && k.startsWith(needle, from);
 
-final _tableKeys = Expando<List<String>>('plannerSearchKeys');
+/// Whether [c]'s table is searched by name only (amenities: a playground's
+/// "reference" is an OSM id and ~97 % have no name — 560 k useless keys
+/// would cost 25–40 MB of browser memory, P2-8).
+bool searchNamedOnly(PoiCategory c) => c.kind == PoiKind.amenity;
+
+/// The search keys of a table and, when only some rows have keys
+/// ([searchNamedOnly]), which row each key belongs to.
+class SearchKeyIndex {
+  final List<String> keys;
+
+  /// Row of key j; null = key j is row j.
+  final Int32List? rows;
+  const SearchKeyIndex(this.keys, this.rows);
+
+  int rowOf(int j) => rows == null ? j : rows![j];
+}
+
+final _tableKeys = Expando<SearchKeyIndex>('plannerSearchKeys');
+final _namedKeys = Expando<SearchKeyIndex>('plannerSearchKeysNamed');
 final _cityKeys = Expando<List<String>>('plannerCityKeys');
+
+Expando<SearchKeyIndex> _keysFor(bool namedOnly) => namedOnly ? _namedKeys : _tableKeys;
 
 /// Per-row search keys "ref<TAB>folded name" (lower case), built once per
 /// table on its first search and cached, so later searches only scan strings.
 /// On web prefer [prepareSearchKeys] first: it builds the same list without
 /// blocking the page.
-List<String> searchKeys(RefTable t) {
-  final cached = _tableKeys[t];
+List<String> searchKeys(RefTable t, {bool namedOnly = false}) => searchKeyIndex(t, namedOnly: namedOnly).keys;
+
+/// [searchKeys] with the row of each key.
+SearchKeyIndex searchKeyIndex(RefTable t, {bool namedOnly = false}) {
+  final cache = _keysFor(namedOnly);
+  final cached = cache[t];
   if (cached != null) return cached;
-  final b = _KeyBuilder(t)..run(null);
-  return _tableKeys[t] = b.keys;
+  final b = _KeyBuilder(t, namedOnly)..run(null);
+  return cache[t] = b.index();
 }
 
 final _preparing = Expando<Future<void>>('plannerSearchKeysPrep');
+final _preparingNamed = Expando<Future<void>>('plannerSearchKeysPrepNamed');
 
 /// Builds [searchKeys] for [t] in slices of about [sliceMs], yielding to the
 /// event loop between them — on web this keeps the page responsive (SOTA's
 /// 170k keys are several hundred ms of work in a browser). Concurrent calls
 /// share one build.
-Future<void> prepareSearchKeys(RefTable t, {int sliceMs = PlannerTuning.webWorkSliceMs}) {
-  if (_tableKeys[t] != null) return Future.value();
-  return _preparing[t] ??= () async {
-    final b = _KeyBuilder(t);
+Future<void> prepareSearchKeys(RefTable t, {bool namedOnly = false, int sliceMs = PlannerTuning.webWorkSliceMs}) {
+  final cache = _keysFor(namedOnly);
+  if (cache[t] != null) return Future.value();
+  final preparing = namedOnly ? _preparingNamed : _preparing;
+  return preparing[t] ??= () async {
+    final b = _KeyBuilder(t, namedOnly);
     final sw = Stopwatch()..start();
     final budgetUs = sliceMs * 1000;
     bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
@@ -258,7 +297,7 @@ Future<void> prepareSearchKeys(RefTable t, {int sliceMs = PlannerTuning.webWorkS
       await Future<void>.delayed(Duration.zero);
       sw.reset();
     }
-    _tableKeys[t] ??= b.keys;
+    cache[t] ??= b.index();
   }();
 }
 
@@ -267,16 +306,23 @@ Future<void> prepareSearchKeys(RefTable t, {int sliceMs = PlannerTuning.webWorkS
 /// byte-wise into a reused buffer; others are decoded and go through
 /// [foldText], the same semantics as before (ref lower-cased, name folded).
 class _KeyBuilder {
-  _KeyBuilder(this.t);
+  _KeyBuilder(this.t, this.namedOnly);
   final RefTable t;
+  final bool namedOnly;
   final keys = <String>[];
+  var _rows = Int32List(0);
+  var _next = 0; // next row to look at
   var _buf = Uint8List(256);
+
+  SearchKeyIndex index() =>
+      SearchKeyIndex(keys, namedOnly ? Int32List.fromList(Int32List.sublistView(_rows, 0, keys.length)) : null);
 
   /// Builds until done (true) or [timeUp] — asked every 64 rows — says stop.
   bool run(bool Function()? timeUp) {
     final data = t.rawBytes;
     var done = 0;
-    for (var i = keys.length; i < t.length; i++) {
+    for (; _next < t.length; _next++) {
+      final i = _next;
       if (timeUp != null && (++done & 63) == 0 && timeUp()) return false;
       final s = t.rowStart(i), e = t.rowEnd(i);
       var t1 = s;
@@ -288,6 +334,11 @@ class _KeyBuilder {
         t2++;
       }
       final nameFrom = t1 < e ? t1 + 1 : e;
+      if (namedOnly) {
+        if (t2 <= nameFrom) continue; // unnamed: not searchable
+        if (keys.length == _rows.length) _rows = Int32List(_rows.length * 2 + 1024)..setAll(0, _rows);
+        _rows[keys.length] = i;
+      }
       // ASCII fast path: lower-case "ref<TAB>name" byte-wise into the buffer.
       final n = t2 - s;
       var ascii = true;

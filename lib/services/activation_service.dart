@@ -49,6 +49,15 @@ class ActivationService {
   /// Bumps on any change (activation dates, favourites, notes or a filter).
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
+  /// Data-only change counters (no notifier; read alongside [revision]):
+  /// [logRevision] bumps only when activation dates change,
+  /// [favouritesRevision] only when favourites change. Maps key their table
+  /// scans on these, so a filter or chip tap (which bumps [revision] only)
+  /// never rescans a table (P2-4).
+  int get logRevision => _logRev;
+  int get favouritesRevision => _favRev;
+  int _logRev = 0, _favRev = 0;
+
   /// Reads the persisted state. Call once at startup after `GetStorage.init()`.
   /// Keys stored before ref normalisation (other letter case) are merged and
   /// written back once.
@@ -68,6 +77,8 @@ class ActivationService {
     }
     _favouritesOnly = _store.read<bool>(favouritesOnlyKey) ?? false;
     _showRestricted = _store.read<bool>(showRestrictedKey) ?? false;
+    _logRev++;
+    _favRev++;
     revision.value++;
   }
 
@@ -130,6 +141,7 @@ class ActivationService {
   }
 
   Future<void> _changed() async {
+    _logRev++;
     revision.value++;
     await _store.write(activationsKey, _log.toStorage());
   }
@@ -148,12 +160,13 @@ class ActivationService {
 
   String? noteFor(PoiCategory c, String id) => _user.note(c, id);
 
-  /// Sets the note (trimmed, max [PoiUserData.maxNoteLength]); empty deletes it.
+  /// Sets the note (trimmed, max [PoiUserData.noteLimitFor] the current note); empty deletes it.
   Future<void> setNote(PoiCategory c, String id, String text) async {
     if (_user.setNote(c, id, text)) await _userChanged(notes: true);
   }
 
   Future<void> _userChanged({bool favourites = false, bool notes = false}) async {
+    if (favourites) _favRev++;
     revision.value++;
     if (favourites) await _store.write(favouritesKey, _user.favouritesToStorage());
     if (notes) await _store.write(notesKey, _user.notesToStorage());

@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/ham_ref.dart';
+import '../refdata/playgrounds.dart';
 import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
 
@@ -52,9 +53,17 @@ class RefStorage {
 
   /// [bundled] (may be null) merged with the installed packs [packIds] into
   /// one table, read and indexed in ONE background isolate. Missing pack files
-  /// are skipped.
-  Future<RefTable> loadMerged(Uint8List? bundled, List<String> packIds) =>
-      compute(_mergedTable, (bundled, [for (final id in packIds) _packPath(id)]));
+  /// are skipped. With [playground], the restricted rows are computed in the
+  /// same isolate (see `restrictedPlaygroundRows`).
+  Future<(RefTable, Int32List?)> loadMerged(Uint8List? bundled, List<String> packIds, {bool playground = false}) =>
+      compute(_mergedTable, (bundled, [for (final id in packIds) _packPath(id)], playground));
+
+  /// Playgrounds within [radiusM] of a point, scanned straight from [bundled]
+  /// and the pack files in a background isolate — nothing is kept in memory
+  /// (see `scanPlaygroundsNear`).
+  Future<List<PlaygroundNearHit>> scanPlaygroundsNear(
+          Uint8List? bundled, List<String> packIds, double lat, double lon, double radiusM) =>
+      compute(_scanNear, (bundled, [for (final id in packIds) _packPath(id)], lat, lon, radiusM));
 
   /// Installs the downloaded (already checksum-verified) pack file at
   /// [sourcePath] — gzip or plain — as pack [packId] of [categoryId]: it is
@@ -67,9 +76,18 @@ class RefStorage {
   Future<(RefFileHeader, int)> installPack(String categoryId, String packId, String sourcePath) async {
     await Directory('$_path/packs').create(recursive: true);
     final dest = _packPath(packId);
-    final r = await compute(_installPack, (categoryId, sourcePath, '$dest.part'));
-    await File('$dest.part').rename(dest);
-    return (RefFileHeader(r.$1, DateTime.parse(r.$2), r.$3), r.$4);
+    final part = File('$dest.part');
+    try {
+      final r = await compute(_installPack, (categoryId, sourcePath, part.path));
+      await part.rename(dest);
+      return (RefFileHeader(r.$1, DateTime.parse(r.$2), r.$3), r.$4);
+    } catch (_) {
+      // A bad file never replaces the installed one, and leaves no .part behind.
+      try {
+        if (await part.exists()) await part.delete();
+      } catch (_) {}
+      rethrow;
+    }
   }
 
   /// Size (bytes) of an installed pack file, or 0.
@@ -86,14 +104,65 @@ class RefStorage {
   }
 }
 
-/// Isolate entry: bundled bytes + pack files → one table.
-RefTable _mergedTable((Uint8List?, List<String>) a) {
+/// Isolate entry: bundled bytes + pack files → one table (+ restricted rows
+/// for playgrounds).
+(RefTable, Int32List?) _mergedTable((Uint8List?, List<String>, bool) a) {
+  final bytes = _readMerged(a.$1, a.$2);
+  if (!a.$3) return (RefTable.fromBytes(bytes), null);
+  final d = playgroundTableFromBytes(bytes);
+  return (d.table, d.restricted);
+}
+
+/// [bundled] and the existing [packPaths] in one buffer, as [concatRefFiles]
+/// lays them out — the pack files are read straight into it (no separate
+/// copy per pack, no second concatenation copy). A single source is used as is.
+Uint8List _readMerged(Uint8List? bundled, List<String> packPaths) {
+  final packs = [for (final p in packPaths) File(p)].where((f) => f.existsSync()).toList();
+  final sizes = [for (final f in packs) f.lengthSync()];
+  if (packs.isEmpty) return bundled ?? Uint8List(0);
+  if ((bundled == null || bundled.isEmpty) && packs.length == 1) return packs.single.readAsBytesSync();
+  var len = 0;
+  if (bundled != null && bundled.isNotEmpty) len += bundled.length + 1;
+  for (final n in sizes) {
+    len += n + 1;
+  }
+  final out = Uint8List(len);
+  var at = 0;
+  void lineBreak() {
+    if (at > 0 && out[at - 1] != 0x0A) out[at++] = 0x0A;
+  }
+
+  if (bundled != null && bundled.isNotEmpty) {
+    out.setRange(0, bundled.length, bundled);
+    at = bundled.length;
+    lineBreak();
+  }
+  for (var i = 0; i < packs.length; i++) {
+    final raf = packs[i].openSync();
+    try {
+      var got = 0;
+      while (got < sizes[i]) {
+        final n = raf.readIntoSync(out, at + got, at + sizes[i]);
+        if (n <= 0) break;
+        got += n;
+      }
+      at += got;
+    } finally {
+      raf.closeSync();
+    }
+    lineBreak();
+  }
+  return Uint8List.sublistView(out, 0, at);
+}
+
+/// Isolate entry: playgrounds near a point, straight from the files.
+List<PlaygroundNearHit> _scanNear((Uint8List?, List<String>, double, double, double) a) {
   final files = <Uint8List>[
     if (a.$1 != null) a.$1!,
     for (final p in a.$2)
       if (File(p).existsSync()) File(p).readAsBytesSync(),
   ];
-  return RefTable.fromBytes(concatRefFiles(files));
+  return scanPlaygroundsNear(files, a.$3, a.$4, a.$5);
 }
 
 /// Isolate entry: decompress + validate + write `<dest>.part`. Returns the

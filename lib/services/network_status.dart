@@ -7,7 +7,7 @@ import 'package:flutter/services.dart';
 class NetworkStatus {
   NetworkStatus._();
 
-  static const _ch = MethodChannel('qth_helper/file_picker');
+  static const _ch = MethodChannel('qth_helper/network');
 
   static Future<bool?> isOnline() async {
     try {

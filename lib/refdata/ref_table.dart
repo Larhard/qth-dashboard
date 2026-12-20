@@ -34,9 +34,17 @@ class RefTable {
 
   RefTable._(this._data, this._start, this._end, this.lats, this.lons, this._grid, this.header);
 
+  /// Last few [rowsWithRefsIgnoreCase] answers (copy of the asked set → rows),
+  /// most recent first: the map, the Nearby list and the resolver ask the
+  /// same favourites / activated sets again on every filter change, and a
+  /// 560 k-row scan each time is ~10 ms. Tiny (sets of user refs) and
+  /// per-table, so it goes away with the table.
+  final _refMemo = <(Set<String>, Int32List)>[];
+  static const _refMemoSize = 4;
+
   static const _cellDeg = 1.0;
   static const _lonBins = 360; // 360 / _cellDeg
-  static const _maxRing = 60;  // beyond this, brute force is cheaper & exact
+  static const _maxRing = 60; // beyond this, brute force is cheaper & exact
 
   int get length => lats.length;
   bool get isEmpty => lats.isEmpty;
@@ -59,11 +67,30 @@ class RefTable {
 
   /// [rowsWithRefs] ignoring ASCII letter case ("llro-0156" matches
   /// "LLRO-0156"; non-ASCII bytes must match exactly). Same single pass, no
-  /// per-row allocation: bytes are folded while hashing / comparing.
-  Int32List rowsWithRefsIgnoreCase(Set<String> refs) => _rowsWithRefs(refs, true);
+  /// per-row allocation: bytes are folded while hashing / comparing. The
+  /// answer for a set asked recently is reused (don't modify the result).
+  Int32List rowsWithRefsIgnoreCase(Set<String> refs) {
+    if (refs.isEmpty || isEmpty) return Int32List(0);
+    for (var i = 0; i < _refMemo.length; i++) {
+      final m = _refMemo[i];
+      if (m.$1.length == refs.length && m.$1.containsAll(refs)) {
+        if (i > 0) _refMemo.insert(0, _refMemo.removeAt(i));
+        return m.$2;
+      }
+    }
+    final rows = _rowsWithRefs(refs, true);
+    _refMemo.insert(0, (Set.of(refs), rows));
+    if (_refMemo.length > _refMemoSize) _refMemo.removeLast();
+    return rows;
+  }
+
+  /// How many [rowsWithRefsIgnoreCase] scans ran over the bytes — for tests.
+  int get refScanCount => _refScans;
+  int _refScans = 0;
 
   Int32List _rowsWithRefs(Set<String> refs, bool fold) {
     if (refs.isEmpty || isEmpty) return Int32List(0);
+    _refScans++;
     final byHash = <int, List<Uint8List>>{};
     for (final r in refs) {
       final b = utf8.encode(r);
@@ -127,8 +154,7 @@ class RefTable {
   /// into slices of about [sliceMs], yielding to the event loop between them,
   /// so the page keeps painting and taking input while SOTA (~1 s of work in
   /// a browser) loads. The result is identical to [fromBytes].
-  static Future<RefTable> fromBytesAsync(Uint8List bytes,
-      {int sliceMs = PlannerTuning.webWorkSliceMs}) async {
+  static Future<RefTable> fromBytesAsync(Uint8List bytes, {int sliceMs = PlannerTuning.webWorkSliceMs}) async {
     final b = _Builder(bytes);
     final sw = Stopwatch()..start();
     final budgetUs = sliceMs * 1000;
@@ -141,8 +167,7 @@ class RefTable {
   }
 
   /// For tests: a table from already-split rows and their coordinates.
-  factory RefTable.fromColumns(List<String> lines, Float64List lats, Float64List lons,
-      {RefFileHeader? header}) {
+  factory RefTable.fromColumns(List<String> lines, Float64List lats, Float64List lons, {RefFileHeader? header}) {
     final b = BytesBuilder(copy: false);
     final starts = Int32List(lines.length), ends = Int32List(lines.length);
     for (var i = 0; i < lines.length; i++) {
@@ -163,6 +188,11 @@ class RefTable {
 
   static Int32List _grow(Int32List a, int cap) => Int32List(cap)..setRange(0, a.length, a);
   static Float64List _growF(Float64List a, int cap) => Float64List(cap)..setRange(0, a.length, a);
+
+  /// Parses a decimal number in [b] between [from] and [to] (the parser the
+  /// table uses for coordinates; null if it isn't one) — for streaming scans
+  /// over normalized files.
+  static double? parseNumber(Uint8List b, int from, int to) => _parseNum(b, from, to);
 
   static const _pow10 = [1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15];
 
@@ -255,10 +285,16 @@ class RefTable {
   }
 
   /// The [k] closest references, nearest first.
+  ///
+  /// Keeps only the best [k] candidates seen so far (a bounded max-heap; a
+  /// running minimum for [nearest]) instead of collecting and sorting every
+  /// row of the visited cells — the dense cells of the 560 k-row playground
+  /// table hold thousands of rows each.
   List<RefHit> nearestK(double lat, double lon, int k) {
     if (isEmpty || k <= 0) return const [];
+    if (k > length) k = length;
     final latBin = _latBin(lat), lonBin = _lonBin(lon);
-    final cand = <RefHit>[];
+    final best = _BestK(k);
 
     for (var ring = 0; ring <= _maxRing; ring++) {
       for (var dlat = -ring; dlat <= ring; dlat++) {
@@ -269,21 +305,73 @@ class RefTable {
           final cell = _grid[_key(lb, _lonBin((lonBin + dlon).toDouble()))];
           if (cell == null) continue;
           for (final i in cell) {
-            cand.add((index: i, distKm: haversineKm(lat, lon, lats[i], lons[i])));
+            best.offer(i, haversineKm(lat, lon, lats[i], lons[i]));
           }
         }
       }
-      if (cand.length >= k) {
-        cand.sort((a, b) => a.distKm.compareTo(b.distKm));
-        if (cand[k - 1].distKm <= _ringBoundKm(lat, ring)) return cand.sublist(0, k);
-      }
+      if (best.isFull && best.worst <= _ringBoundKm(lat, ring)) return best.sorted();
     }
     // Sparse neighbourhood (or k ≥ what the rings held): exact brute force.
-    final all = <RefHit>[
-      for (var i = 0; i < length; i++)
-        (index: i, distKm: haversineKm(lat, lon, lats[i], lons[i])),
-    ]..sort((a, b) => a.distKm.compareTo(b.distKm));
-    return all.sublist(0, math.min(k, all.length));
+    final all = _BestK(k);
+    for (var i = 0; i < length; i++) {
+      all.offer(i, haversineKm(lat, lon, lats[i], lons[i]));
+    }
+    return all.sorted();
+  }
+}
+
+/// The [k] smallest distances offered so far: a max-heap on distance (the
+/// root is the worst kept one), O(log k) per offer, no per-candidate record.
+class _BestK {
+  _BestK(this.k)
+      : _idx = Int32List(k),
+        _dist = Float64List(k);
+  final int k;
+  final Int32List _idx;
+  final Float64List _dist;
+  int _n = 0;
+
+  bool get isFull => _n == k;
+
+  /// The largest kept distance (only meaningful when [isFull]).
+  double get worst => _dist[0];
+
+  void offer(int index, double d) {
+    if (_n < k) {
+      var c = _n++;
+      while (c > 0) {
+        final p = (c - 1) >> 1;
+        if (_dist[p] >= d) break;
+        _dist[c] = _dist[p];
+        _idx[c] = _idx[p];
+        c = p;
+      }
+      _dist[c] = d;
+      _idx[c] = index;
+      return;
+    }
+    if (!(d < _dist[0])) return;
+    // Replace the root and sift down.
+    var c = 0;
+    while (true) {
+      final l = 2 * c + 1;
+      if (l >= _n) break;
+      final r = l + 1;
+      final m = r < _n && _dist[r] > _dist[l] ? r : l;
+      if (_dist[m] <= d) break;
+      _dist[c] = _dist[m];
+      _idx[c] = _idx[m];
+      c = m;
+    }
+    _dist[c] = d;
+    _idx[c] = index;
+  }
+
+  /// Kept hits, nearest first.
+  List<RefHit> sorted() {
+    final out = <RefHit>[for (var i = 0; i < _n; i++) (index: _idx[i], distKm: _dist[i])];
+    out.sort((a, b) => a.distKm.compareTo(b.distKm));
+    return out;
   }
 }
 
@@ -301,8 +389,7 @@ class _Builder {
     _lo = Float64List(_cap);
   }
 
-  _Builder.columns(this.bytes, Int32List starts, Int32List ends, Float64List lats, Float64List lons,
-      this._header) {
+  _Builder.columns(this.bytes, Int32List starts, Int32List ends, Float64List lats, Float64List lons, this._header) {
     _starts = starts;
     _ends = ends;
     _la = lats;
@@ -400,7 +487,14 @@ class _Builder {
 
   RefTable table() {
     assert(_phase == 3);
-    return RefTable._(bytes, Int32List.sublistView(_starts, 0, _n), Int32List.sublistView(_ends, 0, _n),
-        Float64List.sublistView(_la, 0, _n), Float64List.sublistView(_lo, 0, _n), _grid, _header);
+    // The arrays grow by doubling: when more than ~10 % would be unused
+    // capacity (≈ 9 MB for the 560 k-row playground table), keep exact-size
+    // copies so the spare capacity is freed with the builder.
+    final trim = _n * 10 < _starts.length * 9;
+    Int32List i32(Int32List a) =>
+        trim ? Int32List.fromList(Int32List.sublistView(a, 0, _n)) : Int32List.sublistView(a, 0, _n);
+    Float64List f64(Float64List a) =>
+        trim ? Float64List.fromList(Float64List.sublistView(a, 0, _n)) : Float64List.sublistView(a, 0, _n);
+    return RefTable._(bytes, i32(_starts), i32(_ends), f64(_la), f64(_lo), _grid, _header);
   }
 }

@@ -166,4 +166,66 @@ void main() {
       expect(d.noteCount, 1);
     });
   });
+
+  group('note length policy (T2-2)', () {
+    const c = PoiCategory.sota;
+    final long = 'a' * 1500, other = 'b' * 1500;
+
+    test('a merged note longer than the limit is kept whole', () {
+      final d = PoiUserData()..setNote(c, 'X', long);
+      d.merge(PoiUserData()..setNote(c, 'X', other));
+      final merged = d.note(c, 'X')!;
+      expect(merged.length, greaterThan(PoiUserData.maxNoteLength));
+      expect(merged, PoiUserData.mergeNoteText(long, other));
+      expect(PoiUserData.noteLimitFor(merged), merged.length);
+      // Saving it unchanged (the editor's Save) loses nothing.
+      expect(d.setNote(c, 'X', merged), isFalse);
+      expect(d.note(c, 'X'), merged);
+      // Shortening it is the user's choice.
+      d.setNote(c, 'X', merged.substring(0, 2500));
+      expect(d.note(c, 'X')!.length, 2500);
+      // Typing beyond the current length is cut to it — only the new text.
+      d.setNote(c, 'X', '${'z' * 2500}tail');
+      expect(d.note(c, 'X'), 'z' * 2500);
+    });
+
+    test('a new or short note is capped at maxNoteLength', () {
+      expect(PoiUserData.noteLimitFor(null), PoiUserData.maxNoteLength);
+      expect(PoiUserData.noteLimitFor('short'), PoiUserData.maxNoteLength);
+      final d = PoiUserData()..setNote(c, 'Y', 'x' * (PoiUserData.maxNoteLength + 50));
+      expect(d.note(c, 'Y')!.length, PoiUserData.maxNoteLength);
+    });
+  });
+
+  group('import texts (T2-12)', () {
+    test('importResultText: every combination of dates / favourites / notes added / changed', () {
+      expect(importResultText(0, const PoiUserMergeStats(1, 0, 0)), 'Added 1 favourite.');
+      expect(importResultText(0, const PoiUserMergeStats(2, 0, 0)), 'Added 2 favourites.');
+      expect(importResultText(0, const PoiUserMergeStats(0, 1, 0)), 'Added 1 note.');
+      expect(importResultText(0, const PoiUserMergeStats(0, 0, 1)), '1 note updated.');
+      expect(importResultText(0, const PoiUserMergeStats(0, 0, 3)), '3 notes updated.');
+      expect(importResultText(5, const PoiUserMergeStats(0, 0, 0)), 'Added 5 activation dates.');
+      expect(importResultText(1, const PoiUserMergeStats(0, 2, 1)), 'Added 1 activation date, 2 notes; 1 note updated.');
+    });
+
+    test('userSummary: favourites only, notes only, without / with the stored data', () {
+      final favOnly = PoiUserData()..setFavourite(PoiCategory.sota, 'A', true);
+      expect(ActivationImportResult.userSummary(favOnly, null), 'Favourites: 1.');
+      expect(ActivationImportResult.userSummary(favOnly, PoiUserData()), 'Favourites: 1 (1 new).');
+      expect(ActivationImportResult.userSummary(favOnly, PoiUserData()..setFavourite(PoiCategory.sota, 'a', true)),
+          'Favourites: 1 (0 new).');
+      final notesOnly = PoiUserData()..setNote(PoiCategory.sota, 'A', 'hi');
+      expect(ActivationImportResult.userSummary(notesOnly, null), 'Notes: 1.');
+      expect(ActivationImportResult.userSummary(notesOnly, PoiUserData()), 'Notes: 1 — 1 added, 0 notes would change.');
+      final two = PoiUserData()
+        ..setNote(PoiCategory.sota, 'A', 'hi')
+        ..setNote(PoiCategory.sota, 'B', 'yo');
+      final current = PoiUserData()
+        ..setNote(PoiCategory.sota, 'A', 'old')
+        ..setNote(PoiCategory.sota, 'B', 'older');
+      expect(ActivationImportResult.userSummary(two, current),
+          'Notes: 2 — 0 added, 2 notes would change (the imported text is added below yours).');
+      expect(ActivationImportResult.userSummary(PoiUserData(), null), '');
+    });
+  });
 }

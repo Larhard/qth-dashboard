@@ -156,6 +156,17 @@ abstract final class MapTuning {
   /// an app run). Web: no-op (the browser's HTTP cache applies).
   static const int onlineTileCacheBytes = 100 * 1000 * 1000;
 
+  /// A filtered POI view (activation filter, "Favourites only", restricted
+  /// playgrounds hidden) of at most this many points gets a fresh cluster
+  /// index (sorting a few thousand points is cheaper than walking the whole
+  /// parent index)…
+  static const int clusterFreshIndexMaxRows = 5000;
+  /// …a larger one is derived from its parent's index on the UI thread (same
+  /// frame) while the parent has at most this many points (SOTA ≈ 170 k:
+  /// ~10 ms desktop), else in a background isolate while the last drawn state
+  /// stays on screen (the 560 k-row playground table: ~35 ms desktop).
+  static const int clusterSyncSubsetMaxRows = 200000;
+
   /// Stroke widths (px) of basemap lines and nav overlays.
   static const double coastStrokePx = 1.2;
   static const double borderStrokePx = 1.0;

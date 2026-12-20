@@ -1,5 +1,12 @@
 // S12b: cost of the private-playground filter on the real bundled Europe
 // table (skipped when assets/refs/playground.tsv was not generated).
+//
+// Tagged 'bench' (wall clock + data-dependent numbers): excluded from the
+// default run by dart_test.yaml. Run with:
+//   flutter test --run-skipped -t bench test/playground_bench_test.dart
+@Tags(['bench'])
+library;
+
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';

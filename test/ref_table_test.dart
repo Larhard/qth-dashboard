@@ -64,6 +64,19 @@ void main() {
       expect(_table(const [(1.0, 1.0), (2.0, 2.0)]).nearestK(0, 0, 10), hasLength(2));
     });
 
+    test('P2-6 bounded heap: nearest (k = 1) and large k equal brute force, distances ascending', () {
+      for (var q = 0; q < 60; q++) {
+        final lat = 44 + rnd.nextDouble() * 12, lon = 4 + rnd.nextDouble() * 22; // inside the dense cluster
+        expect(t.nearest(lat, lon)!.index, _brute(pts, lat, lon, 1).single, reason: 'query ($lat, $lon)');
+        final many = t.nearestK(lat, lon, 300);
+        expect(many.map((h) => h.index).toList(), _brute(pts, lat, lon, 300));
+        for (var i = 1; i < many.length; i++) {
+          expect(many[i].distKm, greaterThanOrEqualTo(many[i - 1].distKm));
+        }
+      }
+      expect(t.nearestK(0, 0, pts.length + 5), hasLength(pts.length), reason: 'k capped at the table size');
+    });
+
     test('fromTsv reads a normalized file and its header', () {
       final text = encodeRefFile('pota', DateTime(2026, 1, 2), const [
         HamRef(ref: 'US-0001', name: 'Acadia', lat: 44.31, lon: -68.2034),
@@ -194,5 +207,37 @@ void main() {
       expect(t.rowsWithRefsIgnoreCase({'łó-1'}), isEmpty);
       expect(t.rowsWithRefsIgnoreCase(const {}), isEmpty);
     });
+
+    test('P2-5: the answer for a recently asked set is reused (no rescan); the caller\'s set may change', () {
+      final u = RefTable.fromColumns(['A\tx\t1\t1', 'B\tx\t2\t2', 'C\tx\t3\t3'], Float64List.fromList([1, 2, 3]),
+          Float64List.fromList([1, 2, 3]));
+      final ids = {'A', 'C'};
+      expect(u.rowsWithRefsIgnoreCase(ids), [0, 2]);
+      final scans = u.refScanCount;
+      expect(u.rowsWithRefsIgnoreCase({'C', 'A'}), [0, 2]);
+      expect(u.refScanCount, scans, reason: 'same set → memo');
+      ids.add('B'); // the memo kept a copy
+      expect(u.rowsWithRefsIgnoreCase(ids), [0, 1, 2]);
+      expect(u.refScanCount, scans + 1);
+      for (final s in [{'A'}, {'B'}, {'C'}, {'A', 'B'}, {'B', 'C'}]) {
+        u.rowsWithRefsIgnoreCase(s);
+      }
+      expect(u.rowsWithRefsIgnoreCase({'A', 'C'}), [0, 2]);
+      expect(u.refScanCount, scans + 7, reason: 'only a few recent sets are kept');
+    });
+  });
+
+  test('P2-7: a parsed table keeps no spare array capacity', () {
+    // Short rows (≈ playgrounds: 25 bytes) make the builder's arrays grow.
+    final text = StringBuffer();
+    for (var i = 0; i < 5000; i++) {
+      text.write('n$i\t\t${50 + i * 1e-4}\t20\n');
+    }
+    final t = RefTable.fromTsv(text.toString());
+    expect(t.length, 5000);
+    expect(t.lats.buffer.lengthInBytes, 5000 * 8);
+    expect(t.lons.buffer.lengthInBytes, 5000 * 8);
+    expect(t.lats[4999], closeTo(50.4999, 1e-9));
+    expect(t.row(4999).ref, 'n4999');
   });
 }

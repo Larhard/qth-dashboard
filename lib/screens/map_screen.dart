@@ -731,9 +731,11 @@ class _MapScreenState extends State<MapScreen> {
         ]),
       );
 
-  /// Tap on the attribution line: the licence page of OSM-based tiles.
+  /// Tap on the attribution line: the licence page of OSM-based tiles or
+  /// OSM-derived POIs (playgrounds) shown.
   VoidCallback? _attributionTap() {
-    final url = attributionLinkFor(_tiles.attribution);
+    final url = attributionLinkFor(mapAttributionText(_tiles.attribution,
+        osmPoi: _selected.any((c) => c.isOsmDerived && _sources[c] != null)));
     if (url == null) return null;
     return () => (widget.openLink ?? _openExternal)(url);
   }
@@ -746,8 +748,10 @@ class _MapScreenState extends State<MapScreen> {
         child: ListView(
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 12),
+          // Categories first (what the map shows), the filters after them —
+          // at 360 dp the filter chips would otherwise push the categories off
+          // screen (U2-2).
           children: [
-            _activationMenu(),
             for (final c in _available)
               Padding(
                 padding: const EdgeInsets.only(right: 6),
@@ -765,6 +769,7 @@ class _MapScreenState extends State<MapScreen> {
                   side: BorderSide(color: _pal.poi(c).withValues(alpha: 0.7)),
                 ),
               ),
+            _activationMenu(),
           ],
         ),
       );
@@ -829,6 +834,8 @@ class _MapScreenState extends State<MapScreen> {
                   user: ActivationService.instance.user,
                   favouritesOnly: ActivationService.instance.favouritesOnly,
                   revision: rev,
+                  logRevision: ActivationService.instance.logRevision,
+                  favouritesRevision: ActivationService.instance.favouritesRevision,
                 ),
               ),
             ),

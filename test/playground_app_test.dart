@@ -2,6 +2,7 @@
 // rows, "playgrounds near", the public-only map source, labels, nearby list
 // filtering, pack update states (incl. the bundled Europe table being
 // superseded), the online lookup's subtitle.
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -160,6 +161,44 @@ void main() {
       expect(playgroundsNear(t, 50, 20, 2000, includeRestricted: true).length, 4);
       expect(playgroundsNear(t, 10, 10, 500), isEmpty);
       expect(playgroundsNear(t, 50, 20, 0), isEmpty);
+    });
+
+    test('C2-7: across the antimeridian and near a pole', () {
+      final t = RefTable.fromTsv(encodePlaygroundFile(DateTime.utc(2026), const [
+        Playground(type: OsmType.node, osmId: 1, lat: -16.5, lon: 179.999), // Fiji, west of 180
+        Playground(type: OsmType.node, osmId: 2, lat: -16.5, lon: -179.998), // east of 180
+        Playground(type: OsmType.node, osmId: 3, lat: 89.999, lon: 120), // by the pole
+      ]));
+      expect([for (final n in playgroundsNear(t, -16.5, -179.999, 500)) t.row(n.row).ref], ['n2', 'n1']);
+      expect([for (final n in playgroundsNear(t, -16.5, 179.9995, 500)) t.row(n.row).ref], ['n1', 'n2']);
+      expect([for (final n in playgroundsNear(t, 89.999, -60, 500)) t.row(n.row).ref], ['n3'],
+          reason: '222 m apart over the pole');
+      final bytes = utf8.encode(encodePlaygroundFile(DateTime.utc(2026), const [
+        Playground(type: OsmType.node, osmId: 1, lat: -16.5, lon: 179.999),
+        Playground(type: OsmType.node, osmId: 2, lat: -16.5, lon: -179.998),
+      ]));
+      expect([for (final h in scanPlaygroundsNear([bytes], -16.5, -179.999, 500)) h.row.ref], ['n2', 'n1']);
+    });
+
+    test('scanPlaygroundsNear (files, no table) = playgroundHitsNear (table), restricted flagged', () {
+      final t = _table();
+      final bytes = t.rawBytes;
+      for (final r in [100.0, 500.0, 2000.0]) {
+        final scan = scanPlaygroundsNear([bytes], 50, 20, r);
+        final table = playgroundHitsNear(t, 50, 20, r);
+        expect([for (final h in scan) (h.row.ref, h.restricted, h.distM)],
+            [for (final h in table) (h.row.ref, h.restricted, h.distM)]);
+      }
+      expect([for (final h in scanPlaygroundsNear([bytes], 50, 20, 500)) h.restricted], [false, true, false]);
+    });
+
+    test('P2-2: restricted rows built in the loader isolate are remembered — no rescan on the UI thread', () {
+      final t0 = _table();
+      final d = playgroundTableFromBytes(t0.rawBytes);
+      expect([for (final r in d.restricted) d.table.row(r).ref], ['n2', 'r4']);
+      final marker = Int32List.fromList(d.restricted);
+      rememberRestrictedPlaygroundRows(d.table, marker);
+      expect(restrictedPlaygroundRows(d.table), same(marker));
     });
 
     test('radius: point-radius activation zone, else the tunable default', () {

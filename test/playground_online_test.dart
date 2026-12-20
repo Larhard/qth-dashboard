@@ -1,9 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get_storage/get_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:qth_dashboard/config/tuning.dart';
+import 'package:qth_dashboard/refdata/playgrounds.dart' show wrappedBox;
 import 'package:qth_dashboard/services/playground_online.dart';
 
 /// Two playgrounds near Kraków's main square (50.0617, 19.9373) and one ~8 km away.
@@ -28,7 +33,8 @@ void main() {
   late MemoryPlaygroundCache cache;
   late DateTime now;
 
-  PlaygroundOnline service(Future<http.Response> Function(http.Request) handler) => PlaygroundOnline(
+  PlaygroundOnline service(Future<http.Response> Function(http.Request) handler, {Duration? timeout}) =>
+      PlaygroundOnline(
         client: () => MockClient((r) {
           calls.add(r);
           return handler(r);
@@ -36,7 +42,15 @@ void main() {
         cache: cache,
         now: () => now,
         endpoints: const ['https://a.example/api/interpreter', 'https://b.example/api/interpreter'],
+        clientTimeout: timeout,
       );
+
+  /// The (south, west, north, east) boxes of a sent query.
+  List<List<double>> boxes(http.Request r) => [
+        for (final m in RegExp(r'\(([-\d.]+),([-\d.]+),([-\d.]+),([-\d.]+)\)')
+            .allMatches(Uri.splitQueryString(r.body)['data']!))
+          [for (var g = 1; g <= 4; g++) double.parse(m[g]!)],
+      ];
 
   setUp(() {
     calls = [];
@@ -98,6 +112,79 @@ void main() {
     final s = service((_) async => http.Response('{"nope": 1}', 200));
     await expectLater(s.fetchAround(_lat, _lon, 2),
         throwsA(isA<PlaygroundLookupException>().having((e) => e.kind, 'kind', PlaygroundLookupFailure.badAnswer)));
+  });
+
+  group('failures (T2-7)', () {
+    test('a client timeout → "busy", the second endpoint is tried once', () async {
+      final s = service((_) => Completer<http.Response>().future, timeout: const Duration(milliseconds: 20));
+      await expectLater(s.fetchAround(_lat, _lon, 2),
+          throwsA(isA<PlaygroundLookupException>().having((e) => e.kind, 'kind', PlaygroundLookupFailure.busy)));
+      expect(calls, hasLength(2));
+    });
+
+    test('HTTP 400 → "badAnswer"; 429 → "busy"', () async {
+      await expectLater(service((_) async => http.Response('bad query', 400)).fetchAround(_lat, _lon, 2),
+          throwsA(isA<PlaygroundLookupException>().having((e) => e.kind, 'kind', PlaygroundLookupFailure.badAnswer)));
+      await expectLater(service((_) async => http.Response('slow down', 429)).fetchAround(_lat, _lon, 2),
+          throwsA(isA<PlaygroundLookupException>().having((e) => e.kind, 'kind', PlaygroundLookupFailure.busy)));
+    });
+  });
+
+  group('antimeridian (T2-6 / C2-7)', () {
+    test('a box crossing ±180 is sent as two boxes, every longitude within ±180', () async {
+      final s = service((_) async => http.Response.bytes(utf8.encode('{"elements":[]}'), 200));
+      await s.lookupAround(-16.5, 179.99, radiusKm: 5); // Fiji
+      final b = boxes(calls.single);
+      expect(b, hasLength(2));
+      for (final box in b) {
+        expect(box[1], inInclusiveRange(-180, 180));
+        expect(box[3], inInclusiveRange(-180, 180));
+        expect(box[1], lessThanOrEqualTo(box[3]), reason: 'Overpass wants west ≤ east');
+      }
+      expect(b[0][3], 180);
+      expect(b[1][1], -180);
+      expect(b[1][3], closeTo(179.99 + 5 / (111.32 * 0.9588) - 360, 0.01));
+    });
+
+    test('a normal box stays one box; the poles clamp the latitude', () async {
+      final s = service((_) async => http.Response.bytes(utf8.encode('{"elements":[]}'), 200));
+      await s.lookupAround(_lat, _lon, radiusKm: 2);
+      expect(boxes(calls.single), hasLength(1));
+      await s.lookupAround(89.99, 0, radiusKm: 5, refresh: true);
+      final polar = boxes(calls.last);
+      expect(polar.single[2], 90);
+      expect([polar.single[1], polar.single[3]], [-180, 180], reason: 'near the pole the box spans every longitude');
+    });
+
+    test('wrappedBox', () {
+      expect(wrappedBox(0, 179, 1, 2), (south: -1.0, west: 177.0, north: 1.0, east: -179.0));
+      expect(wrappedBox(0, -179, 1, 2), (south: -1.0, west: 179.0, north: 1.0, east: -177.0));
+      expect(wrappedBox(0, 10, 1, 2), (south: -1.0, west: 8.0, north: 1.0, east: 12.0));
+      expect(wrappedBox(0, 10, 1, 200), (south: -1.0, west: -180.0, north: 1.0, east: 180.0));
+    });
+  });
+
+  group('storage (P2-9)', () {
+    test('entries of the shared app box move into the own container once', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tmp = Directory.systemTemp.createTempSync('qth_pg_online');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => tmp.path);
+      await GetStorage.init();
+      await GetStorage.init(PlaygroundOnline.storageContainer);
+      final shared = GetStorage(), own = GetStorage(PlaygroundOnline.storageContainer);
+      await shared.write(PlaygroundOnline.cacheKey, [
+        {'lat': 1, 'lon': 2, 'r': 3, 'at': 0, 'rows': []}
+      ]);
+      await PlaygroundOnline.migrateLegacyCache(shared, own);
+      expect(shared.read(PlaygroundOnline.cacheKey), isNull, reason: 'the shared box no longer holds it');
+      expect(own.read<List>(PlaygroundOnline.cacheKey), hasLength(1));
+      // Nothing to move the second time; an existing own cache is never overwritten.
+      await shared.write(PlaygroundOnline.cacheKey, const []);
+      await PlaygroundOnline.migrateLegacyCache(shared, own);
+      expect(own.read<List>(PlaygroundOnline.cacheKey), hasLength(1));
+      expect(shared.read(PlaygroundOnline.cacheKey), isNull);
+    });
   });
 
   group('cache', () {

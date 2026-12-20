@@ -15,10 +15,12 @@
 /// [ClusterIndex] is built once per data object and cached ([clusterIndexFor]).
 library;
 
+import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show compute, kIsWeb;
+import 'package:flutter/foundation.dart' show compute, kIsWeb, visibleForTesting;
 
+import '../config/tuning.dart';
 import '../models/city.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
@@ -193,10 +195,12 @@ class RefSubsetPoiSource extends PoiSource {
 
 final _publicPlaygrounds = Expando<PoiSource>('publicPlaygrounds');
 
-/// [source] (a playground table) without its restricted rows — computed once
-/// per table (one raw-byte scan) and cached, so it stays the same object (same
-/// cluster index) across rebuilds and filter toggles. Other sources are
-/// returned unchanged.
+/// [source] (a playground table) without its restricted rows — cached per
+/// table, so it stays the same object (same cluster index) across rebuilds.
+/// The restricted rows themselves come with the table from the loader
+/// isolate (`restrictedPlaygroundRows`, P2-2); here only the kept-row list and
+/// its coordinates are made (one O(n) pass, no row decoding). Other sources
+/// are returned unchanged.
 PoiSource publicPlaygrounds(PoiSource source) {
   if (source is! RefPoiSource || source.category != PoiCategory.playground) return source;
   final t = source.table;
@@ -219,8 +223,37 @@ PoiSource publicPlaygrounds(PoiSource source) {
 /// The map's POI sources after the playground access filter: without
 /// restricted playgrounds unless [showRestricted] ([publicPlaygrounds] is
 /// cached per table, so the list stays equal across rebuilds).
-List<PoiSource> applyRestrictedFilter(List<PoiSource> sources, {required bool showRestricted}) =>
-    showRestricted ? sources : [for (final s in sources) publicPlaygrounds(s)];
+///
+/// Only the view in use keeps its data (P2-7): with restricted playgrounds
+/// shown, the public view and its cluster index are dropped; with them
+/// hidden, the whole table's cluster index is dropped once the public view's
+/// index has been started (derived from it when ready). Toggling back
+/// rebuilds the dropped index in the background.
+List<PoiSource> applyRestrictedFilter(List<PoiSource> sources, {required bool showRestricted}) {
+  final out = <PoiSource>[];
+  for (final s in sources) {
+    if (s is! RefPoiSource || s.category != PoiCategory.playground) {
+      out.add(s);
+      continue;
+    }
+    if (showRestricted) {
+      final pub = _publicPlaygrounds[s.table];
+      if (pub != null && !identical(pub, s)) {
+        _publicPlaygrounds[s.table] = null;
+        releaseClusterIndex(pub);
+      }
+      out.add(s);
+    } else {
+      final pub = publicPlaygrounds(s);
+      if (!identical(pub, s) && readyClusterIndex(s) != null) {
+        clusterIndexFor(pub); // derived from the whole table's index…
+        releaseClusterIndex(s); // …which is then no longer needed
+      }
+      out.add(pub);
+    }
+  }
+  return out;
+}
 
 /// Cities / ports. The coordinate arrays are derived once per list (cached).
 class CityPoiSource extends PoiSource {
@@ -374,45 +407,85 @@ FilteredPoiSource _view(PoiSource base, Int32List keep) {
 
 final _indexCache = Expando<Future<ClusterIndex>>('clusterIndex');
 
+/// Whether [clusterIndexFor] may use background isolates by default (native:
+/// yes; web: there are none). Tests running in fake async set it to false.
+@visibleForTesting
+bool clusterIndexInBackground = !kIsWeb;
+
 /// The cluster index of [source], built once per data object. Built in a
 /// background isolate on native platforms (SOTA ≈ 50 ms); on web [compute]
 /// runs inline. The index shares [source]'s coordinate arrays (the isolate
 /// sends back only the sort order and prefix sums).
 ///
-/// A [FilteredPoiSource]'s index is derived from its root's index in O(n)
-/// ([ClusterIndex.subset], no re-sort) — synchronously when the root's index
-/// is ready, so a filter change shows in the same frame.
+/// A filtered view ([FilteredPoiSource], the public playgrounds
+/// [RefSubsetPoiSource]) gets its index from its parent's when that is ready
+/// (no re-sort): a small view ([MapTuning.clusterFreshIndexMaxRows]) gets a
+/// fresh index of its own; a view of a parent up to
+/// [MapTuning.clusterSyncSubsetMaxRows] points is derived synchronously, so a
+/// filter change shows in the same frame; a bigger one (playgrounds) in a
+/// background isolate, while the map keeps showing its last state (P2-3).
 Future<ClusterIndex> clusterIndexFor(PoiSource source, {bool? background}) {
   final data = source.data;
   final cached = _indexCache[data];
   if (cached != null) return cached;
+  final bg = background ?? clusterIndexInBackground;
   if (source is RefSubsetPoiSource) {
-    // Derived from the whole table's index when that is ready (O(n), no sort).
     final base = _ready[source.table];
-    if (base != null) {
-      final ix = _ready[data] = base.subset(source.rows, source.lats, source.lons);
-      return _indexCache[data] = Future.value(ix);
-    }
+    if (base != null) return _store(data, _deriveIndex(source, base, source.rows, bg));
   }
   if (source is FilteredPoiSource) {
     final base = _ready[source.root.data];
-    if (base != null) {
-      final ix = _ready[data] = base.subset(source.keep, source.lats, source.lons);
-      return _indexCache[data] = Future.value(ix);
-    }
-    return _indexCache[data] = clusterIndexFor(source.root, background: background)
-        .then((b) => _ready[data] = b.subset(source.keep, source.lats, source.lons));
+    if (base != null) return _store(data, _deriveIndex(source, base, source.keep, bg));
+    return _store(
+        data,
+        clusterIndexFor(source.root, background: background)
+            .then<ClusterIndex>((b) => _deriveIndex(source, b, source.keep, bg)));
   }
-  return _indexCache[data] =
-      _buildIndex(source.lats, source.lons, background ?? !kIsWeb).then((ix) => _ready[data] = ix);
+  if (bg) return _store(data, _buildInIsolate(source.lats, source.lons));
+  return _store(data, ClusterIndex(source.lats, source.lons));
 }
+
+/// Caches [r] as [data]'s index: a ready one at once (same frame), a pending
+/// one when it lands — unless [releaseClusterIndex] dropped it meanwhile.
+Future<ClusterIndex> _store(Object data, FutureOr<ClusterIndex> r) {
+  if (r is ClusterIndex) {
+    _ready[data] = r;
+    return _indexCache[data] = Future.value(r);
+  }
+  late final Future<ClusterIndex> f;
+  f = r.then((ix) {
+    if (identical(_indexCache[data], f)) _ready[data] = ix;
+    return ix;
+  });
+  return _indexCache[data] = f;
+}
+
+/// [source]'s index from its parent's [base] index (see [clusterIndexFor]).
+FutureOr<ClusterIndex> _deriveIndex(PoiSource source, ClusterIndex base, Int32List keep, bool background) {
+  if (keep.length <= MapTuning.clusterFreshIndexMaxRows) return ClusterIndex(source.lats, source.lons);
+  if (!background || base.length <= MapTuning.clusterSyncSubsetMaxRows) {
+    return base.subset(keep, source.lats, source.lons);
+  }
+  final lats = source.lats, lons = source.lons;
+  return compute(_subsetIsolate, (base.orderOnly(), keep, lats, lons)).then((ix) => ix.withCoords(lats, lons));
+}
+
+ClusterIndex _subsetIsolate((ClusterIndex, Int32List, Float64List, Float64List) a) =>
+    a.$1.subset(a.$2, a.$3, a.$4).withoutCoords();
 
 /// The index if [clusterIndexFor] has already finished for [source], else null.
 ClusterIndex? readyClusterIndex(PoiSource source) => _ready[source.data];
 final _ready = Expando<ClusterIndex>('clusterIndexReady');
 
-Future<ClusterIndex> _buildIndex(Float64List lats, Float64List lons, bool background) async {
-  if (!background) return ClusterIndex(lats, lons);
+/// Forgets [source]'s cluster index (built or building) so its memory can be
+/// freed; a later [clusterIndexFor] builds it again.
+void releaseClusterIndex(PoiSource source) {
+  final data = source.data;
+  _indexCache[data] = null;
+  _ready[data] = null;
+}
+
+Future<ClusterIndex> _buildInIsolate(Float64List lats, Float64List lons) async {
   final ix = await compute(_buildIndexIsolate, (lats, lons));
   return ix.withCoords(lats, lons);
 }

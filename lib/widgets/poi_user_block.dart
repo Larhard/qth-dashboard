@@ -158,8 +158,10 @@ class PoiNoteBlock extends StatelessWidget {
 }
 
 /// Multi-line note editor (Palette themed; night: pure red on black). Pops
-/// the edited text on Save (may be empty), null on Cancel. Scrolls and stays
-/// above the keyboard (the dialog follows the view insets).
+/// the edited text on Save (may be empty), null on Cancel. The whole dialog
+/// scrolls (landscape + keyboard: Save stays reachable) and stays above the
+/// keyboard. The length limit is [PoiUserData.noteLimitFor] the [initial]
+/// text: a longer merged note is shown and saved whole.
 Future<String?> showPoiNoteEditor(BuildContext context,
         {required bool dayMode, required String title, String initial = ''}) =>
     showDialog<String>(
@@ -194,29 +196,28 @@ class _NoteEditorDialogState extends State<_NoteEditorDialog> {
       child: AlertDialog(
         backgroundColor: p.sheetBg,
         surfaceTintColor: Colors.transparent,
+        scrollable: true, // landscape + keyboard leaves little height
         title: Text('Note — ${widget.title}',
             maxLines: 2, overflow: TextOverflow.ellipsis, style: TextStyle(color: p.textPrimary, fontSize: 18)),
         content: SizedBox(
           width: 480,
-          child: SingleChildScrollView(
-            child: TextField(
-              key: const ValueKey('noteField'),
-              controller: _ctrl,
-              autofocus: true,
-              minLines: 4,
-              maxLines: 10,
-              maxLength: PoiUserData.maxNoteLength,
-              keyboardType: TextInputType.multiline,
-              textCapitalization: TextCapitalization.sentences,
-              style: TextStyle(color: p.textPrimary, fontSize: 15, height: 1.35),
-              cursorColor: p.textPrimary,
-              decoration: InputDecoration(
-                hintText: 'Parking, access, best spot, who to call…',
-                hintStyle: TextStyle(color: p.textFaint),
-                counterStyle: TextStyle(color: p.textDim, fontSize: 11),
-                enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
-                focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: p.textSecondary)),
-              ),
+          child: TextField(
+            key: const ValueKey('noteField'),
+            controller: _ctrl,
+            autofocus: true,
+            minLines: 4,
+            maxLines: 10,
+            maxLength: PoiUserData.noteLimitFor(widget.initial),
+            keyboardType: TextInputType.multiline,
+            textCapitalization: TextCapitalization.sentences,
+            style: TextStyle(color: p.textPrimary, fontSize: 15, height: 1.35),
+            cursorColor: p.textPrimary,
+            decoration: InputDecoration(
+              hintText: 'Parking, access, best spot, who to call…',
+              hintStyle: TextStyle(color: p.textFaint),
+              counterStyle: TextStyle(color: p.textDim, fontSize: 11),
+              enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
+              focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: p.textSecondary)),
             ),
           ),
         ),

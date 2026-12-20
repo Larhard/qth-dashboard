@@ -9,7 +9,6 @@ import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../refdata/playgrounds.dart';
 import '../refdata/ref_links.dart';
-import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
 import '../services/playground_online.dart' show PlaygroundLookup;
 import '../services/poi_service.dart';
@@ -205,16 +204,25 @@ class PlaygroundDetailSheet extends StatelessWidget {
       : Uri.parse('geo:$lat,$lon?q=$lat,$lon(${Uri.encodeComponent(label)})');
 }
 
-/// The playground table for [PlaygroundsNearLine]: in memory → it; on the
-/// phone, loaded (offline, background isolate); on the web planner only when
-/// the Playgrounds layer already loaded it (the 18 MB table is never fetched
-/// just for a detail sheet). Returns whether it was loaded here.
-Future<({RefTable? table, bool loadedHere})> defaultPlaygroundTable() async {
+/// Answers "which playgrounds are within [radiusM] of a point" for
+/// [PlaygroundsNearLine] — every hit, restricted ones flagged; null = no
+/// line (no playground data, or playgrounds switched off).
+typedef PlaygroundsNearQuery = Future<List<PlaygroundNearHit>?> Function(double lat, double lon, double radiusM);
+
+/// Default [PlaygroundsNearQuery] (P2-1: a program sheet never loads the 18 MB
+/// playground table):
+///  * the table is in memory (map layer / dashboard) → a grid query on it;
+///  * web planner → only that (the table is never fetched for a sheet);
+///  * phone, playgrounds enabled in Settings → a streaming scan of the files
+///    in a background isolate that returns only the hits (nothing is loaded
+///    into, or unloaded from, [ReferenceService]);
+///  * playgrounds switched off → no line, no work.
+Future<List<PlaygroundNearHit>?> defaultPlaygroundsNear(double lat, double lon, double radiusM) async {
   final rs = ReferenceService.instance;
   final t = rs.table(PoiCategory.playground);
-  if (t != null) return (table: t, loadedHere: false);
-  if (kIsWeb || !rs.hasData(PoiCategory.playground)) return (table: null, loadedHere: false);
-  return (table: await rs.load(PoiCategory.playground), loadedHere: true);
+  if (t != null) return playgroundHitsNear(t, lat, lon, radiusM);
+  if (kIsWeb || !PoiService.instance.isEnabled(PoiCategory.playground)) return null;
+  return rs.playgroundsNearOffline(lat, lon, radiusM);
 }
 
 /// "Playgrounds within 500 m: 3 (nearest 120 m)" on a program POI's detail
@@ -227,8 +235,8 @@ class PlaygroundsNearLine extends StatefulWidget {
   final SpeedUnit speedUnit;
   final void Function(List<PoiHit> hits)? onTap;
 
-  /// Test seam (default [defaultPlaygroundTable]).
-  final Future<({RefTable? table, bool loadedHere})> Function()? table;
+  /// Test seam (default [defaultPlaygroundsNear]).
+  final PlaygroundsNearQuery? query;
   final ActivationService? service;
 
   const PlaygroundsNearLine({
@@ -239,7 +247,7 @@ class PlaygroundsNearLine extends StatefulWidget {
     required this.dayMode,
     required this.speedUnit,
     this.onTap,
-    this.table,
+    this.query,
     this.service,
   });
 
@@ -257,41 +265,24 @@ class PlaygroundsNearLine extends StatefulWidget {
 }
 
 class _PlaygroundsNearLineState extends State<PlaygroundsNearLine> {
-  RefTable? _table;
-  bool _done = false, _loadedHere = false;
+  List<PlaygroundNearHit>? _hits;
+  bool _done = false;
 
   ActivationService get _svc => widget.service ?? ActivationService.instance;
 
   @override
   void initState() {
     super.initState();
-    (widget.table ?? defaultPlaygroundTable)().then((r) {
-      if (!mounted) {
-        _release(r.table, r.loadedHere);
-        return;
+    (widget.query ?? defaultPlaygroundsNear)(widget.lat, widget.lon, widget.radiusM).then((r) {
+      if (mounted) {
+        setState(() {
+          _hits = r;
+          _done = true;
+        });
       }
-      setState(() {
-        _table = r.table;
-        _loadedHere = r.loadedHere;
-        _done = true;
-      });
+    }, onError: (Object _) {
+      if (mounted) setState(() => _done = true); // no line rather than a broken one
     });
-  }
-
-  @override
-  void dispose() {
-    _release(_table, _loadedHere);
-    super.dispose();
-  }
-
-  /// A table loaded only for this line is freed again (unless the dashboard
-  /// shows playgrounds); a screen showing it keeps its own reference.
-  void _release(RefTable? t, bool loadedHere) {
-    if (widget.table != null || !loadedHere || t == null) return;
-    final rs = ReferenceService.instance;
-    if (identical(rs.table(PoiCategory.playground), t) && PoiService.instance.currentOrNull != PoiCategory.playground) {
-      rs.unload(PoiCategory.playground);
-    }
   }
 
   @override
@@ -302,10 +293,9 @@ class _PlaygroundsNearLineState extends State<PlaygroundsNearLine> {
 
   Widget _build(BuildContext context) {
     final pal = Palette.of(widget.dayMode);
-    if (_done && _table == null) return const SizedBox.shrink(); // no playground data here
-    final near = _table == null
-        ? null
-        : playgroundsNear(_table!, widget.lat, widget.lon, widget.radiusM, includeRestricted: _svc.showRestricted);
+    if (_done && _hits == null) return const SizedBox.shrink(); // no playground data / switched off
+    final show = _svc.showRestricted;
+    final near = _hits == null ? null : [for (final h in _hits!) if (show || !h.restricted) h];
     final text = PlaygroundsNearLine.text(widget.radiusM, widget.speedUnit,
         count: near?.length, nearestM: near == null || near.isEmpty ? null : near.first.distM);
     final color = pal.poi(PoiCategory.playground);
@@ -313,13 +303,10 @@ class _PlaygroundsNearLineState extends State<PlaygroundsNearLine> {
     return InkWell(
       key: const ValueKey('playgroundsNear'),
       onTap: tappable
-          ? () {
-              final t = _table!;
-              widget.onTap!([
+          ? () => widget.onTap!([
                 for (final n in near.take(PlaygroundTuning.nearListMax))
-                  PoiHit.ref(PoiCategory.playground, t.row(n.row), widget.lat, widget.lon, distKm: n.distM / 1000),
-              ]);
-            }
+                  PoiHit.ref(PoiCategory.playground, n.row, widget.lat, widget.lon, distKm: n.distM / 1000),
+              ])
           : null,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
@@ -335,8 +322,10 @@ class _PlaygroundsNearLineState extends State<PlaygroundsNearLine> {
 }
 
 /// A list of playgrounds in a bottom sheet (nearest first): "Playgrounds
-/// within X m" of a program POI, or the answer of an online lookup. Tap a row
-/// for its detail sheet; [onNavigate] (when given) adds a navigate button.
+/// within X m" of a program POI, or the answer of an online lookup. Same
+/// gestures as the Nearby POI list: tap a row to copy its coordinates,
+/// long-press or ⓘ for its detail sheet; [onNavigate] (when given) adds a
+/// navigate button.
 Future<void> showPlaygroundList(
   BuildContext context, {
   required String title,
@@ -383,7 +372,8 @@ Future<void> showPlaygroundList(
   );
 }
 
-/// Content of [showPlaygroundList].
+/// Content of [showPlaygroundList]. Row gestures match the Nearby POI list:
+/// tap copies the coordinates, long-press / ⓘ opens [onDetails].
 class PlaygroundList extends StatelessWidget {
   final String title;
   final String? subtitle;
@@ -403,6 +393,20 @@ class PlaygroundList extends StatelessWidget {
     this.onNavigate,
     required this.onDetails,
   });
+
+  void _copy(BuildContext context, PoiHit h) {
+    final pal = Palette.of(dayMode);
+    Clipboard.setData(ClipboardData(text: h.coordsText));
+    HapticFeedback.lightImpact();
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+        content: Text('Copied ${h.coordsText}', style: TextStyle(color: pal.textSecondary, fontSize: 13)),
+        backgroundColor: pal.snackBg,
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(milliseconds: 1400),
+      ));
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -449,7 +453,8 @@ class PlaygroundList extends StatelessWidget {
           final facts = playgroundFacts(PlaygroundFlags.decode(h.ref!.extra));
           return InkWell(
             key: ValueKey('playgroundRow_${h.ref!.ref}'),
-            onTap: () => onDetails(h),
+            onTap: () => _copy(context, h),
+            onLongPress: () => onDetails(h),
             child: Container(
               padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
               decoration: BoxDecoration(
@@ -478,9 +483,13 @@ class PlaygroundList extends StatelessWidget {
                     tooltip: 'Navigate here (set as waypoint)',
                     icon: Icon(Icons.navigation_outlined, size: 22, color: color),
                     onPressed: () => onNavigate!(h),
-                  )
-                else
-                  const SizedBox(width: 12),
+                  ),
+                IconButton(
+                  key: ValueKey('playgroundInfo_${h.ref!.ref}'),
+                  tooltip: 'Details',
+                  icon: Icon(Icons.info_outline, size: 20, color: sub),
+                  onPressed: () => onDetails(h),
+                ),
               ]),
             ),
           );

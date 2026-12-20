@@ -204,4 +204,23 @@ void main() {
     expect(field.maxLength, PoiUserData.maxNoteLength);
     expect(find.byType(PoiNoteBlock), findsOneWidget);
   });
+
+  testWidgets('T2-2 / U2-1: a merged note longer than the limit opens whole; Save keeps it; the dialog scrolls',
+      (t) async {
+    await svc.setNote(PoiCategory.llota, ref, 'a' * 1500);
+    await svc.mergeUserData(PoiUserData()..setNote(PoiCategory.llota, ref, 'b' * 1500));
+    final merged = svc.noteFor(PoiCategory.llota, ref)!;
+    expect(merged.length, greaterThan(PoiUserData.maxNoteLength));
+    await pumpRefSheet(t);
+    await t.tap(find.byKey(const ValueKey('noteEdit')));
+    await t.pumpAndSettle();
+    final field = t.widget<TextField>(find.byKey(const ValueKey('noteField')));
+    expect(field.maxLength, merged.length, reason: 'the editor never truncates the current text');
+    expect(field.controller!.text, merged);
+    expect(t.widget<AlertDialog>(find.byType(AlertDialog)).scrollable, isTrue,
+        reason: 'title, field and buttons scroll together above the keyboard');
+    await t.tap(find.byKey(const ValueKey('noteSave')));
+    await t.pumpAndSettle();
+    expect(svc.noteFor(PoiCategory.llota, ref), merged);
+  });
 }

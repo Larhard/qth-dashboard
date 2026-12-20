@@ -127,6 +127,11 @@ class ClusterIndex {
   ClusterIndex withoutCoords() => ClusterIndex._(_empty, _empty, _perm, _codes, _latSum, _lonSum);
   static final _empty = Float64List(0);
 
+  /// Only the Morton order of this index (no coordinates, no prefix sums) —
+  /// all [subset] needs; the smallest thing to send to an isolate that
+  /// derives a subset. Not queryable.
+  ClusterIndex orderOnly() => ClusterIndex._(_empty, _empty, _perm, _codes, _empty, _empty);
+
   /// The index of only the rows in [keep] (ascending, in-range, as row numbers
   /// of this index's arrays), renumbered 0..keep.length-1 in that order, over
   /// [lats] / [lons] — the kept coordinates in the same order. O(n): reuses

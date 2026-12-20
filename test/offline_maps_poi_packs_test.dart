@@ -1,6 +1,7 @@
 // S12b: "POI packs" on the Offline maps screen — install, update available,
 // built-in Europe superseded by a newer download, remove; network only on tap;
 // night mode pure red.
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart' as crypto;
@@ -89,8 +90,9 @@ void main() {
   late _Http http;
   late _Registry reg;
   late List<String> installed;
+  MapDownloadService? _svc;
 
-  MapDownloadService dl() => MapDownloadService(
+  MapDownloadService dl() => _svc = MapDownloadService(
         httpFactory: () => http,
         workDir: () async => Directory('${dir.path}/w')..createSync(recursive: true),
         freeBytes: (_) async => null,
@@ -147,12 +149,28 @@ void main() {
   testWidgets('Download installs through the pipeline; the row turns "Installed"', (tester) async {
     http.files['https://x/playground-north-america.tsv'] = _data;
     await pump(tester, cat);
+    // Real file I/O + a hashing isolate: tap in the real-async zone so the
+    // pipeline runs on real time, and wait for the installer — no polling.
+    final done = Completer<void>();
+    void onStatus() {
+      final phase = _svc!.status.value.phase;
+      if (phase == DownloadPhase.done || phase == DownloadPhase.failed) {
+        if (!done.isCompleted) done.complete();
+      }
+    }
+
+    _svc!.status.addListener(onStatus);
+    addTearDown(() => _svc!.status.removeListener(onStatus));
     await tester.tap(find.byKey(const ValueKey('poiPackDownload_playground-north-america')));
-    // Real file I/O + a hashing isolate: let real time pass between frames.
-    for (var i = 0; i < 100 && installed.isEmpty; i++) {
-      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    // Real file I/O + a hashing isolate run on real time, their callbacks in
+    // the test's fake zone: alternate a real-time wait (ended at once by the
+    // job finishing) with a frame, until the job is done — no fixed delay.
+    final deadline = DateTime.now().add(const Duration(seconds: 30));
+    while (!done.isCompleted && DateTime.now().isBefore(deadline)) {
+      await tester.runAsync(() => Future.any([done.future, Future<void>.delayed(const Duration(milliseconds: 5))]));
       await tester.pump();
     }
+    expect(done.isCompleted, isTrue, reason: 'the download job finished');
     await tester.pumpAndSettle();
     expect(installed, ['playground-north-america']);
     expect(find.textContaining('POI pack installed'), findsOneWidget);

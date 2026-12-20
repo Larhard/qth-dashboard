@@ -121,10 +121,13 @@ void main() {
     await GetStorage().erase();
     WaypointService.instance.load();
     act.init();
-    // Built up front: a background isolate never reports back in fake async.
-    await clusterIndexFor(play, background: false);
-    await clusterIndexFor(publicPlaygrounds(play), background: false);
+    // A background isolate never reports back in fake async: build inline.
+    clusterIndexInBackground = false;
+    await clusterIndexFor(play);
+    await clusterIndexFor(publicPlaygrounds(play));
   });
+
+  tearDownAll(() => clusterIndexInBackground = true);
 
   tearDown(() async {
     await act.setShowRestricted(false);
@@ -164,16 +167,26 @@ void main() {
       expect(pub.length, 2, reason: 'restricted playgrounds hidden by default');
       expect(identical(pub, publicPlaygrounds(play)), isTrue);
 
+      expect(readyClusterIndex(pub), isNotNull);
+      expect(readyClusterIndex(play), isNull, reason: 'P2-7: the whole table\'s index is dropped while unused');
+
       await tester.tap(find.byKey(const ValueKey('restrictedPlaygroundsChip')));
       await tester.pump();
       expect(act.showRestricted, isTrue);
       expect(GetStorage().read<bool>(ActivationService.showRestrictedKey), isTrue);
       expect(map(tester).poiSources.single, same(play));
+      expect(readyClusterIndex(pub), isNull, reason: 'P2-7: the public view and its index are dropped');
+      expect(readyClusterIndex(play), isNotNull, reason: 'rebuilt for the whole table');
 
       await tester.tap(find.byKey(const ValueKey('restrictedPlaygroundsChip')));
       await tester.pump();
       expect(GetStorage().read<bool>(ActivationService.showRestrictedKey), isFalse);
-      expect(map(tester).poiSources.single, same(pub), reason: 'same cached source → same cluster index');
+      final pub2 = map(tester).poiSources.single;
+      expect(pub2.length, 2);
+      expect(pub2, same(publicPlaygrounds(play)), reason: 'cached again: stable across rebuilds');
+      await tester.pump();
+      expect(map(tester).poiSources.single, same(pub2));
+      expect(readyClusterIndex(pub2), isNotNull);
     });
 
     testWidgets('persisted choice is read back on start (ActivationService.init)', (tester) async {
@@ -303,7 +316,7 @@ void main() {
             radiusM: 500,
             dayMode: dayMode,
             speedUnit: SpeedUnit.metric,
-            table: () async => (table: table, loadedHere: false),
+            query: (lat, lon, r) async => playgroundHitsNear(table, lat, lon, r),
             onTap: tapped.addAll,
           ),
         ),
@@ -332,7 +345,7 @@ void main() {
               radiusM: 500,
               dayMode: true,
               speedUnit: SpeedUnit.metric,
-              table: () async => (table: null, loadedHere: false)),
+              query: (_, __, ___) async => null),
         ),
       ));
       await tester.pumpAndSettle();
@@ -349,7 +362,7 @@ void main() {
       }
     });
 
-    testWidgets('list sheet: rows nearest first with facts; tap opens the detail sheet', (tester) async {
+    testWidgets('list sheet: rows nearest first with facts; tap copies, long-press / ⓘ open the details', (tester) async {
       tester.view.physicalSize = const Size(400, 900);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -358,7 +371,8 @@ void main() {
       ];
       final navigated = <PoiHit>[];
       await tester.pumpWidget(MaterialApp(
-        home: Builder(
+        home: Scaffold(
+         body: Builder(
           builder: (ctx) => TextButton(
             onPressed: () => showPlaygroundList(ctx,
                 title: 'T',
@@ -372,13 +386,33 @@ void main() {
                 onNavigate: navigated.add),
             child: const Text('go'),
           ),
+         ),
         ),
       ));
+      String? copied;
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String?;
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null));
       await tester.tap(find.text('go'));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('playgroundRow_n1')), findsOneWidget);
       expect(find.text('ages 3–12 · fee · wheelchair: limited · restricted access'), findsOneWidget);
+      // U2-3: the same gestures as the Nearby list — tap copies…
       await tester.tap(find.byKey(const ValueKey('playgroundRow_r4')));
+      await tester.pump();
+      expect(copied, hits[1].coordsText);
+      expect(find.byType(PlaygroundDetailSheet), findsNothing);
+      await tester.pumpAndSettle(const Duration(seconds: 2));
+      // …long-press opens the details…
+      await tester.longPress(find.byKey(const ValueKey('playgroundRow_r4')));
+      await tester.pumpAndSettle();
+      expect(find.byType(PlaygroundDetailSheet), findsOneWidget);
+      Navigator.of(tester.element(find.byType(PlaygroundDetailSheet))).pop();
+      await tester.pumpAndSettle();
+      // …and so does the ⓘ button.
+      await tester.tap(find.byKey(const ValueKey('playgroundInfo_n1')));
       await tester.pumpAndSettle();
       expect(find.byType(PlaygroundDetailSheet), findsOneWidget);
       Navigator.of(tester.element(find.byType(PlaygroundDetailSheet))).pop();

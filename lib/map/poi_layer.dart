@@ -27,6 +27,7 @@ import 'package:flutter_map/flutter_map.dart' show MapCamera, MobileLayerTransfo
 
 import '../config/tuning.dart';
 import '../models/activation_log.dart';
+import '../models/poi_category.dart';
 import '../refdata/poi_cluster.dart';
 import '../theme/palette.dart';
 import 'map_projection.dart';
@@ -490,9 +491,10 @@ class _PoiLayerState extends State<PoiLayer> {
   bool? _cachesDay;
   final _pending = <PoiSource>{};
   final _resolver = PoiActivationResolver();
-  // Last drawable state per base source: kept on screen while the index of a
-  // new filtered view is still building (no flicker when the filter changes).
-  final _lastReady = <PoiSource, (PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)>{};
+  // Last drawable state per category: kept on screen while the index of a
+  // new view is still building (no flicker when a filter or the "Private"
+  // toggle — which swaps the playground base source — changes).
+  final _lastReady = <PoiCategory, (PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)>{};
   List<PoiSource> _effective = const [];
 
   @override
@@ -513,18 +515,19 @@ class _PoiLayerState extends State<PoiLayer> {
     for (final r in resolved) {
       final s = r.effective;
       var ix = readyClusterIndex(s);
-      if (ix == null && s is FilteredPoiSource && readyClusterIndex(s.root) != null) {
-        // A filtered view of a ready index is derived synchronously (O(n)).
+      if (ix == null) {
+        // A view of a ready index may be derived in this frame (small or
+        // mid-size views, see clusterIndexFor); big ones arrive later.
         clusterIndexFor(s);
         ix = readyClusterIndex(s);
       }
       if (ix != null) {
         final entry = (s, ix, r.marks, r.favourites);
-        _lastReady[r.base] = entry;
+        _lastReady[s.category] = entry;
         out.add(entry);
         continue;
       }
-      final stale = _lastReady[r.base];
+      final stale = _lastReady[s.category];
       if (stale != null) out.add(stale);
       if (_pending.add(s)) {
         clusterIndexFor(s).then((_) {
@@ -534,7 +537,8 @@ class _PoiLayerState extends State<PoiLayer> {
       }
     }
     if (_lastReady.length > widget.sources.length) {
-      _lastReady.removeWhere((b, _) => !widget.sources.contains(b));
+      final shown = {for (final b in widget.sources) b.category};
+      _lastReady.removeWhere((c, _) => !shown.contains(c));
     }
     return out;
   }

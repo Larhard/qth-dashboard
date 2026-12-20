@@ -330,11 +330,28 @@ String overpassAreaCsvQuery(String iso, {int timeoutS = 900}) {
 }
 
 /// Overpass QL for playgrounds inside a bounding box, as JSON with tags and
-/// centres (the online fallback).
-String overpassBboxJsonQuery(double south, double west, double north, double east, {int timeoutS = 25}) =>
-    '[out:json][timeout:$timeoutS];'
-    'nwr[leisure=playground](${formatCoord(south)},${formatCoord(west)},${formatCoord(north)},${formatCoord(east)});'
-    'out center tags qt;';
+/// centres (the online fallback). Longitudes must be within ±180; a box with
+/// [west] > [east] crosses the antimeridian and is sent as the union of its
+/// two halves (Overpass wants west ≤ east).
+String overpassBboxJsonQuery(double south, double west, double north, double east, {int timeoutS = 25}) {
+  String box(double w, double e) =>
+      'nwr[leisure=playground](${formatCoord(south)},${formatCoord(w)},${formatCoord(north)},${formatCoord(e)});';
+  final body = west <= east ? box(west, east) : '(${box(west, 180)}${box(-180, east)});';
+  return '[out:json][timeout:$timeoutS];${body}out center tags qt;';
+}
+
+/// The box of half-size [dLat] × [dLon] degrees around ([lat], [lon]) with
+/// latitudes clamped to ±90 and longitudes wrapped into ±180 (west > east
+/// when it crosses the antimeridian; the whole world when [dLon] ≥ 180) —
+/// what [overpassBboxJsonQuery] takes.
+({double south, double west, double north, double east}) wrappedBox(double lat, double lon, double dLat, double dLon) {
+  final south = math.max(-90.0, lat - dLat), north = math.min(90.0, lat + dLat);
+  if (dLon >= 180) return (south: south, west: -180.0, north: north, east: 180.0);
+  var west = lon - dLon, east = lon + dLon;
+  if (west < -180) west += 360;
+  if (east > 180) east -= 360;
+  return (south: south, west: west, north: north, east: east);
+}
 
 /// Overpass sometimes answers HTTP 200 with an error page (runtime error,
 /// "rate_limited", timeout). True when [body] is such an error instead of data.
@@ -482,54 +499,164 @@ bool isRestrictedExtra(String extra) {
   return false;
 }
 
-/// Rows (ascending) of a playground [table] flagged restricted (`R`). One pass
-/// over the raw bytes, no per-row allocation (≈ 560 k rows for Europe).
-Int32List restrictedPlaygroundRows(RefTable table) {
+final _restrictedRows = Expando<Int32List>('restrictedPlaygroundRows');
+
+/// Rows (ascending) of a playground [table] flagged restricted (`R`). Computed
+/// once per table and cached: the app computes them in the loader isolate
+/// together with the table ([playgroundTableFromBytes]) and hands them in with
+/// [rememberRestrictedPlaygroundRows], so the UI thread never scans the table.
+Int32List restrictedPlaygroundRows(RefTable table) =>
+    _restrictedRows[table] ??= scanRestrictedPlaygroundRows(table);
+
+/// Stores [rows] (from [scanRestrictedPlaygroundRows] in another isolate) as
+/// [table]'s restricted rows.
+void rememberRestrictedPlaygroundRows(RefTable table, Int32List rows) => _restrictedRows[table] = rows;
+
+/// A playground table and its restricted rows, built together (one isolate).
+typedef PlaygroundTableData = ({RefTable table, Int32List restricted});
+
+/// Isolate entry: [bytes] → table + restricted rows.
+PlaygroundTableData playgroundTableFromBytes(Uint8List bytes) {
+  final t = RefTable.fromBytes(bytes);
+  return (table: t, restricted: scanRestrictedPlaygroundRows(t));
+}
+
+/// The raw-byte scan behind [restrictedPlaygroundRows]: one pass, no per-row
+/// allocation (≈ 560 k rows for Europe, 60–70 ms on a desktop).
+Int32List scanRestrictedPlaygroundRows(RefTable table) {
   final b = table.rawBytes;
   final out = <int>[];
   for (var i = 0; i < table.length; i++) {
-    final end = table.rowEnd(i);
-    var p = table.rowStart(i), tabs = 0;
-    while (p < end && tabs < 7) {
-      if (b[p] == 0x09) tabs++;
-      p++;
-    }
-    if (tabs < 7) continue; // no flags column
-    // Tokens of the flags column: "R" alone between commas / ends.
-    var tokStart = p;
-    for (var q = p; q <= end; q++) {
-      if (q == end || b[q] == 0x2C || b[q] == 0x09) {
-        if (q - tokStart == 1 && b[tokStart] == 0x52) {
-          out.add(i);
-          break;
-        }
-        if (q < end && b[q] == 0x09) break;
-        tokStart = q + 1;
-      }
-    }
+    if (_rowRestricted(b, table.rowStart(i), table.rowEnd(i))) out.add(i);
   }
   return Int32List.fromList(out);
+}
+
+/// True when the row bytes [start, end) carry the `R` flag in the 8th column.
+bool _rowRestricted(Uint8List b, int start, int end) {
+  var p = start, tabs = 0;
+  while (p < end && tabs < 7) {
+    if (b[p] == 0x09) tabs++;
+    p++;
+  }
+  if (tabs < 7) return false; // no flags column
+  // Tokens of the flags column: "R" alone between commas / ends.
+  var tokStart = p;
+  for (var q = p; q <= end; q++) {
+    if (q == end || b[q] == 0x2C || b[q] == 0x09) {
+      if (q - tokStart == 1 && b[tokStart] == 0x52) return true;
+      if (q < end && b[q] == 0x09) return false;
+      tokStart = q + 1;
+    }
+  }
+  return false;
 }
 
 /// One playground found near a point.
 typedef PlaygroundNear = ({int row, double distM});
 
+/// Half-width in degrees of longitude of a box of [radiusM] around latitude
+/// [lat], capped at 180 (a box never wraps more than the whole world).
+double _boxDLon(double lat, double radiusM) {
+  final cosLat = math.cos(lat * math.pi / 180).abs();
+  if (cosLat < 1e-6) return 180;
+  return math.min(180.0, radiusM / (111320.0 * cosLat));
+}
+
 /// Playgrounds of [table] within [radiusM] metres of ([lat], [lon]), nearest
 /// first; restricted ones only with [includeRestricted]. Uses the table's grid
 /// (a box around the point), so it is cheap even on the 560 k-row Europe table.
+/// Works across the antimeridian (the box wraps; distances are great-circle).
 List<PlaygroundNear> playgroundsNear(RefTable table, double lat, double lon, double radiusM,
     {bool includeRestricted = false}) {
   if (table.isEmpty || radiusM <= 0) return const [];
   final dLat = radiusM / 110574.0;
-  final cosLat = math.cos(lat * math.pi / 180).abs();
-  final dLon = cosLat < 1e-6 ? 360.0 : radiusM / (111320.0 * cosLat);
+  final dLon = _boxDLon(lat, radiusM);
   final cand = table.indicesInBounds(lat - dLat, lon - dLon, lat + dLat, lon + dLon, limit: 100000);
   final out = <PlaygroundNear>[];
+  final b = table.rawBytes;
   for (final i in cand) {
     final d = haversineKm(lat, lon, table.lats[i], table.lons[i]) * 1000;
     if (d > radiusM) continue;
-    if (!includeRestricted && isRestrictedExtra(table.row(i).extra)) continue;
+    if (!includeRestricted && _rowRestricted(b, table.rowStart(i), table.rowEnd(i))) continue;
     out.add((row: i, distM: d));
+  }
+  out.sort((a, b) => a.distM.compareTo(b.distM));
+  return out;
+}
+
+/// One playground near a point with its decoded row (from [scanPlaygroundsNear]
+/// or the in-memory table) — restricted ones included and flagged, so the
+/// "Private" toggle filters without another search.
+typedef PlaygroundNearHit = ({HamRef row, double distM, bool restricted});
+
+/// [playgroundsNear] over a loaded [table], every hit (restricted flagged).
+List<PlaygroundNearHit> playgroundHitsNear(RefTable table, double lat, double lon, double radiusM) {
+  final out = <PlaygroundNearHit>[];
+  for (final n in playgroundsNear(table, lat, lon, radiusM, includeRestricted: true)) {
+    final h = table.row(n.row);
+    out.add((row: h, distM: n.distM, restricted: isRestrictedExtra(h.extra)));
+  }
+  return out;
+}
+
+/// Playgrounds within [radiusM] of ([lat], [lon]) straight from normalized
+/// playground files ([files]: bundled table + packs, as merged by the app) —
+/// one streaming pass, no table / grid is built and only the hits are
+/// decoded. For a one-off question in a background isolate (a program POI's
+/// "Playgrounds within X m" when the playground table isn't in memory), so the
+/// 18 MB table is never kept just for a detail sheet. Nearest first; the same
+/// rows (including duplicates across files) as [playgroundHitsNear] on the
+/// merged table.
+List<PlaygroundNearHit> scanPlaygroundsNear(List<Uint8List> files, double lat, double lon, double radiusM) {
+  if (radiusM <= 0) return const [];
+  final dLat = radiusM / 110574.0;
+  final dLon = _boxDLon(lat, radiusM);
+  final south = lat - dLat, north = lat + dLat;
+  final out = <PlaygroundNearHit>[];
+  for (final b in files) {
+    final len = b.length;
+    var pos = 0;
+    while (pos < len) {
+      var eol = pos;
+      while (eol < len && b[eol] != 0x0A) {
+        eol++;
+      }
+      final start = pos;
+      pos = eol + 1;
+      if (eol > start && b[eol - 1] == 0x0D) eol--;
+      if (eol == start || b[start] == 0x23) continue; // empty / header / #pack
+      var t1 = start;
+      while (t1 < eol && b[t1] != 0x09) {
+        t1++;
+      }
+      var t2 = t1 + 1;
+      while (t2 < eol && b[t2] != 0x09) {
+        t2++;
+      }
+      var t3 = t2 + 1;
+      while (t3 < eol && b[t3] != 0x09) {
+        t3++;
+      }
+      if (t3 >= eol) continue;
+      var t4 = t3 + 1;
+      while (t4 < eol && b[t4] != 0x09) {
+        t4++;
+      }
+      final la = RefTable.parseNumber(b, t2 + 1, t3);
+      if (la == null || la < south || la > north) continue;
+      final lo = RefTable.parseNumber(b, t3 + 1, t4);
+      if (lo == null) continue;
+      // Longitude box test with wrap-around (cheap reject before haversine).
+      var dl = (lo - lon).abs() % 360;
+      if (dl > 180) dl = 360 - dl;
+      if (dl > dLon) continue;
+      final d = haversineKm(lat, lon, la, lo) * 1000;
+      if (d > radiusM) continue;
+      final h = HamRef.fromTsv(utf8.decode(Uint8List.sublistView(b, start, eol), allowMalformed: true));
+      if (h == null) continue;
+      out.add((row: h, distM: d, restricted: _rowRestricted(b, start, eol)));
+    }
   }
   out.sort((a, b) => a.distM.compareTo(b.distM));
   return out;
