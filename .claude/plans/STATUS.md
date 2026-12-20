@@ -65,3 +65,6 @@ Note 2026-12-20: S5, S6, S7, S9 were interrupted by a usage limit; partial work 
 - OK before publishing map files to GitHub Releases (public, user's account).
 - Optional: notify GUGiK before shipping orthophoto downloads.
 - Before merging feature/map: commit 9fa14fa accidentally added .playgrounds_cache (48 MB, removed in f70f478) — squash/rewrite the branch history before merging (needs user OK) so the blobs don't land on master.
+
+## 2026-12-20 build
+- 1.5.0+23 (3065b9b): release APK arm+arm64 71.0 MB (67.7 MiB), web build 116 MB (local CanvasKit). Retro running. Pending user: publish offline-maps release (3.4 GB), merge/history cleanup.
