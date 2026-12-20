@@ -249,3 +249,6 @@ Hosted as a release asset under the fixed tag `offline-maps`:
   data date from source, no wall-clock), headless, idempotent, lock file, exit codes, plain Dart (no Flutter) or Docker;
   atomic catalog.json publish, previous versions kept N days. deploy/: systemd timer + cron line (H1).
   Offline map renders stay a PC job by default (heavy); optional VPS instructions if ≥ 8 GB RAM.
+- **VPS limits (user, 2026-12-20):** 4 GB RAM, ≤ 10 GB disk, shared with other services. → Mixed hosting: VPS serves
+  planner + catalogue + POI packs; offline map files default to GitHub Releases (absolute URLs). Renders PC-only.
+  Refresh capped (MemoryMax 768M, CPUQuota 50%), plain Dart runner, disk budget + min-free checks, bounded retention.
