@@ -101,3 +101,6 @@ android/key.properties       # release signing credentials — NEVER commit
 
 # Claude Code per-machine settings
 .claude/settings.local.json
+
+# Playground data build cache (tool output, regenerated)
+/.playgrounds_cache/
