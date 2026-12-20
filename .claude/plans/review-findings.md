@@ -37,3 +37,15 @@
 - U7 low: phone Show chip label "Show: X" consistently; check mark for current item (map_screen + nearby duplicate code → shared widget).
 - U8 low: waypoint action sheet / add-waypoint dialog not scrollable in landscape → maxLines/SingleChildScrollView.
 - U9 (other): offline_maps_screen _run/_remove use context after long awaits without mounted check → snack lost / exception.
+
+## correctness (reviewer-correctness)
+- C1 med: ortho download where every tile is skipped (XML errors / sea) installs an empty map and makes it active. Fix: _runOrtho throws when stored == 0; validateMbtiles rejects zero tiles (SELECT 1 FROM tiles LIMIT 1).
+- C2 med = T1 (link resume truncation) — two reviewers independently; CONFIRMED.
+- C3 med CONFIRMED: MainActivity pickTextFile (now anyType for activation import) reads the whole file on the main thread; a large file → ANR or OutOfMemoryError (not caught by `catch Exception`) → process crash incl. anchor watch. Fix: size check via OpenableColumns.SIZE with cap (e.g. 50 MB → TOO_LARGE), read on background thread.
+- C4 low: stale POI scene answers taps after all categories off → clear _poiHolder.scene when poiSources empty.
+- C5 low: Cancel/Pause during verify/install ignored → check _cancelRequested before install, or disable buttons in those phases.
+- C6 low = T2 (_running before try).
+- C7 low: unknown-size link accepted when truncated → check have != total when total known (Content-Range/Content-Length).
+- C8 low: orphan map_*.mbtiles / import.tmp after kill → clean up in ensureLoaded.
+- C9 low: planner city load failure cached for session; bounded 4 s poll → reset on error, await completion.
+- C10 (perf): PoiScene.serves never true when view y0 < 0 at very low zoom on tall screens → scene rebuilt every frame.
