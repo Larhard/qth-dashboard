@@ -48,8 +48,11 @@ class PoiSceneHit {
   /// all (POIs hidden by the activation filter are not in the scene).
   final ActivationMark mark;
 
+  /// A single point the user marked as favourite (drawn with a star).
+  final bool favourite;
+
   const PoiSceneHit(this.source, this.index, this.count, this.lat, this.lon,
-      {this.mark = ActivationMark.none});
+      {this.mark = ActivationMark.none, this.favourite = false});
 
   bool get isCluster => count > 1;
 
@@ -76,8 +79,11 @@ class PoiScene {
   /// [ActivationMark.index] of each single point (0 = none; clusters 0).
   final Uint8List mark;
 
+  /// 1 for a single point that is a favourite (clusters 0).
+  final Uint8List fav;
+
   PoiScene._(this.area, this.level, this.cellPx, this.sources, this.lat, this.lon, this.x, this.y, this.count,
-      this.sourceIx, this.index, this.mark);
+      this.sourceIx, this.index, this.mark, this.fav);
 
   int get length => count.length;
 
@@ -92,9 +98,12 @@ class PoiScene {
   /// Queries each (source, index) pair for [view] grown by the query padding.
   /// [marks] (parallel to [data], entries may be null) gives activated rows per
   /// source; single points among them get their [ActivationMark] in [mark].
+  /// [favourites] (parallel too) gives favourite rows per source → [fav].
   /// [cellPx] is the cluster grid cell in screen pixels (larger = coarser).
   static PoiScene build(List<(PoiSource, ClusterIndex)> data, MapViewport view, double zoom,
-      {List<Map<int, ActivationMark>?>? marks, double cellPx = MapTuning.clusterCellPx}) {
+      {List<Map<int, ActivationMark>?>? marks,
+      List<Set<int>?>? favourites,
+      double cellPx = MapTuning.clusterCellPx}) {
     final area = view.padded(MapTuning.poiQueryPadFraction);
     final parts = <List<PointCluster>>[];
     var n = 0;
@@ -111,12 +120,14 @@ class PoiScene {
     }
     final lat = Float64List(n), lon = Float64List(n), x = Float64List(n), y = Float64List(n);
     final count = Int32List(n), src = Int32List(n), index = Int32List(n);
-    final mark = Uint8List(n);
+    final mark = Uint8List(n), fav = Uint8List(n);
     var k = 0;
     for (var s = 0; s < parts.length; s++) {
       final m = marks == null || s >= marks.length ? null : marks[s];
+      final f = favourites == null || s >= favourites.length ? null : favourites[s];
       for (final c in parts[s]) {
         if (m != null && c.count == 1) mark[k] = m[c.index]?.index ?? 0;
+        if (f != null && c.count == 1 && f.contains(c.index)) fav[k] = 1;
         lat[k] = c.lat;
         lon[k] = c.lon;
         x[k] = unitX(c.lon);
@@ -128,7 +139,7 @@ class PoiScene {
       }
     }
     return PoiScene._(area, levelFor(zoom, cellPx: cellPx), cellPx, [for (final (s, _) in data) s], lat, lon, x, y, count,
-        src, index, mark);
+        src, index, mark, fav);
   }
 
   /// Drawn radius (px) of an item with [count] points.
@@ -155,7 +166,7 @@ class PoiScene {
     }
     if (best < 0) return null;
     return PoiSceneHit(sources[sourceIx[best]], index[best], count[best], lat[best], lon[best],
-        mark: ActivationMark.values[mark[best]]);
+        mark: ActivationMark.values[mark[best]], favourite: fav[best] != 0);
   }
 }
 
@@ -181,6 +192,25 @@ String clusterCountLabel(int n) {
 /// with list rows (phase 2).
 Color activationMarkColor(Color color, ActivationMark mark) =>
     mark == ActivationMark.old ? color.withValues(alpha: MapTuning.activatedOldAlpha) : color;
+
+/// Centre of a favourite's star for a single point drawn at [c]: up and to
+/// the right of the dot, overlapping its rim.
+Offset favouriteStarCentre(Offset c) {
+  const d = MapTuning.poiDotRadiusPx * 0.9 + MapTuning.favouriteStarRadiusPx * 0.6;
+  return c + const Offset(d, -d);
+}
+
+/// A five-pointed star of outer radius [r] centred on the origin.
+Path favouriteStarPath(double r) {
+  final p = Path();
+  for (var i = 0; i < 10; i++) {
+    final rad = i.isEven ? r : r * 0.45;
+    final a = -math.pi / 2 + i * math.pi / 5;
+    final x = rad * math.cos(a), y = rad * math.sin(a);
+    i == 0 ? p.moveTo(x, y) : p.lineTo(x, y);
+  }
+  return p..close();
+}
 
 /// Text styles of a POI label: [halo] (an outline stroke in
 /// [Palette.mapLabelHalo], painted first) under [fill] ([Palette.mapLabel]),
@@ -278,12 +308,25 @@ class PoiScenePicture {
       ..style = PaintingStyle.stroke
       ..strokeWidth = MapTuning.activatedRingStrokePx;
     final countStyle = TextStyle(color: pal.mapClusterText, fontSize: 11, fontWeight: FontWeight.bold, height: 1);
+    Path? star; // built on the first favourite only
     for (var i = 0; i < n; i++) {
       final cnt = scene.count[i];
       final r = PoiScene.radiusPx(cnt);
       final c = Offset((ux[i] - ox) * w, (scene.y[i] - oy) * w);
       final color = pal.poi(scene.sources[scene.sourceIx[i]].category);
       final mark = scene.mark[i];
+      if (scene.fav[i] != 0) {
+        // Favourite: a small star in the category colour (night: pure red)
+        // with a dark rim, beside the dot or activation ring.
+        star ??= favouriteStarPath(MapTuning.favouriteStarRadiusPx);
+        final at = favouriteStarCentre(c);
+        canvas.save();
+        canvas.translate(at.dx, at.dy);
+        fill.color = color;
+        canvas.drawPath(star, fill);
+        canvas.drawPath(star, rim);
+        canvas.restore();
+      }
       if (mark != 0) {
         // Activated: a hollow ring in the category colour (night: the
         // palette's pure red) — strong if recent, faint if long ago.
@@ -301,7 +344,13 @@ class PoiScenePicture {
       }
     }
     // Margin: radius + stroke, ×1.2 for the scale drift within a bucket.
-    final m = n == 0 ? 0.0 : (maxR + MapTuning.activatedRingStrokePx + 1) * 1.2 / w;
+    final m = n == 0
+        ? 0.0
+        : (math.max(maxR, MapTuning.poiDotRadiusPx * 1.9 + MapTuning.favouriteStarRadiusPx * 2) +
+                MapTuning.activatedRingStrokePx +
+                1) *
+            1.2 /
+            w;
     return PoiScenePicture._(scene, pal.day, halo, bucketOf(zoom), w, ox, oy, ux, n == 0 ? 0 : lo - m,
         n == 0 ? -1 : hi + m, rec.endRecording(), singles);
   }
@@ -437,7 +486,7 @@ class _PoiLayerState extends State<PoiLayer> {
   final _resolver = PoiActivationResolver();
   // Last drawable state per base source: kept on screen while the index of a
   // new filtered view is still building (no flicker when the filter changes).
-  final _lastReady = <PoiSource, (PoiSource, ClusterIndex, Map<int, ActivationMark>?)>{};
+  final _lastReady = <PoiSource, (PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)>{};
   List<PoiSource> _effective = const [];
 
   @override
@@ -451,10 +500,10 @@ class _PoiLayerState extends State<PoiLayer> {
 
   /// Ready (source, index, marks) triples; kicks off builds for the others
   /// (showing their last ready state meanwhile).
-  List<(PoiSource, ClusterIndex, Map<int, ActivationMark>?)> _ready() {
+  List<(PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)> _ready() {
     final resolved = _resolver.resolve(widget.sources, widget.activation ?? PoiActivation.none);
     _effective = [for (final r in resolved) r.effective];
-    final out = <(PoiSource, ClusterIndex, Map<int, ActivationMark>?)>[];
+    final out = <(PoiSource, ClusterIndex, Map<int, ActivationMark>?, Set<int>?)>[];
     for (final r in resolved) {
       final s = r.effective;
       var ix = readyClusterIndex(s);
@@ -464,7 +513,7 @@ class _PoiLayerState extends State<PoiLayer> {
         ix = readyClusterIndex(s);
       }
       if (ix != null) {
-        final entry = (s, ix, r.marks);
+        final entry = (s, ix, r.marks, r.favourites);
         _lastReady[r.base] = entry;
         out.add(entry);
         continue;
@@ -491,12 +540,12 @@ class _PoiLayerState extends State<PoiLayer> {
     final ww = camera.getWorldWidthAtZoom();
     final origin = camera.pixelOrigin;
     final view = MapViewport.fromPixels(origin.dx, origin.dy, camera.size.width, camera.size.height, ww);
-    final key = [for (final (s, ix, m) in ready) ...[s.category, ix, m ?? _noMarks]];
+    final key = [for (final (s, ix, m, f) in ready) ...[s.category, ix, m ?? _noMarks, f ?? _noMarks]];
     var scene = _scene;
     final cell = widget.clusterCellPx;
     if (scene == null || !_sameKey(key) || !scene.serves(view, camera.zoom, cellPx: cell)) {
-      scene = _scene = PoiScene.build([for (final (s, ix, _) in ready) (s, ix)], view, camera.zoom,
-          marks: [for (final (_, _, m) in ready) m], cellPx: cell);
+      scene = _scene = PoiScene.build([for (final (s, ix, _, _) in ready) (s, ix)], view, camera.zoom,
+          marks: [for (final (_, _, m, _) in ready) m], favourites: [for (final (_, _, _, f) in ready) f], cellPx: cell);
       _sceneKey = key;
     }
     widget.holder?.scene = scene;

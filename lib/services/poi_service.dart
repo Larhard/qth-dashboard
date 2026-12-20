@@ -1,7 +1,9 @@
 import 'package:get_storage/get_storage.dart';
 
 import '../models/poi_category.dart';
+import '../models/city.dart';
 import '../models/poi_hit.dart';
+import '../models/poi_user_data.dart';
 import '../refdata/ref_table.dart';
 import 'city_service.dart';
 import 'reference_service.dart';
@@ -47,7 +49,7 @@ class PoiService {
           CityMode.port => PoiCategory.port,
         };
     // Warm up the shown category so the dashboard isn't empty on start.
-    if (_current.isReference) ReferenceService.instance.load(_current);
+    if (_current.hasRefTable) ReferenceService.instance.load(_current);
   }
 
   // ── Availability ───────────────────────────────────────────────────────────
@@ -64,7 +66,7 @@ class PoiService {
   Future<void> setEnabled(PoiCategory c, bool on) async {
     on ? _enabled.add(c) : _enabled.remove(c);
     await _store.write(_disabledKey, [for (final e in PoiCategory.values) if (!_enabled.contains(e)) e.id]);
-    if (!on && c.isReference && c != _current) ReferenceService.instance.unload(c);
+    if (!on && c.hasRefTable && c != _current) ReferenceService.instance.unload(c);
     if (!on && c == _current) _current = current; // re-snap via getter
     ReferenceService.instance.revision.value++; // let listeners refresh
   }
@@ -92,7 +94,7 @@ class PoiService {
     _current = next;
     _store.write(_currentKey, next.id);
     ReferenceService.instance.retainOnly({next}); // free the table cycled away from
-    if (next.isReference) ReferenceService.instance.load(next);
+    if (next.hasRefTable) ReferenceService.instance.load(next);
     return next;
   }
 
@@ -132,17 +134,26 @@ class PoiService {
 
   /// Merged list of the nearest POIs across [cats], nearest first. Loads any
   /// reference tables that aren't in memory yet. [excludeRefs] (e.g.
-  /// `ActivationService.instance.hiddenRefs`) gives refs to skip per category;
-  /// they are skipped BEFORE taking the [perCategory] nearest, so each category
-  /// still contributes up to [perCategory] items.
+  /// `ActivationService.instance.hiddenRefs`; normalised ids, see
+  /// [poiRefId]) gives refs to skip per category; they are skipped BEFORE
+  /// taking the [perCategory] nearest, so each category still contributes up
+  /// to [perCategory] items. [onlyIds] ("Favourites only": normalised POI
+  /// ids per category) keeps only those POIs, however far away.
   Future<List<PoiHit>> nearby(double lat, double lon, Iterable<PoiCategory> cats,
       {required int perCategory,
       required int maxItems,
-      Set<String> Function(PoiCategory c)? excludeRefs}) async {
+      Set<String> Function(PoiCategory c)? excludeRefs,
+      Set<String> Function(PoiCategory c)? onlyIds}) async {
     final out = <PoiHit>[];
     for (final c in cats) {
+      final only = onlyIds?.call(c);
+      if (only != null && only.isEmpty) continue;
       final mode = cityModeOf(c);
       if (mode != null) {
+        if (only != null) {
+          out.addAll(nearestOfIds(c, CityService.instance.allForMode(mode), only, lat, lon, perCategory));
+          continue;
+        }
         for (final nc in CityService.instance.nearestKForMode(lat, lon, mode, perCategory)) {
           out.add(PoiHit.city(c, nc.city, lat, lon, distKm: nc.distKm));
         }
@@ -151,25 +162,49 @@ class PoiService {
       final t = await ReferenceService.instance.load(c);
       if (t == null) continue;
       out.addAll(nearestRefs(c, t, lat, lon, perCategory,
-          exclude: excludeRefs?.call(c) ?? const <String>{}));
+          exclude: excludeRefs?.call(c) ?? const <String>{}, only: only));
     }
     out.sort((a, b) => a.distKm.compareTo(b.distKm));
     return out.length > maxItems ? out.sublist(0, maxItems) : out;
   }
 
   /// The [k] references of [t] nearest to ([lat], [lon]) whose code is not in
-  /// [exclude], nearest first (over-fetches by `exclude.length`, so exactly
-  /// [k] are returned whenever the table has that many others).
+  /// [exclude] (normalised ids — letter case does not matter), nearest first
+  /// (over-fetches by `exclude.length`, so exactly [k] are returned whenever
+  /// the table has that many others). With [only] (normalised ids), just
+  /// those references are considered.
   static List<PoiHit> nearestRefs(PoiCategory c, RefTable t, double lat, double lon, int k,
-      {Set<String> exclude = const {}}) {
+      {Set<String> exclude = const {}, Set<String>? only}) {
     final out = <PoiHit>[];
+    if (only != null) {
+      for (final r in t.rowsWithRefsIgnoreCase(only)) {
+        final row = t.row(r);
+        if (!exclude.contains(poiRefId(row.ref))) out.add(PoiHit.ref(c, row, lat, lon));
+      }
+      out.sort((a, b) => a.distKm.compareTo(b.distKm));
+      return out.length > k ? out.sublist(0, k) : out;
+    }
     for (final h in t.nearestK(lat, lon, k + exclude.length)) {
       final row = t.row(h.index);
-      if (exclude.contains(row.ref)) continue;
+      if (exclude.contains(poiRefId(row.ref))) continue;
       out.add(PoiHit.ref(c, row, lat, lon, distKm: h.distKm));
       if (out.length == k) break;
     }
     return out;
+  }
+
+  static final _placeIds = Expando<Map<String, City>>('poiPlaceIds');
+
+  /// The [k] places of [all] whose [poiPlaceId] is in [ids], nearest first.
+  /// The id map is built once per list (only when favourites are filtered).
+  static List<PoiHit> nearestOfIds(
+      PoiCategory c, List<City> all, Set<String> ids, double lat, double lon, int k) {
+    final byId = _placeIds[all] ??= {for (final x in all) poiPlaceId(x.name, x.lat, x.lon): x};
+    final out = [
+      for (final id in ids)
+        if (byId[id] case final city?) PoiHit.city(c, city, lat, lon),
+    ]..sort((a, b) => a.distKm.compareTo(b.distKm));
+    return out.length > k ? out.sublist(0, k) : out;
   }
 
   // ── List-view filter (persisted separately from the dashboard selection) ──

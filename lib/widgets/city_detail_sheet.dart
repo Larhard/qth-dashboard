@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../models/poi_category.dart';
+import '../models/poi_user_data.dart';
 import '../services/city_service.dart';
 import '../utils/coordinate_utils.dart';
 import '../utils/mgrs_utils.dart';
 import '../utils/units.dart';
+import 'poi_user_block.dart';
 
 // ── City / Port detail bottom sheet ──────────────────────────────────────────
 //
@@ -37,6 +40,10 @@ class CityDetailSheet extends StatelessWidget {
   });
 
   bool get _isPort => nc.city.portType.isNotEmpty;
+
+  /// Favourites / notes: ports, or the one category shared by all city tiers.
+  PoiCategory get _userCategory => _isPort ? PoiCategory.port : poiUserCategory(PoiCategory.cityLarge);
+  String get _userId => poiPlaceId(nc.city.name, nc.city.lat, nc.city.lon);
 
   Color get _cLabel  => dayMode ? kDFg3   : kN3;
   Color get _cValue  => dayMode ? kDFg0   : kN1;
@@ -373,15 +380,20 @@ class CityDetailSheet extends StatelessWidget {
               controller: ctrl,
               padding: EdgeInsets.fromLTRB(20, 0, 20, 32 + bottomInset + MediaQuery.paddingOf(ctx).bottom),
               children: [
-                // Header — long-press copies the name
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onLongPress: () => _showCopied(ctx, city.name),
-                  child: Text(city.name,
-                      style: TextStyle(
-                          fontSize: 22, fontWeight: FontWeight.w700,
-                          color: _cValue)),
-                ),
+                // Header — long-press copies the name; star = favourite
+                Row(children: [
+                  Expanded(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPress: () => _showCopied(ctx, city.name),
+                      child: Text(city.name,
+                          style: TextStyle(
+                              fontSize: 22, fontWeight: FontWeight.w700,
+                              color: _cValue)),
+                    ),
+                  ),
+                  PoiFavouriteButton(category: _userCategory, id: _userId, dayMode: dayMode),
+                ]),
                 const SizedBox(height: 4),
                 if (position != null) ...[
                   Text(
@@ -390,6 +402,8 @@ class CityDetailSheet extends StatelessWidget {
                     '${city.country}',
                     style: TextStyle(fontSize: 13, color: _cLabel)),
                 ],
+
+                PoiNoteBlock(category: _userCategory, id: _userId, title: city.name, dayMode: dayMode),
 
                 // ── City fields ───────────────────────────────────────────
                 if (!_isPort) ...[

@@ -6,6 +6,7 @@ import '../utils/geo_utils.dart';
 import 'city.dart';
 import 'ham_ref.dart';
 import 'poi_category.dart';
+import 'poi_user_data.dart';
 
 class PoiHit {
   final PoiCategory category;
@@ -37,6 +38,10 @@ class PoiHit {
 
   /// Short one-line label: "SP/BZ-005 Turbacz" for references, the name otherwise.
   String get label => isRef ? '${ref!.ref} ${ref!.name}' : name;
+
+  /// Id for favourites / notes: the reference code ([poiRefId]) or
+  /// [poiPlaceId] of the name and coordinates (cities, ports, …).
+  String get userId => isRef ? poiRefId(ref!.ref) : poiPlaceId(city!.name, city!.lat, city!.lon);
 
   /// "lat, lon" with 5 decimals — pasteable into Google Maps / hiking maps.
   String get coordsText => '${lat.toStringAsFixed(5)}, ${lon.toStringAsFixed(5)}';

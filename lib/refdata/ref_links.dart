@@ -22,11 +22,13 @@
 /// | TOTA | rozhledny.eu/seznam/karta_rozhledny.php?ref={ref}&lang=en (HBR-2007) | title "Beobachtungsturm Chly Rhy Auen – tower card"; unknown ref → 404 |
 /// | SiOTA | silosontheair.com/silo/{ref} (VK-ABN2) | body "Aberdeen" |
 /// | HEMA | hema.org.uk/region.jsp?countryCode={cc}&regionCode={rc} (1B/HCY-001, DL/HBW-001) | region list containing "Fanós" / "Käferholz"; the summit page needs a summitKey we don't store, so this is the region's summit list |
+/// | Playgrounds (OSM) | openstreetmap.org/{node\|way\|relation}/{id} ("w8599193" → /way/8599193) | 2026-12-20: /node/279000510 and /way/8599193 (Luxembourg) return 200 with the object's tags ("leisure playground") |
 /// | BOTA | — (null) | wwbota.net has no per-bunker page or deep-link parameter (list/map pages read only `label`/`description`) |
 library;
 
 import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
+import 'playgrounds.dart';
 
 /// The program page for [ref], or null when the program has no verified
 /// per-reference page (or the reference string doesn't have the expected shape).
@@ -74,6 +76,10 @@ Uri? refPageUrlFor(PoiCategory c, String rawRef) {
       if (slash <= 0 || dash <= slash + 1) return null;
       return Uri.https('www.hema.org.uk', '/region.jsp',
           {'countryCode': r.substring(0, slash), 'regionCode': r.substring(slash + 1, dash)});
+    case PoiCategory.playground:
+      final p = Playground.parseRef(r);
+      if (p == null) return null;
+      return Uri(scheme: 'https', host: 'www.openstreetmap.org', pathSegments: [p.type.name, '${p.id}']);
     case PoiCategory.bota:
     case PoiCategory.cityLarge:
     case PoiCategory.cityRegional:

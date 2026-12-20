@@ -92,6 +92,27 @@ compiled app.
 
 Full licence text: https://opendatacommons.org/licenses/odbl/1.0/
 '''),
+      const DataLicence(['OpenStreetMap playgrounds (POI data)'], '''
+Open Database Licence 1.0 (ODbL)
+Contains data © OpenStreetMap contributors (ODbL) —
+https://www.openstreetmap.org/copyright
+
+The playground points (OpenStreetMap leisure=playground: position, name,
+access, age range, fee, wheelchair tags) are extracted by
+tool/fetch_playgrounds.dart:
+  assets/refs/playground.tsv  — Europe, bundled in the app;
+  playground-<region>.tsv.gz  — downloadable POI packs for the rest of
+                                the world (offline-map catalogue);
+and, on an explicit tap, looked up online around the user's position via
+the Overpass API (https://overpass-api.de), cached on the device.
+
+These files are a Derived Database of OpenStreetMap and are made available
+under the ODbL 1.0 (share-alike): you may copy, distribute and adapt them
+if you keep this notice and publish any adapted database under the ODbL.
+The ODbL applies to the data only, not to the application.
+
+Full licence text: https://opendatacommons.org/licenses/odbl/1.0/
+'''),
       const DataLicence(['Natural Earth basemap'], '''
 Public domain
 

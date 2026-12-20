@@ -7,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart' show MapCamera, MapController;
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
 import '../map/basemap_layer.dart' show BasemapStore;
@@ -175,8 +176,10 @@ class ServicePoiData implements MapPoiData {
 /// prefetch), every selected POI category at once (clustered), saved
 /// waypoints, the active target, MOB points and the anchor circle when armed.
 /// The "Show: …" chip filters POIs by last activation ([ActivationService]
-/// filter, persisted and shared with the Nearby list); hidden POIs leave the
-/// clusters, shown activated ones get a ring.
+/// filter, persisted and shared with the Nearby list) and the "★ Favourites"
+/// chip shows only favourites (combinable); hidden POIs leave the clusters,
+/// shown activated ones get a ring, favourites a star. Tapping an
+/// OpenStreetMap-based attribution opens the OSM copyright page.
 ///
 /// Pops with `true` when a navigation target was picked, so the Waypoints
 /// screen closes too and the dashboard refreshes.
@@ -206,6 +209,10 @@ class MapScreen extends StatefulWidget {
   /// because flutter_map disposes the provider when its layer goes away.
   final Future<MapTiles?> Function()? loadTiles;
 
+  /// Opens an external link (attribution → licence page); default: the
+  /// browser via url_launcher.
+  final Future<bool> Function(Uri url)? openLink;
+
   const MapScreen({
     super.key,
     required this.position,
@@ -217,6 +224,7 @@ class MapScreen extends StatefulWidget {
     this.poiData = const ServicePoiData(),
     this.basemapStore,
     this.loadTiles,
+    this.openLink,
   });
 
   @override
@@ -279,8 +287,8 @@ class _MapScreenState extends State<MapScreen> {
       GetStorage().write(_cameraKey, [c.center.latitude, c.center.longitude, c.zoom]);
     } catch (_) {}
     widget.poiData.release();
-    // TODO(P11): free the detailed basemap levels once BasemapStore.trim() lands (F2):
-    // (widget.basemapStore ?? BasemapStore.instance).trim();
+    // P11: free the detailed basemap levels (the overview level stays for the dashboard).
+    (widget.basemapStore ?? BasemapStore.instance).trim();
     _controller.dispose();
     super.dispose();
   }
@@ -687,11 +695,25 @@ class _MapScreenState extends State<MapScreen> {
 
   // ── UI ─────────────────────────────────────────────────────────────────────
 
-  /// "Show: …" activation filter (persisted; shared with the Nearby list).
+  /// "Show: …" activation filter and the "★ Favourites" toggle (persisted;
+  /// shared with the Nearby list).
   Widget _activationMenu() => ValueListenableBuilder<int>(
         valueListenable: ActivationService.instance.revision,
-        builder: (context, rev, child) => ActivationFilterChip(dayMode: widget.dayMode),
+        builder: (context, rev, child) => Row(mainAxisSize: MainAxisSize.min, children: [
+          ActivationFilterChip(dayMode: widget.dayMode),
+          FavouritesFilterChip(dayMode: widget.dayMode),
+        ]),
       );
+
+  /// Tap on the attribution line: the licence page of OSM-based tiles.
+  VoidCallback? _attributionTap() {
+    final url = attributionLinkFor(_tiles.attribution);
+    if (url == null) return null;
+    return () => (widget.openLink ?? _openExternal)(url);
+  }
+
+  static Future<bool> _openExternal(Uri url) =>
+      launcher.launchUrl(url, mode: launcher.LaunchMode.externalApplication);
 
   Widget _filters() => SizedBox(
         height: 44,
@@ -774,9 +796,12 @@ class _MapScreenState extends State<MapScreen> {
                 onTapWaypoint: _onTapWaypoint,
                 onLongPress: _onLongPress,
                 onPositionChanged: _onCamera,
+                onAttributionTap: _attributionTap(),
                 activation: PoiActivation(
                   log: ActivationService.instance.log,
                   filter: ActivationService.instance.filter,
+                  user: ActivationService.instance.user,
+                  favouritesOnly: ActivationService.instance.favouritesOnly,
                   revision: rev,
                 ),
               ),

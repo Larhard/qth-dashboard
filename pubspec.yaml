@@ -24,6 +24,7 @@ dependencies:
   sqlite3: ^3.5.2  # read MBTiles metadata (offline_map_service) — phone code only, like flutter_map_mbtiles
   crypto: ^3.0.6           # SHA-256 of downloaded offline maps (map_download_service)
   file_selector: ^1.1.0     # web planner: open/save GPX via the browser
+  http: ^1.7.0              # online playground lookup (Overpass) — web-safe, already used by flutter_map
 
 dev_dependencies:
   flutter_test:

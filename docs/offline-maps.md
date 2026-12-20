@@ -227,6 +227,25 @@ Notes:
 - Keep the release notes' attribution line. The ODbL requires the
   attribution, and the Copernicus licence requires its notice.
 
+### Publish on your own server (or a fork's GitHub releases)
+
+The catalogue address is not fixed: the phone takes any `catalog.json` URL
+(Offline maps → pencil next to the catalogue), and a build can change the
+default with `--dart-define=QTH_CATALOG_URL=https://…/catalog.json`.
+- **Own server (VPS).** Package with
+  `--base-url https://qth.example.org/maps/v/<date>`, then upload with
+  `deploy/deploy.ps1 -Maps -Subdir v/<date> -Verify` (or `deploy/deploy.sh
+  --maps --subdir v/<date> --verify`). It uploads the map files first and
+  `catalog.json` last. nginx config, server setup and checks:
+  **[hosting.md](hosting.md)**.
+- **Another GitHub repository.** Package with
+  `--base-url https://github.com/<owner>/<repo>/releases/download/<tag>` and
+  upload as above to that release. The catalogue address is then
+  `…/releases/download/<tag>/catalog.json`.
+- **Mixed.** The catalogue can live on your server while the files stay on
+  GitHub (or the other way round): every part `url` in `catalog.json` is a
+  full URL, so each one can point anywhere that supports HTTP Range.
+
 ## 6. On the phone
 
 Open **Settings → Offline maps…**, or on the map the **layers** button →

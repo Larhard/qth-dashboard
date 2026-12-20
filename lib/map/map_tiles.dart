@@ -14,6 +14,15 @@ import '../models/map_catalog.dart' show MapBounds;
 
 export '../models/map_catalog.dart' show MapBounds;
 
+/// OpenStreetMap's copyright and licence page.
+final osmCopyrightUrl = Uri.parse('https://www.openstreetmap.org/copyright');
+
+/// The page a tap on the attribution line [attribution] opens: the OSM
+/// copyright page for OpenStreetMap-based data (OSM, OpenTopoMap, offline map
+/// files whose attribution mentions OpenStreetMap); null otherwise (no link).
+Uri? attributionLinkFor(String attribution) =>
+    attribution.toLowerCase().contains('openstreetmap') ? osmCopyrightUrl : null;
+
 /// Where raster tiles come from. Sealed: [NoTiles], [OnlineTiles], [ProviderTiles].
 sealed class MapTiles {
   const MapTiles();

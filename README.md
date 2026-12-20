@@ -201,6 +201,9 @@ Detailed maps for use without network are **raster MBTiles** files.
 
 How to render, package and publish map files on a PC (QGIS in Docker,
 Windows or Linux), and the phone side in detail: **[docs/offline-maps.md](docs/offline-maps.md)**.
+To host the map files (and the web planner) on your own server instead of
+GitHub Releases, see **[docs/hosting.md](docs/hosting.md)**; the app takes any
+catalogue address.
 
 ### Activations
 
@@ -360,7 +363,8 @@ qth_helper/
 ├── tool/fetch_basemap.dart          # Builds assets/basemap/ from Natural Earth
 ├── tool/build_map_catalog.dart      # Adds a region to the offline-map catalog.json
 ├── web/                             # Web shell for the planner
-├── docs/                            # offline-maps.md, activations.md
+├── docs/                            # offline-maps.md, activations.md, hosting.md
+├── deploy/                          # Self-hosting: nginx config + deploy scripts (docs/hosting.md)
 └── scripts/
     ├── build_web.ps1 / .sh          # Builds the web planner (build/web)
     ├── offline_maps/                # PC offline-map rendering (QGIS in Docker)
@@ -456,6 +460,10 @@ static site to `build/web`. Try it locally with
 or copy `build/web` to any static web host. The reference lists in
 `assets/refs/` at build time are the planner's data: run `fetch_refs` first
 and rebuild to update them. For development: `flutter run -d chrome -t lib/main_planner.dart`.
+
+**Host it on your own server** (nginx + Let's Encrypt, with the offline-map
+packs next to it): `deploy/nginx/qth.conf` and `deploy/deploy.ps1` / `.sh`,
+step by step in **[docs/hosting.md](docs/hosting.md)**.
 
 ---
 

@@ -108,6 +108,9 @@ abstract final class MapTuning {
   /// …at this opacity when the last activation is older than 12 months.
   static const double activatedOldAlpha = 0.45;
 
+  /// Outer radius (px) of the star drawn beside a favourite POI's dot.
+  static const double favouriteStarRadiusPx = 4.5;
+
   /// Single POIs get a text tag (reference / name) from this zoom up…
   static const double poiLabelMinZoom = 10;
   /// …but only while no more than this many single points are on screen.
@@ -293,4 +296,37 @@ abstract final class MapDownloadTuning {
 
   /// Attempts per tile before the download pauses with an error.
   static const int orthoRetries = 3;
+}
+
+/// Playgrounds (OSM leisure=playground): bundled Europe table, downloadable
+/// packs and the explicit online lookup (`services/playground_online.dart`).
+abstract final class PlaygroundTuning {
+  /// Overpass endpoints for "Find playgrounds around me online", tried in
+  /// order: the second only when the first fails (no retry loops). Both send
+  /// `Access-Control-Allow-Origin: *`, so the web planner can use them too.
+  static const List<String> overpassEndpoints = [
+    'https://overpass-api.de/api/interpreter',
+    'https://overpass.private.coffee/api/interpreter',
+  ];
+
+  /// User-Agent of the online lookup (native; browsers send their own).
+  static const String userAgent = 'QTH-Dashboard playground lookup (+https://github.com/Larhard/qth-dashboard)';
+
+  /// Search radius (km) offered by default and the hard cap — keeps the
+  /// Overpass query small (a 5 km box is a fraction of a second server-side).
+  static const double onlineDefaultRadiusKm = 3;
+  static const double onlineMaxRadiusKm = 5;
+
+  /// Server-side `[timeout:]` (s) and the client's total wait per endpoint (s).
+  static const int onlineServerTimeoutS = 25;
+  static const int onlineClientTimeoutS = 35;
+
+  /// Online results kept on the device (most recent lookups) and how long a
+  /// cached lookup is reused instead of asking again.
+  static const int onlineCacheMaxEntries = 20;
+  static const Duration onlineCacheMaxAge = Duration(days: 30);
+
+  /// A cached lookup is reused for a new position within this distance (km)
+  /// of its centre, when its radius still covers the requested one.
+  static const double onlineCacheReuseKm = 0.5;
 }

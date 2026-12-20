@@ -9,6 +9,7 @@ library;
 import 'dart:convert';
 
 import 'poi_category.dart';
+import 'poi_user_data.dart';
 
 /// Normalises [d] to its local calendar day (midnight, local time).
 DateTime dayOf(DateTime d) => DateTime(d.year, d.month, d.day);
@@ -123,6 +124,11 @@ enum ActivationMark {
 }
 
 /// Per category, per reference: the sorted, de-duplicated activation days.
+///
+/// References are keyed by their normalised id ([poiRefId]: trimmed, ASCII
+/// upper case), and every lookup normalises its argument, so a table's
+/// lower-case `llro-0156` finds an imported `LLRO-0156`. [refsFor] returns the
+/// normalised ids.
 class ActivationLog {
   final Map<PoiCategory, Map<String, List<DateTime>>> _m = {};
 
@@ -133,7 +139,7 @@ class ActivationLog {
   /// Number of activated references across all categories.
   int get refCount => _m.values.fold(0, (n, e) => n + e.length);
 
-  /// Activated refs of [c] (unmodifiable; empty when none).
+  /// Activated refs of [c], normalised ([poiRefId]; unmodifiable; empty when none).
   Set<String> refsFor(PoiCategory c) {
     final e = _m[c];
     return e == null ? const <String>{} : Set.unmodifiable(e.keys);
@@ -166,14 +172,15 @@ class ActivationLog {
   }
 
   List<DateTime> datesFor(PoiCategory c, String ref) =>
-      List.unmodifiable(_m[c]?[ref] ?? const <DateTime>[]);
+      List.unmodifiable(_m[c]?[poiRefId(ref)] ?? const <DateTime>[]);
 
-  DateTime? lastActivation(PoiCategory c, String ref) => _m[c]?[ref]?.last;
+  DateTime? lastActivation(PoiCategory c, String ref) => _m[c]?[poiRefId(ref)]?.last;
 
-  bool isActivated(PoiCategory c, String ref) => _m[c]?.containsKey(ref) ?? false;
+  bool isActivated(PoiCategory c, String ref) => _m[c]?.containsKey(poiRefId(ref)) ?? false;
 
   /// Adds [date]'s day; false if it was already there.
   bool add(PoiCategory c, String ref, DateTime date) {
+    ref = poiRefId(ref);
     if (ref.isEmpty) return false;
     final day = dayOf(date);
     final list = (_m[c] ??= {})[ref] ??= <DateTime>[];
@@ -188,6 +195,7 @@ class ActivationLog {
 
   /// Removes [date]'s day; false if it wasn't there.
   bool remove(PoiCategory c, String ref, DateTime date) {
+    ref = poiRefId(ref);
     final refs = _m[c];
     final list = refs?[ref];
     if (list == null || !list.remove(dayOf(date))) return false;
@@ -198,7 +206,7 @@ class ActivationLog {
   /// Forgets every activation of [ref]; false if there were none.
   bool clear(PoiCategory c, String ref) {
     if (!isActivated(c, ref)) return false;
-    _drop(c, ref);
+    _drop(c, poiRefId(ref));
     return true;
   }
 
@@ -215,7 +223,9 @@ class ActivationLog {
             '${c.id}|${e.key}': [for (final d in e.value) dayKey(d)],
       };
 
-  /// Tolerant reader: bad keys / dates are skipped.
+  /// Tolerant reader: bad keys / dates are skipped. Refs are normalised
+  /// ([poiRefId]); keys stored before that (e.g. `llota|llro-0156` next to
+  /// `llota|LLRO-0156`) merge into one entry — see [needsRewrite].
   factory ActivationLog.fromStorage(Map? raw) {
     final log = ActivationLog();
     raw?.forEach((k, v) {
@@ -233,12 +243,29 @@ class ActivationLog {
     return log;
   }
 
+  /// True when [raw] (as read from storage) differs from what [toStorage]
+  /// writes for this log — e.g. keys from before ref normalisation. The
+  /// service then rewrites the stored map once.
+  bool needsRewrite(Map? raw) {
+    if (raw == null) return false;
+    final now = toStorage();
+    if (now.length != raw.length) return true;
+    for (final k in raw.keys) {
+      if (!now.containsKey('$k')) return true;
+    }
+    return false;
+  }
+
   // ── Exchange format (import / export) ─────────────────────────────────────
 
-  static const formatVersion = 1;
+  /// Backup format written by [toJson]. 1 = activations only; 2 adds the
+  /// optional `favourites` and `notes` arrays ([PoiUserData.favouritesToJson]
+  /// / [PoiUserData.notesToJson]). Readers accept 1 and 2.
+  static const formatVersion = 2;
 
-  /// `{"format":1,"activations":[{"program":"sota","ref":"SP/BT-001","dates":["2025-07-14"]}]}`
-  Map<String, Object> toJson() => {
+  /// `{"format":2,"activations":[{"program":"sota","ref":"SP/BT-001","dates":["2025-07-14"]}],
+  /// "favourites":[…],"notes":[…]}` — favourites / notes from [user].
+  Map<String, Object> toJson({PoiUserData? user}) => {
         'format': formatVersion,
         'activations': [
           for (final c in PoiCategory.values)
@@ -249,9 +276,11 @@ class ActivationLog {
                 'dates': [for (final d in e.value) dayKey(d)],
               },
         ],
+        if (user != null) 'favourites': user.favouritesToJson(),
+        if (user != null) 'notes': user.notesToJson(),
       };
 
-  String encode() => jsonEncode(toJson());
+  String encode({PoiUserData? user}) => jsonEncode(toJson(user: user));
 
   /// Reads the exchange format; throws [FormatException] for a wrong / newer
   /// format. Unknown programs and invalid dates are skipped.

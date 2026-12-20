@@ -89,13 +89,18 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
               maxItems: PoiTuning.listMaxItems,
               excludeRefs: act.filter == ActivationFilter.all
                   ? null
-                  : (c) => act.hiddenRefs(c, today: today));
+                  : (c) => act.hiddenRefs(c, today: today),
+              onlyIds: act.favouritesOnly ? act.user.favouritesFor : null);
     });
   }
 
-  /// "Show: …" activation filter (persisted; shared with the map). A change
-  /// bumps the activation revision → [_reload] rebuilds the chip too.
-  Widget _activationMenu() => ActivationFilterChip(dayMode: widget.dayMode);
+  /// "Show: …" activation filter and the "★ Favourites" toggle (persisted;
+  /// shared with the map). A change bumps the activation revision → [_reload]
+  /// rebuilds the chips too.
+  Widget _activationMenu() => Row(mainAxisSize: MainAxisSize.min, children: [
+        ActivationFilterChip(dayMode: widget.dayMode),
+        FavouritesFilterChip(dayMode: widget.dayMode),
+      ]);
 
   Future<void> _refreshPosition() async {
     try {
@@ -183,6 +188,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
     final mark = h.isRef
         ? ActivationService.instance.markFor(h.category, h.ref!.ref)
         : ActivationMark.none;
+    final favourite = ActivationService.instance.isFavourite(h.category, h.userId);
     return InkWell(
       onTap: () => _copy(h),
       onLongPress: () => _details(h),
@@ -213,6 +219,11 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                     child: Icon(Icons.check_circle_outline,
                         size: 16, color: activationMarkColor(color, mark),
                         semanticLabel: 'Activated'),
+                  ),
+                if (favourite)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 4),
+                    child: Icon(Icons.star, size: 16, color: color, semanticLabel: 'Favourite'),
                   ),
               ]),
               if (h.isRef)
@@ -291,7 +302,11 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                             return Center(child: CircularProgressIndicator(color: _pal.textDim));
                           }
                           final items = snap.data ?? const [];
-                          if (items.isEmpty) return _message('Nothing found for these categories.');
+                          if (items.isEmpty) {
+                            return _message(ActivationService.instance.favouritesOnly
+                                ? 'No favourites in these categories.\nTap ★ on a POI\'s details to add one.'
+                                : 'Nothing found for these categories.');
+                          }
                           return ListView.builder(
                             itemCount: items.length,
                             itemBuilder: (_, i) => _row(items[i]),

@@ -3,6 +3,9 @@
 /// so there is no storage. See ref_storage.dart.
 library;
 
+import 'dart:typed_data';
+
+import '../models/ham_ref.dart';
 import '../refdata/ref_table.dart';
 
 class RefStorage {
@@ -14,4 +17,11 @@ class RefStorage {
   Future<RefTable> load(String id) => throw UnsupportedError('no downloaded reference lists on web');
   Future<void> write(String id, String text) => throw UnsupportedError('no downloaded reference lists on web');
   Future<void> delete(String id) async {}
+
+  Future<RefTable> loadMerged(Uint8List? bundled, List<String> packIds) =>
+      throw UnsupportedError('no POI packs on web');
+  Future<RefFileHeader> installPack(String categoryId, String packId, String sourcePath) =>
+      throw UnsupportedError('no POI packs on web');
+  Future<int> packBytes(String packId) async => 0;
+  Future<void> deletePack(String packId) async {}
 }

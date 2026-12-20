@@ -13,11 +13,13 @@ import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart';
 import '../utils/formatting.dart';
 import '../utils/mgrs_utils.dart';
+import 'poi_user_block.dart';
 import 'poi_widgets.dart';
 import 'ref_activation_block.dart';
 
-/// Detail sheet for an amateur-radio reference: identity, location in the user's
-/// coordinate format, the user's own activations ([RefActivationBlock]: last
+/// Detail sheet for an amateur-radio reference: identity (with the favourite
+/// star), location in the user's coordinate format, the user's note
+/// ([PoiNoteBlock]), the user's own activations ([RefActivationBlock]: last
 /// date, mark activated, history), activation essentials (+ the GPS zone
 /// estimate and its caveat), and actions — the reference's own program page, copy coordinates,
 /// open in a map app, open the rules.
@@ -133,6 +135,7 @@ class RefDetailSheet extends StatelessWidget {
                 child: Text(ref.ref,
                     style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: color)),
               ),
+              PoiFavouriteButton(category: hit.category, id: hit.userId, dayMode: dayMode),
             ]),
             const SizedBox(height: 4),
             Text(ref.name, style: TextStyle(fontSize: 18, color: value, fontWeight: FontWeight.w600)),
@@ -147,6 +150,8 @@ class RefDetailSheet extends StatelessWidget {
 
             if (hit.category.isReference)
               RefActivationBlock(category: hit.category, ref: ref.ref, dayMode: dayMode),
+
+            PoiNoteBlock(category: hit.category, id: hit.userId, title: ref.ref, dayMode: dayMode),
 
             section('Location'),
             row('Latitude', formatLatF(ref.lat, coordFormat), onTap: () => _copy(ctx, hit.coordsText)),

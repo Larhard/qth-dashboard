@@ -22,6 +22,7 @@ import 'package:flutter/foundation.dart' show compute, kIsWeb;
 import '../models/city.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../models/poi_user_data.dart';
 import '../refdata/poi_cluster.dart';
 import '../refdata/ref_table.dart';
 
@@ -62,6 +63,24 @@ sealed class PoiSource {
   /// Key matched against activated refs (`HamRef.ref`) — null for cities / ports.
   String? activationKey(int index) => null;
 
+  /// The POI's id for favourites / notes (see `poi_user_data.dart`):
+  /// [poiRefId] for references, [poiPlaceId] (label + coordinates) for any
+  /// other kind of POI.
+  String userId(int index) => poiPlaceId(label(index), lats[index], lons[index]);
+
+  /// Rows (ascending) whose [userId] is in [ids] (normalised ids). The
+  /// default computes every row's id (O(n)) — sources override it with an
+  /// index. Called only when the category has favourites, and cached by the
+  /// map per revision.
+  Int32List rowsWithUserIds(Set<String> ids) {
+    if (ids.isEmpty) return Int32List(0);
+    final out = <int>[];
+    for (var i = 0; i < length; i++) {
+      if (ids.contains(userId(i))) out.add(i);
+    }
+    return Int32List.fromList(out);
+  }
+
   @override
   bool operator ==(Object other) =>
       other is PoiSource && other.category == category && identical(other.data, data);
@@ -94,6 +113,11 @@ class RefPoiSource extends PoiSource {
   Int32List activatedRows(Set<String> refs) => table.rowsWithRefsIgnoreCase(refs);
   @override
   String? activationKey(int index) => table.row(index).ref;
+  @override
+  String userId(int index) => poiRefId(table.row(index).ref);
+  @override
+  // Ids are normalised (ASCII upper case) — the same fold as the table scan.
+  Int32List rowsWithUserIds(Set<String> ids) => table.rowsWithRefsIgnoreCase(ids);
 }
 
 /// Cities / ports. The coordinate arrays are derived once per list (cached).
@@ -119,26 +143,40 @@ class CityPoiSource extends PoiSource {
   @override
   PoiHit hit(int index, double fromLat, double fromLon) =>
       PoiHit.city(category, cities[index], fromLat, fromLon);
+
+  static final _ids = Expando<Map<String, int>>('cityUserIds');
+
+  @override
+  String userId(int index) {
+    final c = cities[index];
+    return poiPlaceId(c.name, c.lat, c.lon);
+  }
+
+  @override
+  Int32List rowsWithUserIds(Set<String> ids) {
+    if (ids.isEmpty) return Int32List(0);
+    // id → row, built once per list (only for categories with favourites).
+    final m = _ids[cities] ??= {for (var i = cities.length - 1; i >= 0; i--) userId(i): i};
+    final rows = [for (final id in ids) m[id]].whereType<int>().toList()..sort();
+    return Int32List.fromList(rows);
+  }
 }
 
-/// [root] without some of its rows (POIs hidden by the activation filter) — a
-/// compact copy of the kept coordinates plus an index remap, so the cluster
-/// index and its counts cover only the kept points. Every instance is its own
-/// data object (own cluster index); create one per filter change, not per
-/// frame ([withoutRows]).
-///
-/// A [RefPoiSource] (only references can be activated) so existing exhaustive
-/// switches keep working; note [table] is still the FULL table — row numbers
-/// of this source map to it through [rootIndex].
-class FilteredPoiSource extends RefPoiSource {
+/// [root] without some of its rows (POIs hidden by the activation filter or
+/// "Favourites only") — a compact copy of the kept coordinates plus an index
+/// remap, so the cluster index and its counts cover only the kept points.
+/// Every instance is its own data object (own cluster index, derived from
+/// the root's in O(n)); create one per filter change, not per frame
+/// ([withoutRows] / [onlyRows]). Works over any kind of source.
+class FilteredPoiSource extends PoiSource {
   @override
-  final RefPoiSource root;
+  final PoiSource root;
 
   /// Row in [root] of each kept row, ascending.
   final Int32List keep;
   final Float64List _lats, _lons;
 
-  FilteredPoiSource._(this.root, this.keep, this._lats, this._lons) : super(root.category, root.table);
+  FilteredPoiSource._(this.root, this.keep, this._lats, this._lons) : super(root.category);
 
   @override
   Float64List get lats => _lats;
@@ -163,14 +201,21 @@ class FilteredPoiSource extends RefPoiSource {
   @override
   String? activationKey(int index) => root.activationKey(keep[index]);
   @override
-  Int32List activatedRows(Set<String> refs) {
+  String userId(int index) => root.userId(keep[index]);
+  @override
+  Int32List activatedRows(Set<String> refs) => _mapRows(root.activatedRows(refs));
+  @override
+  Int32List rowsWithUserIds(Set<String> ids) => _mapRows(root.rowsWithUserIds(ids));
+
+  Int32List _mapRows(Int32List rootRows) {
     final out = <int>[];
-    for (final r in root.activatedRows(refs)) {
+    for (final r in rootRows) {
       final i = indexOfRoot(r);
       if (i != null) out.add(i);
     }
     return Int32List.fromList(out);
   }
+
   @override
   String label(int index) => root.label(keep[index]);
   @override
@@ -178,8 +223,8 @@ class FilteredPoiSource extends RefPoiSource {
 }
 
 /// Unfiltered [source] minus its rows in [drop] (ascending, as from
-/// [PoiSource.activatedRows]); [source] itself when nothing is dropped.
-RefPoiSource withoutRows(RefPoiSource source, Int32List drop) {
+/// [PoiSource.activatedRows]); [source]'s root itself when nothing is dropped.
+PoiSource withoutRows(PoiSource source, Int32List drop) {
   final base = source.root;
   final n = base.length;
   // Count distinct in-range drops (tolerates duplicates / stale rows).
@@ -190,18 +235,37 @@ RefPoiSource withoutRows(RefPoiSource source, Int32List drop) {
   }
   if (dropped == 0) return base;
   final keep = Int32List(n - dropped);
-  final la = Float64List(keep.length), lo = Float64List(keep.length);
-  final bl = base.lats, bo = base.lons;
   var d = 0, k = 0;
   for (var i = 0; i < n; i++) {
     while (d < drop.length && drop[d] < i) {
       d++;
     }
     if (d < drop.length && drop[d] == i) continue;
-    keep[k] = i;
-    la[k] = bl[i];
-    lo[k] = bo[i];
-    k++;
+    keep[k++] = i;
+  }
+  return _view(base, keep);
+}
+
+/// Only rows [keep] (ascending) of unfiltered [source]; its root when every
+/// row is kept.
+PoiSource onlyRows(PoiSource source, Int32List keep) {
+  final base = source.root;
+  final n = base.length;
+  final rows = <int>[];
+  for (var j = 0; j < keep.length; j++) {
+    final r = keep[j];
+    if (r >= 0 && r < n && (rows.isEmpty || r > rows.last)) rows.add(r);
+  }
+  if (rows.length == n) return base;
+  return _view(base, Int32List.fromList(rows));
+}
+
+FilteredPoiSource _view(PoiSource base, Int32List keep) {
+  final la = Float64List(keep.length), lo = Float64List(keep.length);
+  final bl = base.lats, bo = base.lons;
+  for (var k = 0; k < keep.length; k++) {
+    la[k] = bl[keep[k]];
+    lo[k] = bo[keep[k]];
   }
   return FilteredPoiSource._(base, keep, la, lo);
 }

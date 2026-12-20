@@ -3,15 +3,23 @@ import 'package:get_storage/get_storage.dart';
 
 import '../models/activation_log.dart';
 import '../models/poi_category.dart';
+import '../models/poi_user_data.dart';
 
-/// Which POIs the user activated and when, and which of them lists / maps show.
+/// The user's per-device POI data: which POIs they activated and when,
+/// favourites, notes — and which POIs lists / maps show (activation "Show"
+/// filter, "Favourites only").
 ///
 /// Web-safe (GetStorage only: app storage on the phone, localStorage per
-/// browser on the web planner — no database). Refs are matched exactly as
-/// stored in the reference tables (`HamRef.ref`). The date logic lives in the
-/// pure [ActivationLog] / [ActivationFilter]; this class only persists it.
-/// Lookups are O(1); every change is one write, no timers. [revision] bumps on
-/// any change (dates or filter) so maps and lists redo work only then.
+/// browser on the web planner — no database). POIs are identified by their
+/// normalised id ([poiRefId] for references — letter case does not matter —,
+/// [poiPlaceId] for cities / ports / other places). The logic lives in the
+/// pure [ActivationLog] / [ActivationFilter] / [PoiUserData]; this class only
+/// persists it. Lookups are O(1); every change is one write, no timers.
+/// [revision] bumps on any change (dates, favourites, notes or filters) so
+/// maps and lists redo work only then.
+///
+/// Storage keys (one family): [activationsKey], [filterKey],
+/// [favouritesKey], [notesKey], [favouritesOnlyKey].
 class ActivationService {
   ActivationService._();
   static final instance = ActivationService._();
@@ -22,18 +30,50 @@ class ActivationService {
   static const activationsKey = 'activations';
   static const filterKey = 'activation_filter';
 
+  /// List of "<categoryId>|<id>".
+  static const favouritesKey = 'poi_favourites';
+
+  /// Map "<categoryId>|<id>" → note text.
+  static const notesKey = 'poi_notes';
+  static const favouritesOnlyKey = 'poi_favourites_only';
+
   ActivationLog _log = ActivationLog();
   ActivationFilter _filter = ActivationFilter.all;
+  PoiUserData _user = PoiUserData();
+  bool _favouritesOnly = false;
 
-  /// Bumps on any change (activation dates or [filter]).
+  /// Bumps on any change (activation dates, favourites, notes or a filter).
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
 
   /// Reads the persisted state. Call once at startup after `GetStorage.init()`.
+  /// Keys stored before ref normalisation (other letter case) are merged and
+  /// written back once.
   void init() {
-    _log = ActivationLog.fromStorage(_store.read<Map>(activationsKey));
+    final raw = _store.read<Map>(activationsKey);
+    _log = ActivationLog.fromStorage(raw);
+    if (_log.needsRewrite(raw)) _store.write(activationsKey, _log.toStorage());
     _filter = ActivationFilter.byId(_store.read<String>(filterKey));
+    final rawFav = _store.read<List>(favouritesKey);
+    final rawNotes = _store.read<Map>(notesKey);
+    _user = PoiUserData.fromStorage(rawFav, rawNotes);
+    if (rawFav != null && !_sameList(rawFav, _user.favouritesToStorage())) {
+      _store.write(favouritesKey, _user.favouritesToStorage());
+    }
+    if (rawNotes != null && !_sameKeys(rawNotes, _user.notesToStorage())) {
+      _store.write(notesKey, _user.notesToStorage());
+    }
+    _favouritesOnly = _store.read<bool>(favouritesOnlyKey) ?? false;
     revision.value++;
   }
+
+  static bool _sameList(List a, List<String> b) {
+    if (a.length != b.length) return false;
+    final s = b.toSet();
+    return a.every((e) => s.contains('$e'));
+  }
+
+  static bool _sameKeys(Map a, Map<String, String> b) =>
+      a.length == b.length && a.keys.every((k) => b.containsKey('$k'));
 
   /// The live log (read-only use: maps / lists pass it on; mutate via this service).
   ActivationLog get log => _log;
@@ -70,6 +110,15 @@ class ActivationService {
     return n;
   }
 
+  /// Adds [other]'s favourites and notes (import; never deletes — see
+  /// [PoiUserData.merge]).
+  Future<PoiUserMergeStats> mergeUserData(PoiUserData other) async {
+    final st = _user.merge(other);
+    if (st.favouritesAdded > 0) await _userChanged(favourites: true);
+    if (st.notesAdded + st.notesChanged > 0) await _userChanged(notes: true);
+    return st;
+  }
+
   /// Forgets every activation of every reference (Settings → Clear all).
   Future<void> clearAll() async {
     if (_log.clearAll()) await _changed();
@@ -79,6 +128,45 @@ class ActivationService {
     revision.value++;
     await _store.write(activationsKey, _log.toStorage());
   }
+
+  // ── Favourites and notes ─────────────────────────────────────────────────
+
+  /// Live favourites / notes (read-only use; mutate via this service).
+  PoiUserData get user => _user;
+
+  /// [id]: [poiRefId] / the reference code, or [poiPlaceId] (`PoiHit.userId`).
+  bool isFavourite(PoiCategory c, String id) => _user.isFavourite(c, id);
+
+  Future<void> setFavourite(PoiCategory c, String id, bool on) async {
+    if (_user.setFavourite(c, id, on)) await _userChanged(favourites: true);
+  }
+
+  String? noteFor(PoiCategory c, String id) => _user.note(c, id);
+
+  /// Sets the note (trimmed, max [PoiUserData.maxNoteLength]); empty deletes it.
+  Future<void> setNote(PoiCategory c, String id, String text) async {
+    if (_user.setNote(c, id, text)) await _userChanged(notes: true);
+  }
+
+  Future<void> _userChanged({bool favourites = false, bool notes = false}) async {
+    revision.value++;
+    if (favourites) await _store.write(favouritesKey, _user.favouritesToStorage());
+    if (notes) await _store.write(notesKey, _user.notesToStorage());
+  }
+
+  /// "★ Favourites only": lists and maps show only favourites (combined with
+  /// [filter]). Persisted.
+  bool get favouritesOnly => _favouritesOnly;
+
+  Future<void> setFavouritesOnly(bool on) async {
+    if (on == _favouritesOnly) return;
+    _favouritesOnly = on;
+    revision.value++;
+    await _store.write(favouritesOnlyKey, on);
+  }
+
+  /// The JSON backup (format 2): activations, favourites and notes.
+  String encodeBackup() => _log.encode(user: _user);
 
   /// Which POIs lists and maps show.
   ActivationFilter get filter => _filter;

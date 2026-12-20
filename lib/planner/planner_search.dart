@@ -13,6 +13,7 @@ import '../config/tuning.dart';
 import '../models/city.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
+import '../models/poi_user_data.dart';
 import '../refdata/ref_table.dart';
 import '../utils/coordinate_utils.dart' show parseCoordValue, maidenhead;
 
@@ -47,13 +48,16 @@ class SearchResult {
 
 typedef LatLon = ({double lat, double lon});
 
-/// Searches [query] in coordinates, locators, and the given POI data.
-/// Ranking: coordinates / locator first, then exact reference matches, then
-/// reference prefix, then name prefix, then name substring (accent-insensitive).
+/// Searches [query] in coordinates, locators, the given POI data and the
+/// user's [notes] (of POIs in [tables] / [cities]; the result's subtitle shows
+/// a snippet). Ranking: coordinates / locator first, then exact reference
+/// matches, then reference prefix, then name prefix, then note text, then
+/// name substring (accent-insensitive).
 List<SearchResult> plannerSearch(
   String query, {
   Map<PoiCategory, RefTable> tables = const {},
   Map<PoiCategory, List<City>> cities = const {},
+  PoiUserData? notes,
   int limit = PlannerTuning.searchMaxResults,
 }) {
   final q = query.trim();
@@ -141,12 +145,83 @@ List<SearchResult> plannerSearch(
       if (bucket.length < cap) bucket.add(poi(PoiHit.city(e.key, c, c.lat, c.lon)));
     }
   }
+  final noteHits = notes == null || notes.noteCount == 0
+      ? const <SearchResult>[]
+      : _searchNotes(needle, notes, tables, cities, cap,
+          {for (final r in [...exact, ...refPrefix, ...namePrefix, ...nameSub]) _hitKey(r.hit!)});
   out
     ..addAll(exact)
     ..addAll(refPrefix)
     ..addAll(namePrefix)
+    ..addAll(noteHits)
     ..addAll(nameSub);
   return out.length > limit ? out.sublist(0, limit) : out;
+}
+
+String _hitKey(PoiHit h) => '${poiUserCategoryId(h.category)}|${h.userId}';
+
+/// POIs whose note contains [needle] (folded), at most [cap], skipping POIs
+/// already found ([seen]). One table scan per category with matching notes.
+List<SearchResult> _searchNotes(String needle, PoiUserData notes, Map<PoiCategory, RefTable> tables,
+    Map<PoiCategory, List<City>> cities, int cap, Set<String> seen) {
+  final out = <SearchResult>[];
+  SearchResult result(PoiHit h, String note) => SearchResult(
+        kind: SearchKind.poi,
+        title: h.label,
+        subtitle: '${h.category.tag} · Note: ${noteSnippet(note, needle)}',
+        lat: h.lat,
+        lon: h.lon,
+        hit: h,
+      );
+  Map<String, String> matching(PoiCategory c) => {
+        for (final e in notes.notesFor(c).entries)
+          if (foldText(e.value).contains(needle)) e.key: e.value,
+      };
+  for (final e in tables.entries) {
+    if (out.length >= cap) break;
+    final m = matching(e.key);
+    if (m.isEmpty) continue;
+    final t = e.value;
+    for (final r in t.rowsWithRefsIgnoreCase(m.keys.toSet())) {
+      final row = t.row(r);
+      final h = PoiHit.ref(e.key, row, row.lat, row.lon);
+      final note = m[poiRefId(row.ref)];
+      if (note == null || !seen.add(_hitKey(h))) continue;
+      out.add(result(h, note));
+      if (out.length >= cap) break;
+    }
+  }
+  for (final e in cities.entries) {
+    if (out.length >= cap) break;
+    final m = matching(e.key);
+    if (m.isEmpty) continue;
+    final byId = _cityIds[e.value] ??= {
+      for (var i = e.value.length - 1; i >= 0; i--) poiPlaceId(e.value[i].name, e.value[i].lat, e.value[i].lon): i,
+    };
+    for (final n in m.entries) {
+      final i = byId[n.key];
+      if (i == null) continue;
+      final c = e.value[i];
+      final h = PoiHit.city(e.key, c, c.lat, c.lon);
+      if (!seen.add(_hitKey(h))) continue;
+      out.add(result(h, n.value));
+      if (out.length >= cap) break;
+    }
+  }
+  return out;
+}
+
+final _cityIds = Expando<Map<String, int>>('plannerCityIds');
+
+/// One-line excerpt of [note] around the first match of [needle] (folded),
+/// with "…" where it is cut.
+String noteSnippet(String note, String needle, {int before = 20, int after = 50}) {
+  final flat = note.replaceAll(RegExp(r'\s+'), ' ').trim();
+  var at = foldText(flat).indexOf(needle);
+  if (at < 0 || at > flat.length) at = 0; // folding may change the length (rare)
+  final from = at > before ? at - before : 0;
+  final to = at + needle.length + after < flat.length ? at + needle.length + after : flat.length;
+  return '${from > 0 ? '…' : ''}${flat.substring(from, to)}${to < flat.length ? '…' : ''}';
 }
 
 bool _eqAt(String k, int from, int to, String needle) =>

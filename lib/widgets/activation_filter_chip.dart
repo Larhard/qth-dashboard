@@ -67,3 +67,42 @@ class ActivationFilterChip extends StatelessWidget {
     );
   }
 }
+
+/// The phone's "★ Favourites" toggle chip, next to [ActivationFilterChip]
+/// (map screen and Nearby list): on = only favourites are shown (combined
+/// with the "Show" filter). Persisted and shared
+/// ([ActivationService.setFavouritesOnly]); callers rebuild on
+/// [ActivationService.revision].
+class FavouritesFilterChip extends StatelessWidget {
+  final bool dayMode;
+
+  /// Defaults to [ActivationService.instance].
+  final ActivationService? service;
+
+  const FavouritesFilterChip({super.key, required this.dayMode, this.service});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final svc = service ?? ActivationService.instance;
+    final on = svc.favouritesOnly;
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: Tooltip(
+        message: on ? 'Showing favourites only' : 'Show favourites only',
+        child: FilterChip(
+          key: const ValueKey('favouritesOnlyChip'),
+          avatar: Icon(on ? Icons.star : Icons.star_border, size: 16, color: on ? p.textPrimary : p.textDim),
+          label: Text('Favourites',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: on ? p.textPrimary : p.textDim)),
+          selected: on,
+          showCheckmark: false,
+          onSelected: svc.setFavouritesOnly, // revision → callers rebuild
+          selectedColor: p.tileBg,
+          backgroundColor: p.tileBg,
+          side: BorderSide(color: on ? p.textSecondary : p.divider),
+        ),
+      ),
+    );
+  }
+}

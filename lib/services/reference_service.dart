@@ -6,6 +6,7 @@ import 'package:get_storage/get_storage.dart';
 
 import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
+import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
 import 'ref_storage.dart';
 
@@ -43,12 +44,19 @@ abstract interface class RefTableLoader {
 /// in a background isolate (on web, where there are none, in short time slices),
 /// so the UI never janks on SOTA's ~170k rows. Only the
 /// tables in use stay in memory (see [retainOnly]).
+///
+/// Amenity categories (playgrounds) load the same way from
+/// `assets/refs/<id>.tsv`; they have no "Update" download. Categories that
+/// [PoiCategory.supportsPacks] can additionally have downloaded POI packs
+/// installed ([installPack], phone only): the bundled file and every
+/// installed pack are merged into ONE table (see `refdata/poi_pack.dart`).
 class ReferenceService implements RefTableLoader {
   ReferenceService._();
   static final instance = ReferenceService._();
 
   static final _store = GetStorage();
   static String _metaKey(PoiCategory c) => 'refmeta_${c.id}';
+  static String _packsKey(PoiCategory c) => 'poipacks_${c.id}';
 
   final Map<PoiCategory, RefInfo> _bundled = {};
   final Map<PoiCategory, RefTable> _tables = {};
@@ -63,7 +71,7 @@ class ReferenceService implements RefTableLoader {
     try {
       final m = jsonDecode(await rootBundle.loadString('assets/refs/manifest.json'));
       final cats = (m['categories'] as Map?) ?? const {};
-      for (final c in PoiCategory.references) {
+      for (final c in PoiCategory.tableBacked) {
         final e = cats[c.id];
         if (e is! Map) continue;
         final date = DateTime.tryParse('${e['date']}');
@@ -78,6 +86,7 @@ class ReferenceService implements RefTableLoader {
 
   RefInfo? _downloaded(PoiCategory c) {
     if (_storage == null) return null; // web: bundled lists only
+    if (!c.isReference) return _packsInfo(c);
     final m = _store.read<Map>(_metaKey(c));
     if (m == null) return null;
     final date = DateTime.tryParse('${m['date']}');
@@ -86,7 +95,15 @@ class ReferenceService implements RefTableLoader {
   }
 
   /// The copy that will be used (newest of bundled vs downloaded), or null.
+  /// For a category with POI packs: the bundled file's date, and the count of
+  /// bundled + installed rows (origin "downloaded" when only packs exist).
   RefInfo? info(PoiCategory c) {
+    if (c.supportsPacks) {
+      final b = _bundled[c], p = _packsInfo(c);
+      if (p == null) return b;
+      if (b == null) return p;
+      return RefInfo(RefOrigin.bundled, b.date, b.count + p.count);
+    }
     final b = _bundled[c], d = _downloaded(c);
     if (d == null) return b;
     if (b == null) return d;
@@ -119,7 +136,15 @@ class ReferenceService implements RefTableLoader {
       // Raw bytes → table in ONE background isolate: no UTF-8 decode of the
       // whole file and no copy of a 14 MB String between isolates.
       final RefTable table;
-      if (which.origin == RefOrigin.downloaded) {
+      final packs = installedPacks(c);
+      if (c.supportsPacks && packs.isNotEmpty && _storage != null) {
+        Uint8List? bundled;
+        if (_bundled[c] != null) {
+          final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
+          bundled = bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
+        }
+        table = await _storage!.loadMerged(bundled, [for (final p in packs) p.id]);
+      } else if (which.origin == RefOrigin.downloaded) {
         table = await _storage!.load(c.id);
       } else {
         final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
@@ -134,7 +159,7 @@ class ReferenceService implements RefTableLoader {
       return table;
     } catch (_) {
       // A broken download must not hide the bundled copy: drop it and retry once.
-      if (which.origin == RefOrigin.downloaded) {
+      if (which.origin == RefOrigin.downloaded && c.isReference) {
         await deleteDownloaded(c);
         return _bundled[c] == null ? null : _load(c);
       }
@@ -173,5 +198,70 @@ class ReferenceService implements RefTableLoader {
     await _storage?.delete(c.id);
     _tables.remove(c);
     revision.value++;
+  }
+
+  // ── POI packs ──────────────────────────────────────────────────────────────
+
+  /// Packs installed for [c] (empty on web and for categories without packs).
+  List<InstalledPoiPack> installedPacks(PoiCategory c) {
+    if (!c.supportsPacks || _storage == null) return const [];
+    final raw = _store.read<List>(_packsKey(c)) ?? const [];
+    return [
+      for (final e in raw)
+        if (InstalledPoiPack.fromJson(e) case final p? when p.categoryId == c.id) p,
+    ];
+  }
+
+  bool isPackInstalled(PoiCategory c, String packId) => installedPacks(c).any((p) => p.id == packId);
+
+  RefInfo? _packsInfo(PoiCategory c) {
+    final packs = installedPacks(c);
+    if (packs.isEmpty) return null;
+    var newest = packs.first.date;
+    var count = 0;
+    for (final p in packs) {
+      count += p.count;
+      if (p.date.isAfter(newest)) newest = p.date;
+    }
+    return RefInfo(RefOrigin.downloaded, newest, count);
+  }
+
+  /// Installs a downloaded, checksum-verified pack file (`.tsv.gz` or `.tsv`)
+  /// for [c] under the catalogue id [packId] (replacing an older version of
+  /// the same pack). The file is validated (header category must be [c]) and
+  /// copied into app storage; [sourcePath] can be deleted afterwards. The
+  /// merged table is rebuilt on next use. Throws [FormatException] for a file
+  /// that isn't a pack of [c], [StateError] where packs aren't supported.
+  Future<InstalledPoiPack> installPack(PoiCategory c, String packId, String sourcePath) async {
+    if (!c.supportsPacks) throw StateError('${c.id} has no POI packs');
+    final storage = _storage ?? (throw StateError('storage unavailable'));
+    final h = await storage.installPack(c.id, packId, sourcePath);
+    final pack = InstalledPoiPack(
+        id: packId, categoryId: c.id, date: h.date, count: h.count, bytes: await storage.packBytes(packId));
+    await _store.write(_packsKey(c), [
+      for (final p in installedPacks(c))
+        if (p.id != packId) p.toJson(),
+      pack.toJson(),
+    ]);
+    _invalidate(c);
+    return pack;
+  }
+
+  /// Removes an installed pack (its file and record).
+  Future<void> removePack(PoiCategory c, String packId) async {
+    await _store.write(_packsKey(c), [
+      for (final p in installedPacks(c))
+        if (p.id != packId) p.toJson(),
+    ]);
+    await _storage?.deletePack(packId);
+    _invalidate(c);
+  }
+
+  /// Drops [c]'s table so the next [load] merges the current packs; reloads
+  /// right away if the table was in use.
+  void _invalidate(PoiCategory c) {
+    final wasLoaded = _tables.remove(c) != null;
+    revision.value++;
+    if (wasLoaded) load(c);
   }
 }

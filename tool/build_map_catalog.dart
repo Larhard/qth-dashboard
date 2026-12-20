@@ -7,7 +7,12 @@
 //       [--catalog dist/offline-maps/release/catalog.json]
 //       [--regions scripts/offline_maps/regions.json]
 //       [--base-url https://github.com/Larhard/qth-dashboard/releases/download/offline-maps]
+//   dart tool/build_map_catalog.dart --poi-pack dist/poi-packs/playground-north-america.package.json
+//       [--catalog dist/offline-maps/release/catalog.json] [--base-url URL]
 //   dart tool/build_map_catalog.dart --check dist/offline-maps/release/catalog.json
+//
+// --poi-pack adds / updates a POI pack (written by tool/fetch_playgrounds.dart)
+// under the catalogue's "poiPacks" key — see docs/playgrounds.md.
 //
 // Runs on a plain Dart VM without `pub get` (the package scripts fall back to
 // the `dart` Docker image): only dart: imports plus a RELATIVE import of the
@@ -28,8 +33,13 @@ void main(List<String> argv) {
       _check(args['check']!);
       return;
     }
+    final poiPath = args['poi-pack'];
+    if (poiPath != null) {
+      _addPoiPack(poiPath, args);
+      return;
+    }
     final packagePath = args['package'];
-    if (packagePath == null) _usage('missing --package');
+    if (packagePath == null) _usage('missing --package or --poi-pack');
     final catalogPath = args['catalog'] ?? '${File(packagePath).parent.path}/catalog.json';
     final regionsPath = args['regions'] ?? 'scripts/offline_maps/regions.json';
     final baseUrl = (args['base-url'] ?? defaultBaseUrl).replaceAll(RegExp(r'/+$'), '');
@@ -93,6 +103,40 @@ MapCatalogRegion buildRegion(Map<String, Object?> pkg, Map<String, Object?> defa
   return region;
 }
 
+void _addPoiPack(String pkgPath, Map<String, String> args) {
+  final catalogPath = args['catalog'] ?? 'dist/offline-maps/release/catalog.json';
+  final baseUrl = (args['base-url'] ?? defaultBaseUrl).replaceAll(RegExp(r'/+$'), '');
+  final pack = buildPoiPack(_readJson(pkgPath), baseUrl);
+  final catalogFile = File(catalogPath);
+  final old = catalogFile.existsSync() ? MapCatalog.parse(catalogFile.readAsStringSync()) : const MapCatalog();
+  final today = DateTime.now().toUtc().toIso8601String().substring(0, 10);
+  final updated = old.withPoiPack(pack, generated: today);
+  MapCatalog.parse(updated.encode()); // what we write is what the phone reads
+  catalogFile.parent.createSync(recursive: true);
+  catalogFile.writeAsStringSync(updated.encode());
+  stdout.writeln('${pack.id}: ${pack.count} POIs, ${formatMapBytes(pack.bytes)} (${pack.format}) → $catalogPath '
+      '(${updated.poiPacks.length} POI pack(s), ${updated.regions.length} region(s))');
+}
+
+/// Builds a catalogue POI-pack entry from the <id>.package.json written by
+/// tool/fetch_playgrounds.dart (part names become URLs under [baseUrl]).
+MapCatalogPoiPack buildPoiPack(Map<String, Object?> pkg, String baseUrl) {
+  final parts = (pkg['parts'] as List).cast<Map<String, Object?>>();
+  final json = <String, Object?>{
+    ...pkg,
+    'kind': pkg['kind'] ?? 'poi',
+    'parts': [
+      for (final p in parts)
+        {'url': '$baseUrl/${Uri.encodeComponent(p['name'] as String)}', 'bytes': p['bytes'], 'sha256': p['sha256']},
+    ],
+  };
+  final pack = MapCatalogPoiPack.fromJson(json);
+  if (!pack.partsConsistent) {
+    throw FormatException('parts add up to ${pack.downloadBytes} bytes, file is ${pack.bytes}');
+  }
+  return pack;
+}
+
 Map<String, Object?> _regionDefaults(String regionsPath, String id) {
   final f = File(regionsPath);
   if (!f.existsSync()) return const {};
@@ -119,6 +163,11 @@ void _check(String path) {
         '${formatMapBytes(r.bytes)} · ${r.parts.length} part(s)${r.partsConsistent ? '' : ' · PART SIZES DO NOT ADD UP'}');
     if (!r.partsConsistent) exitCode = 1;
   }
+  for (final p in c.poiPacks) {
+    stdout.writeln('  poi ${p.id}: ${p.name} · ${p.category} · ${p.count} POIs · ${p.format} · '
+        '${formatMapBytes(p.bytes)} · ${p.parts.length} part(s)${p.partsConsistent ? '' : ' · PART SIZES DO NOT ADD UP'}');
+    if (!p.partsConsistent) exitCode = 1;
+  }
 }
 
 Map<String, Object?> _readJson(String path) =>
@@ -131,7 +180,7 @@ class _UsageError implements Exception {
 
 Never _usage(String msg) => throw _UsageError(msg);
 
-const _flags = {'package', 'catalog', 'regions', 'base-url', 'check'};
+const _flags = {'package', 'poi-pack', 'catalog', 'regions', 'base-url', 'check'};
 
 Map<String, String> _parse(List<String> argv) {
   final out = <String, String>{};
@@ -155,4 +204,5 @@ Map<String, String> _parse(List<String> argv) {
 const _help = '''
 usage: dart tool/build_map_catalog.dart --package <id>.package.json
          [--catalog catalog.json] [--regions scripts/offline_maps/regions.json] [--base-url URL]
+       dart tool/build_map_catalog.dart --poi-pack playground-<id>.package.json [--catalog catalog.json] [--base-url URL]
        dart tool/build_map_catalog.dart --check catalog.json''';

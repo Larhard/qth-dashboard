@@ -7,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart' show MapController;
 import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
 import '../map/basemap_layer.dart';
+import '../map/map_tiles.dart' show attributionLinkFor;
 import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
@@ -34,8 +36,17 @@ class PlannerScreen extends StatefulWidget {
 
   /// Activation import / export file access (tests inject fakes).
   final PlannerActivationIo activationIo;
+
+  /// Opens an external link (attribution → licence page); default: a new
+  /// browser tab via url_launcher.
+  final Future<bool> Function(Uri url)? openLink;
+
   const PlannerScreen(
-      {super.key, required this.controller, this.basemapStore, this.activationIo = const PlannerActivationIo()});
+      {super.key,
+      required this.controller,
+      this.basemapStore,
+      this.activationIo = const PlannerActivationIo(),
+      this.openLink});
 
   @override
   State<PlannerScreen> createState() => _PlannerScreenState();
@@ -151,6 +162,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
           tables[s.category] = s.table;
         case CityPoiSource():
           cities[s.category] = s.cities;
+        case FilteredPoiSource():
+          break; // the controller's sources are unfiltered
       }
     }
     final sw = Stopwatch()..start();
@@ -159,7 +172,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
       await prepareSearchKeys(t);
     }
     final tKeys = sw.elapsedMilliseconds;
-    final r = plannerSearch(q, tables: tables, cities: cities);
+    final r = plannerSearch(q, tables: tables, cities: cities, notes: _act.user);
     debugPrint('[planner] search "$q": ${r.length} results in ${sw.elapsedMilliseconds}ms '
         '(keys ${tKeys}ms)');
     return r;
@@ -232,9 +245,25 @@ class _PlannerScreenState extends State<PlannerScreen> {
     return ListenableBuilder(listenable: c, builder: (context, _) => _build(context));
   }
 
-  /// POIs of [cat] the activation filter hides (refs in the log — few; no table scan).
-  int _hiddenCount(PoiCategory cat) =>
-      !cat.isReference || _act.filter == ActivationFilter.all ? 0 : _act.hiddenRefs(cat).length;
+  /// POIs of [cat] the filters hide: the activation filter's refs (in the log
+  /// — few; no table scan), or with "Favourites only" everything but the
+  /// shown favourites (estimated from the stored ids).
+  int _hiddenCount(PoiCategory cat) {
+    final byDate = !cat.isReference || _act.filter == ActivationFilter.all
+        ? const <String>{}
+        : _act.hiddenRefs(cat);
+    if (!_act.favouritesOnly) return byDate.length;
+    final shown = _act.user.favouritesFor(cat).where((id) => !byDate.contains(id)).length;
+    final total = c.pointCount(cat);
+    return total > shown ? total - shown : 0;
+  }
+
+  /// Tap on the attribution line: the licence page of OSM-based tiles.
+  VoidCallback? _attributionTap() {
+    final url = attributionLinkFor(c.tiles.tiles.attribution);
+    if (url == null) return null;
+    return () => (widget.openLink ?? launcher.launchUrl)(url);
+  }
 
   Widget _build(BuildContext context) {
     final p = Palette.of(c.dayMode);
@@ -257,8 +286,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
             actions: [
               ValueListenableBuilder<int>(
                 valueListenable: _act.revision,
-                builder: (_, __, ___) => _ShowMenu(
-                    dayMode: c.dayMode, service: _act, compact: width < PlannerTuning.showLabelMinWidth),
+                builder: (_, __, ___) => Row(mainAxisSize: MainAxisSize.min, children: [
+                  _ShowMenu(dayMode: c.dayMode, service: _act, compact: width < PlannerTuning.showLabelMinWidth),
+                  _FavouritesToggle(dayMode: c.dayMode, service: _act),
+                ]),
               ),
               _TilesMenu(controller: c),
               IconButton(
@@ -335,7 +366,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   showBasemap: c.tiles.showBasemap,
                   basemapStore: widget.basemapStore,
                   poiSources: c.sources,
-                  activation: PoiActivation(log: _act.log, filter: _act.filter, revision: rev),
+                  onAttributionTap: _attributionTap(),
+                  activation: PoiActivation(
+                      log: _act.log,
+                      filter: _act.filter,
+                      user: _act.user,
+                      favouritesOnly: _act.favouritesOnly,
+                      revision: rev),
                   clusterCellPx: PlannerTuning.clusterCellPx,
                   nav: NavOverlay(waypoints: c.waypoints, target: c.active),
                   onTapPoi: _onTapPoi,
@@ -483,6 +520,26 @@ class _TilesMenu extends StatelessWidget {
           Icon(Icons.arrow_drop_down, color: p.textSecondary),
         ]),
       ),
+    );
+  }
+}
+
+/// "★ Favourites only" toggle next to "Show: …" (persisted in [ActivationService]).
+class _FavouritesToggle extends StatelessWidget {
+  final bool dayMode;
+  final ActivationService service;
+  const _FavouritesToggle({required this.dayMode, required this.service});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final on = service.favouritesOnly;
+    return IconButton(
+      key: const ValueKey('planner_favourites_only'),
+      tooltip: on ? 'Showing favourites only — click to show all' : 'Show favourites only',
+      isSelected: on,
+      icon: Icon(on ? Icons.star : Icons.star_border, color: on ? p.textPrimary : p.textSecondary),
+      onPressed: () => service.setFavouritesOnly(!on),
     );
   }
 }

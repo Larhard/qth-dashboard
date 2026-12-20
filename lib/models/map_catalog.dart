@@ -14,6 +14,11 @@
 //   so the app can say "update the app".
 // - A single-file region has one part whose url is the .mbtiles itself; parts
 //   are concatenated in order to reassemble the file.
+// - POI packs (downloadable point data such as playgrounds outside Europe) are
+//   listed under a separate top-level "poiPacks" key, entries of kind "poi"
+//   (see [MapCatalogPoiPack]). Apps that predate them ignore the key, so the
+//   catalogue stays format 1. A pack entry with an unknown kind or file
+//   format is skipped (a newer app may know it), never an error.
 
 import 'dart:convert';
 
@@ -222,13 +227,125 @@ class MapCatalogRegion {
       };
 }
 
+/// File formats of POI packs this code can install.
+const poiPackFormats = {'tsv', 'tsv.gz'};
+
+/// One downloadable POI pack: a normalized reference table (the app's
+/// `#qthrefs` TSV, usually gzip-compressed) for one POI category, merged on the
+/// phone with the bundled table of that category. Same download contract as a
+/// region: [parts] concatenated in order give the file whose SHA-256 is
+/// [sha256].
+class MapCatalogPoiPack {
+  /// Catalogue id, unique among packs, e.g. "playground-north-america".
+  final String id;
+  /// Entry kind — always "poi" for now.
+  final String kind;
+  /// POI category id the pack extends (e.g. "playground").
+  final String category;
+  final String name;
+  final String description;
+  final MapBounds bounds;
+  /// "tsv" or "tsv.gz" ([poiPackFormats]).
+  final String format;
+  /// Number of rows (POIs) in the pack.
+  final int count;
+  final String attribution;
+  final String license;
+  final String updated;
+  final int bytes;
+  final String sha256;
+  final List<MapCatalogPart> parts;
+
+  const MapCatalogPoiPack({
+    required this.id,
+    this.kind = 'poi',
+    required this.category,
+    required this.name,
+    this.description = '',
+    required this.bounds,
+    required this.format,
+    required this.count,
+    required this.attribution,
+    this.license = '',
+    this.updated = '',
+    required this.bytes,
+    required this.sha256,
+    required this.parts,
+  });
+
+  bool get isSplit => parts.length > 1;
+  int get downloadBytes => parts.fold(0, (a, p) => a + p.bytes);
+  bool get partsConsistent => downloadBytes == bytes;
+
+  /// Suggested local file name of the downloaded pack.
+  String get fileName => format == 'tsv.gz' ? '$id.tsv.gz' : '$id.tsv';
+
+  /// True for an entry this code can use (kind "poi", known file format).
+  static bool isSupported(Map<String, Object?> j) =>
+      (j['kind'] ?? 'poi') == 'poi' && poiPackFormats.contains('${j['format'] ?? ''}'.toLowerCase());
+
+  factory MapCatalogPoiPack.fromJson(Map<String, Object?> j) {
+    final id = _str(j, 'id');
+    final kind = j['kind'] is String ? j['kind'] as String : 'poi';
+    if (kind != 'poi') throw MapCatalogParseException('pack $id: unsupported kind "$kind"');
+    final partsRaw = j['parts'];
+    if (partsRaw is! List || partsRaw.isEmpty) {
+      throw MapCatalogParseException('pack $id: parts must be a non-empty list');
+    }
+    final format = _str(j, 'format').toLowerCase();
+    if (!poiPackFormats.contains(format)) {
+      throw MapCatalogParseException('pack $id: unsupported format "$format"');
+    }
+    return MapCatalogPoiPack(
+      id: id,
+      kind: kind,
+      category: _str(j, 'category'),
+      name: _str(j, 'name'),
+      description: _optStr(j, 'description'),
+      bounds: MapBounds.parse(j['bounds']),
+      format: format,
+      count: _int(j, 'count'),
+      attribution: _str(j, 'attribution'),
+      license: _optStr(j, 'license'),
+      updated: _optStr(j, 'updated'),
+      bytes: _int(j, 'bytes'),
+      sha256: _sha(j, 'sha256'),
+      parts: [
+        for (final p in partsRaw)
+          if (p is Map) MapCatalogPart.fromJson(p.cast<String, Object?>())
+          else throw MapCatalogParseException('pack $id: part must be an object'),
+      ],
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'kind': kind,
+        'category': category,
+        'name': name,
+        'description': description,
+        'bounds': bounds.toJson(),
+        'format': format,
+        'count': count,
+        'attribution': attribution,
+        'license': license,
+        'updated': updated,
+        'bytes': bytes,
+        'sha256': sha256,
+        'parts': [for (final p in parts) p.toJson()],
+      };
+}
+
 /// The whole catalogue.
 class MapCatalog {
   final int format;
   final String generated;
   final List<MapCatalogRegion> regions;
+  /// Downloadable POI packs (top-level "poiPacks"; absent in older catalogues).
+  final List<MapCatalogPoiPack> poiPacks;
 
-  const MapCatalog({this.format = mapCatalogFormat, this.generated = '', this.regions = const []});
+  const MapCatalog(
+      {this.format = mapCatalogFormat, this.generated = '', this.regions = const [], this.poiPacks = const []});
 
   /// Parses catalogue JSON text. Throws [MapCatalogFormatException] for a
   /// newer major format and [MapCatalogParseException] for malformed input.
@@ -259,7 +376,42 @@ class MapCatalog {
       if (!seen.add(region.id)) throw MapCatalogParseException('duplicate region id ${region.id}');
       regions.add(region);
     }
-    return MapCatalog(format: major, generated: _optStr(j, 'generated'), regions: regions);
+    final packsRaw = j['poiPacks'] ?? const [];
+    if (packsRaw is! List) throw const MapCatalogParseException('"poiPacks" must be a list');
+    final packs = <MapCatalogPoiPack>[];
+    final seenPacks = <String>{};
+    for (final p in packsRaw) {
+      if (p is! Map) throw const MapCatalogParseException('POI pack must be an object');
+      final m = p.cast<String, Object?>();
+      if (!MapCatalogPoiPack.isSupported(m)) continue; // a newer kind / format
+      final pack = MapCatalogPoiPack.fromJson(m);
+      if (!seenPacks.add(pack.id)) throw MapCatalogParseException('duplicate POI pack id ${pack.id}');
+      packs.add(pack);
+    }
+    return MapCatalog(format: major, generated: _optStr(j, 'generated'), regions: regions, poiPacks: packs);
+  }
+
+  MapCatalogPoiPack? poiPack(String id) {
+    for (final p in poiPacks) {
+      if (p.id == id) return p;
+    }
+    return null;
+  }
+
+  /// Packs extending POI category [categoryId].
+  List<MapCatalogPoiPack> poiPacksFor(String categoryId) =>
+      [for (final p in poiPacks) if (p.category == categoryId) p];
+
+  /// A copy with [pack] added, or replacing the pack with the same id.
+  MapCatalog withPoiPack(MapCatalogPoiPack pack, {String? generated}) {
+    final list = [...poiPacks];
+    final i = list.indexWhere((p) => p.id == pack.id);
+    if (i >= 0) {
+      list[i] = pack;
+    } else {
+      list.add(pack);
+    }
+    return MapCatalog(format: format, generated: generated ?? this.generated, regions: regions, poiPacks: list);
   }
 
   MapCatalogRegion? region(String id) {
@@ -282,13 +434,14 @@ class MapCatalog {
     } else {
       list.add(region);
     }
-    return MapCatalog(format: format, generated: generated ?? this.generated, regions: list);
+    return MapCatalog(format: format, generated: generated ?? this.generated, regions: list, poiPacks: poiPacks);
   }
 
   Map<String, Object?> toJson() => {
         'format': format,
         'generated': generated,
         'regions': [for (final r in regions) r.toJson()],
+        if (poiPacks.isNotEmpty) 'poiPacks': [for (final p in poiPacks) p.toJson()],
       };
 
   /// Pretty JSON with a trailing newline (stable diffs).
