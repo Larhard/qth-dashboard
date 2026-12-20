@@ -221,3 +221,10 @@ Hosted as a release asset under the fixed tag `offline-maps`:
   ODbL: TSV likely a derivative database → publish it under ODbL (share-alike), credit "© OpenStreetMap contributors".
   Overpass public instances discourage app backends (fair use ~10k req/day); CORS * works. Labels: "Playground"
   + distance (+ age hints), name only if tagged. "Within X m" wording (no vertical zone logic).
+- **User decisions (2026-12-20):** playgrounds for **all of Europe built in** (APK + web planner; accept
+  ~+14–30 MB, keep it compact); **private hidden by default with a toggle** (shown marked "restricted");
+  **online fallback button** "Find playgrounds around me online" (Overpass, explicit tap, small bbox,
+  unique User-Agent, no retry loops, results cached locally, friendly error when busy).
+  Build-time extraction: no single download > 5 GB without asking the user (europe-latest.osm.pbf is ~30 GB);
+  prefer per-country Overpass `out center` queries with polite pacing in a tool (like tool/fetch_refs.dart)
+  or per-country Geofabrik extracts via osmium in Docker — implementer measures and chooses.
