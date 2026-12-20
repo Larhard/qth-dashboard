@@ -21,6 +21,10 @@ $content -match '(?m)^version:\s*(\d+\.\d+\.\d+)\+(\d+)' | Out-Null
 $ver = $Matches[1]; $bld = $Matches[2]
 
 # 3. Build the release APK.
+# Native tools (dart, flutter) print progress on stderr; with 'Stop' Windows
+# PowerShell 5.1 turns that into a terminating error when output is redirected.
+# From here on only exit codes ($LASTEXITCODE) decide success.
+$ErrorActionPreference = 'Continue'
 Push-Location $root
 try {
     # Refresh the bundled ham-radio reference lists (best effort: on failure the
@@ -42,7 +46,7 @@ try {
     $dist = Join-Path $root 'dist'
     if (-not (Test-Path $dist)) { New-Item -ItemType Directory $dist | Out-Null }
     $out = Join-Path $dist "qth_dashboard-v$ver+$bld.apk"
-    Copy-Item 'build\app\outputs\flutter-apk\app-release.apk' $out -Force
+    Copy-Item 'build\app\outputs\flutter-apk\app-release.apk' $out -Force -ErrorAction Stop
     Write-Host "`nRelease ready: $out"
 }
 finally { Pop-Location }
