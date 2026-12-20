@@ -639,6 +639,7 @@ data is sent anywhere. Waypoints and activations stay on the device.
 | `assets/cities_detailed.tsv` | No (gitignored) | CC BY 4.0 | GeoNames via `fetch_cities.py` |
 | `assets/ports.tsv` | No (gitignored) | PD + CC BY 4.0 + ODbL* | NGA WPI + GeoNames + OSM via `fetch_ports.py` |
 | `assets/refs/*.tsv` | No (gitignored) | Program terms — see below | 17 programs via `fetch_refs` (sources in `lib/config/ref_sources.dart`) |
+| `assets/refs/playground.tsv` + POI packs `playground-<region>.tsv.gz` | No (gitignored) / release or server | ODbL 1.0 — Derived Database, share-alike | OpenStreetMap via `tool/fetch_playgrounds.dart` — see [docs/playgrounds.md](docs/playgrounds.md) |
 | `assets/basemap/*.bin` | Yes | Public domain | Natural Earth via `tool/fetch_basemap.dart` |
 | Online map tiles (shown; brief capped HTTP cache, no bulk download) | — | © OpenStreetMap contributors (ODbL); OpenTopoMap CC BY-SA (SRTM) | tile.openstreetmap.org, tile.opentopomap.org |
 | Polish aerial photo (online / small-area download) | — | "Źródło: Geoportal.gov.pl (GUGiK)", no access restrictions | GUGiK orthophoto WMTS |
@@ -661,7 +662,7 @@ copyright and forbid commercial use without agreement. ARLHS states
 Beaches On The Air (no public list) and ILLW (no reliable coordinates) are
 not included; ARLHS entries show their ILLW numbers.
 
-All data notices (GeoNames, NGA, OpenStreetMap, Natural Earth, OpenTopoMap,
+All data notices (GeoNames, NGA, OpenStreetMap incl. playgrounds, Natural Earth, OpenTopoMap,
 GUGiK, Copernicus DEM, every ham program) are on the in-app licences page
 (About → Open Source Licences), from `lib/config/data_licences.dart`.
 

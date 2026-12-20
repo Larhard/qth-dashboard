@@ -340,8 +340,12 @@ should fit one of these rather than invent a new structure:
     cached briefly per HTTP headers (capped), never prefetched or downloaded
     in bulk (tile usage policies forbid bulk download);
   - **explicit user actions**: reference-list *Update* (`RefUpdater`),
-    offline-map catalogue fetch, region / link / aerial-photo download
-    (`MapDownloadService`, resumable, one at a time).
+    offline-map catalogue fetch, region / link / aerial-photo / POI-pack
+    download (`MapDownloadService`, resumable, one at a time; pack updates
+    are only checked when the user refreshes the catalogue), and "Find
+    playgrounds around me online" (`PlaygroundOnline`: sends a box around
+    the user's position to public Overpass instances — endpoints in
+    `PlaygroundTuning` — answers cached on the device).
   There is **no background network**: no sync, telemetry, automatic check or
   download that the user did not start. The built-in basemap is always drawn
   under online tiles, so a lost connection never leaves an empty map.

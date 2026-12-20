@@ -104,7 +104,9 @@ tool/fetch_playgrounds.dart:
   playground-<region>.tsv.gz  — downloadable POI packs for the rest of
                                 the world (offline-map catalogue);
 and, on an explicit tap, looked up online around the user's position via
-the Overpass API (https://overpass-api.de), cached on the device.
+public Overpass API instances (https://overpass-api.de, falling back to
+https://overpass.private.coffee) — they receive a box around the user's
+position — and cached on the device.
 
 These files are a Derived Database of OpenStreetMap and are made available
 under the ODbL 1.0 (share-alike): you may copy, distribute and adapt them

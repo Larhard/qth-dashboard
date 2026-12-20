@@ -89,6 +89,30 @@ Attribution notice (included at app runtime):
   "Port data includes information from © OpenStreetMap contributors (ODbL)."
 
 
+4a. OpenStreetMap — Playgrounds
+────────────────────────────────
+Source:   OpenStreetMap contributors <https://www.openstreetmap.org>
+          Retrieved via public Overpass API instances and Geofabrik extracts
+Licence:  Open Database Licence 1.0 (ODbL)
+          <https://opendatacommons.org/licenses/odbl/1.0/>
+Files:    assets/refs/playground.tsv  (Europe; generated, bundled in the
+          APK and web planner, not committed)
+          playground-<region>.tsv.gz  (downloadable POI packs)
+Script:   tool/fetch_playgrounds.dart  (see docs/playgrounds.md)
+
+⚠️  ODbL Share-Alike notice
+These files are a Derived Database under the ODbL. Anyone who
+redistributes them (including inside an APK or the web planner) MUST make
+them available under the ODbL 1.0 and include the notice:
+      "Contains data from © OpenStreetMap contributors, available under the
+       Open Database Licence 1.0 (https://opendatacommons.org/licenses/odbl/)"
+The share-alike requirement applies to the database only, not to the
+application source code (MIT).
+
+Attribution notice (included at app runtime):
+  "Playground data © OpenStreetMap contributors (ODbL)."
+
+
 5. Flutter SDK and Dart Packages
 ──────────────────────────────────
 Flutter SDK                    BSD-3-Clause
