@@ -119,7 +119,7 @@ Future<void> importActivations(
       content: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 520),
         child: SingleChildScrollView(
-          child: Text('${file!.name}\n\n${r.summary()}', style: TextStyle(color: p.textSecondary, height: 1.4)),
+          child: Text('${file!.name}\n\n${r.summary(current: ActivationService.instance.user)}', style: TextStyle(color: p.textSecondary, height: 1.4)),
         ),
       ),
       actions: [
@@ -136,26 +136,30 @@ Future<void> importActivations(
   );
   if (ok != true) return;
   final added = await ActivationService.instance.merge(r.log);
-  snack(added == 0
-      ? 'Nothing new — every date was already stored.'
-      : 'Added $added activation date${added == 1 ? '' : 's'}.');
+  final user = r.user == null ? null : await ActivationService.instance.mergeUserData(r.user!);
+  snack(importResultText(added, user));
 }
 
-/// Saves all stored activations as the JSON backup (phone-compatible).
+/// Saves all stored activations, favourites and notes as the JSON backup
+/// (phone-compatible).
 Future<void> exportActivations({
   required PlannerActivationIo io,
   required void Function(String message) snack,
 }) async {
-  final log = ActivationService.instance.log;
-  if (log.isEmpty) {
-    snack('No activations to export.');
+  final svc = ActivationService.instance;
+  final log = svc.log, user = svc.user;
+  if (log.isEmpty && user.isEmpty) {
+    snack('No activations, favourites or notes to export.');
     return;
   }
   final name = activationExportFileName(io.now());
   try {
-    if (await io.save(log.encode(), name)) {
+    if (await io.save(svc.encodeBackup(), name)) {
       snack('Saved $name (${log.refCount} reference${log.refCount == 1 ? '' : 's'}, '
-          '${log.dateCount} date${log.dateCount == 1 ? '' : 's'}) — import it on the phone in Settings');
+          '${log.dateCount} date${log.dateCount == 1 ? '' : 's'}'
+          '${user.favouriteCount > 0 ? ', ${user.favouriteCount} favourite${user.favouriteCount == 1 ? '' : 's'}' : ''}'
+          '${user.noteCount > 0 ? ', ${user.noteCount} note${user.noteCount == 1 ? '' : 's'}' : ''}'
+          ') — import it on the phone in Settings');
     }
   } catch (e) {
     snack('Export failed — $e');

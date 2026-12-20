@@ -239,3 +239,9 @@ Hosted as a release asset under the fixed tag `offline-maps`:
   Range, CORS *, no-cache catalog, immutable versioned parts). deploy/ scripts (ssh/scp/rsync, no stored creds).
 - Catalogue URL: user-editable in the app (exists); default becomes a build-time `--dart-define QTH_CATALOG_URL`
   (fallback: GitHub Releases URL). Relative part URLs (relative to catalog.json) wanted so pack sets can be mirrored.
+- **Updates for POI data (decided 2026-12-20):** packs + catalogue entries carry `updated`/version (also inside the file);
+  bundled Europe = baseline refreshed by release scripts; a newer installed pack for the same coverage replaces the
+  bundled table; update check only when the user refreshes the catalogue → "Update available (date)" → verified,
+  resumable, atomic replace; online-fallback cache shows age, expires for display after ~90 days; build tool does
+  incremental per-country refresh (one command, suggested quarterly). Ham references keep their existing in-app
+  "Update" (per-program sources, explicit tap).

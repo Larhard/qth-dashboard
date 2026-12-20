@@ -202,9 +202,12 @@ void main() {
           .resolve([llota], PoiActivation(log: lg, filter: ActivationFilter.never, revision: 1, today: today))
           .single;
       expect([for (var i = 0; i < never.effective.length; i++) never.effective.label(i)], ['llro-0157']);
-      expect(lastActivationIgnoreCase(lg, PoiCategory.llota, 'llro-0156'), DateTime(2026, 5, 1));
+      // The log itself is case-insensitive: one entry for both spellings.
+      expect(lg.lastActivation(PoiCategory.llota, 'llro-0156'), DateTime(2026, 5, 1));
       lg.add(PoiCategory.llota, 'llro-0156', DateTime(2026, 6, 1));
-      expect(lastActivationIgnoreCase(lg, PoiCategory.llota, 'llro-0156'), DateTime(2026, 6, 1));
+      expect(lg.lastActivation(PoiCategory.llota, 'llro-0156'), DateTime(2026, 6, 1));
+      expect(lg.datesFor(PoiCategory.llota, 'LLRO-0156'), [DateTime(2026, 5, 1), DateTime(2026, 6, 1)]);
+      expect(lg.refCount, 1);
     });
 
     test('nothing activated → sources untouched, no row scan', () {

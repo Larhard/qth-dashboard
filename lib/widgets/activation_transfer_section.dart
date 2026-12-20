@@ -121,7 +121,7 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
         title: Text(r.isEmpty ? 'Nothing to import' : 'Import activations?',
             style: TextStyle(color: _pal.textPrimary)),
         content: SingleChildScrollView(
-          child: Text(r.summary(), style: TextStyle(color: _pal.textSecondary, height: 1.4)),
+          child: Text(r.summary(current: _svc.user), style: TextStyle(color: _pal.textSecondary, height: 1.4)),
         ),
         actions: [
           TextButton(
@@ -136,21 +136,17 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
     );
     if (ok != true || !mounted) return;
     final added = await _svc.merge(r.log);
-    if (mounted) {
-      _snack(added == 0
-          ? 'Nothing new — every date was already stored.'
-          : 'Added $added activation date${added == 1 ? '' : 's'}.');
-    }
+    final user = r.user == null ? null : await _svc.mergeUserData(r.user!);
+    if (mounted) _snack(importResultText(added, user));
   }
 
   Future<void> _export() async {
-    final log = _svc.log;
-    if (log.isEmpty) {
-      _snack('No activations to export.');
+    if (_svc.log.isEmpty && _svc.user.isEmpty) {
+      _snack('No activations, favourites or notes to export.');
       return;
     }
     try {
-      await (widget.share ?? _shareFile)(activationExportFileName(_now()), log.encode());
+      await (widget.share ?? _shareFile)(activationExportFileName(_now()), _svc.encodeBackup());
     } catch (e) {
       if (mounted) _snack('Export failed — $e');
     }
@@ -222,7 +218,8 @@ class _ActivationTransferSectionState extends State<ActivationTransferSection> {
       ListTile(
         leading: Icon(Icons.ios_share, color: _pal.textSecondary),
         title: Text('Export backup…', style: TextStyle(color: _pal.textPrimary)),
-        subtitle: Text('JSON file — import it on another phone or in the web planner.', style: sub),
+        subtitle: Text('JSON file with activations, favourites and notes — import it on another phone '
+            'or in the web planner.', style: sub),
         onTap: _export,
       ),
       if (!log.isEmpty)

@@ -431,6 +431,23 @@ Known trade-offs of the chosen route:
   GeoPackages it opens, and inside Docker further connections then fail. The
   scripts turn this off with `qgis/walForSqlite3=false`, in `style.configure_qgis()`
   for every process. Keep that call if you write your own scripts.
+- **The map shows only hillshade, contours and peaks (no roads, forests,
+  water or trails).** This happened in the first `pl-mountains` run. The
+  Poland, Slovakia and Czechia extracts were downloaded on different days, so
+  they held different versions of the same border objects. `osmium merge`
+  kept both versions, GDAL stopped with "Non increasing node id", and the
+  error was swallowed. The pipeline now handles this:
+  - It removes duplicate versions after merging (`osmium time-filter`) and
+    checks that none remain.
+  - It treats any `ERROR` from ogr2ogr as fatal.
+  - It checks the feature count of every vector layer, including for cached
+    files, before rendering. The run stops if `points`, `lines` or
+    `multipolygons` is empty, or if contours or sea are empty when expected.
+  - The log prints `layers: points …, lines …, multipolygons …,
+    multilinestrings …`. Check it.
+- **`attribution` shows `�` instead of `©`.** The stored value is valid UTF-8
+  (`C2 A9`). The Windows console is decoding it in the wrong code page. Check
+  with `SELECT hex(value) FROM metadata WHERE name='attribution'`.
 - **Very slow on Windows.** Keep the cache in the Docker volume (the default),
   not in a bind-mounted folder.
 - **Docker isn't running.** Start Docker Desktop. On Linux, add your user to

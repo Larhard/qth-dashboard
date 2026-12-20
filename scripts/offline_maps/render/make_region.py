@@ -41,6 +41,7 @@ WATER_POLYGONS = 'https://osmdata.openstreetmap.de/download/water-polygons-split
 USER_AGENT = 'qth-dashboard-offline-maps/1 (map tile renderer; open data)'
 EARTH_HALF = 20037508.342789244
 TERRAIN_VERSION = 2  # bump when the terrain processing changes (invalidates the cache)
+CLIP_VERSION = 2     # bump when the OSM clip/merge changes (v2: dedupe object versions)
 
 # OSM objects the style uses (osmium tags-filter expressions). Everything else
 # is dropped before the slow GDAL conversion.
@@ -250,7 +251,7 @@ def clip_osm(extracts, bboxes, work, buffer_deg, max_zoom):
     # Buildings are drawn from z14 only; dropping them for overview files
     # (whole Poland ≈ 15 M buildings) saves most of the conversion time.
     filters = [f for f in TAG_FILTERS if max_zoom >= 14 or f != 'nwr/building']
-    key = json.dumps([bboxes, buffer_deg, filters])
+    key = json.dumps([bboxes, buffer_deg, filters, CLIP_VERSION])
     if up_to_date(out, *extracts) and os.path.exists(out + '.bbox') and open(out + '.bbox').read() == key:
         log('clip: up to date')
         return out
@@ -269,32 +270,80 @@ def clip_osm(extracts, bboxes, work, buffer_deg, max_zoom):
     if len(parts) == 1:
         os.replace(parts[0], out)
     else:
-        run(['osmium', 'merge', '--overwrite', '-o', out] + parts)
-        for p in parts:
+        # Extracts downloaded on different days can hold different versions
+        # of the same border object. `merge` keeps both, which GDAL rejects
+        # ("Non increasing node id") — that silently produced a map with no
+        # lines/areas. time-filter keeps only the newest version of each object.
+        merged = os.path.join(work, 'merged.osm.pbf')
+        run(['osmium', 'merge', '--overwrite', '-o', merged] + parts)
+        run(['osmium', 'time-filter', '--overwrite', '-o', out, merged])
+        for p in parts + [merged]:
             os.remove(p)
+    multi = subprocess.run(['osmium', 'fileinfo', '-e', '-g', 'data.multiple_versions', out],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    if multi != 'no':
+        raise SystemExit(f'{out} still has multiple versions of objects ({multi!r})')
     open(out + '.bbox', 'w').write(key)
     return out
+
+
+# Layers the style needs; a GeoPackage missing any of them is rejected.
+REQUIRED_LAYERS = ('points', 'lines', 'multipolygons')
+
+
+def gpkg_counts(path, layers):
+    """Feature count per layer (0 for a missing layer)."""
+    db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
+    try:
+        out = {}
+        for layer in layers:
+            try:
+                out[layer] = db.execute(f'SELECT COUNT(*) FROM "{layer}"').fetchone()[0]
+            except sqlite3.OperationalError:
+                out[layer] = 0
+        return out
+    finally:
+        db.close()
+
+
+def validate_osm_gpkg(path):
+    """Fail loudly instead of rendering a map with silently missing layers."""
+    counts = gpkg_counts(path, REQUIRED_LAYERS + ('multilinestrings',))
+    log('  layers: ' + ', '.join(f'{k} {v}' for k, v in counts.items()))
+    empty = [k for k in REQUIRED_LAYERS if counts[k] == 0]
+    if empty:
+        raise SystemExit(f'{path}: layer(s) {empty} are EMPTY — the OSM conversion failed. '
+                         f'Delete the file (or run with --refresh) after fixing the cause.')
+    if counts['multilinestrings'] == 0:
+        log('  WARNING: no route relations (hiking trails) in this area')
+    return counts
 
 
 def osm_to_gpkg(pbf, work):
     out = os.path.join(work, 'osm.gpkg')
     if up_to_date(out, pbf, os.path.join(HERE, 'osmconf.ini')):
         log('vectors: up to date')
+        validate_osm_gpkg(out)
         return out
     log('vectors: ogr2ogr OSM → GeoPackage (EPSG:3857)')
     tmp = out + '.tmp.gpkg'
     if os.path.exists(tmp):
         os.remove(tmp)
     env = dict(os.environ, OSM_CONFIG_FILE=os.path.join(HERE, 'osmconf.ini'), OSM_MAX_TMPFILE_SIZE='2000')
-    cmd = ['ogr2ogr', '-q', '-f', 'GPKG', '-t_srs', 'EPSG:3857', '-gt', '65536', '-skipfailures', tmp, pbf,
+    # No -skipfailures: with transaction groups it can silently drop whole
+    # batches of features. A real failure must stop the run.
+    cmd = ['ogr2ogr', '-q', '-f', 'GPKG', '-t_srs', 'EPSG:3857', '-gt', '65536', tmp, pbf,
            'points', 'lines', 'multipolygons', 'multilinestrings']
     log('  $ ' + ' '.join(cmd))
     r = subprocess.run(cmd, env=env, stderr=subprocess.PIPE, text=True)
-    warnings = [l for l in r.stderr.splitlines() if l.strip()]
+    lines = [l for l in r.stderr.splitlines() if l.strip()]
+    errors = [l for l in lines if l.startswith('ERROR')]
+    warnings = [l for l in lines if not l.startswith('ERROR')]
     if warnings:  # broken OSM rings etc. are normal at this scale; summarise
         log(f'  ogr2ogr: {len(warnings)} warning line(s), e.g. {warnings[0][:120]}')
-    if r.returncode != 0:
-        raise SystemExit('ogr2ogr failed:\n' + '\n'.join(warnings[-20:]))
+    if r.returncode != 0 or errors:
+        raise SystemExit('ogr2ogr failed (output discarded):\n' + '\n'.join((errors or lines)[-20:]))
+    validate_osm_gpkg(tmp)
     os.replace(tmp, out)
     return out
 
@@ -567,6 +616,10 @@ def main():
                            cfg['bufferDeg'])
     timings['terrain'] = time.time() - t
 
+    if contours and gpkg_counts(contours, ('contours',))['contours'] == 0:
+        raise SystemExit(f'{contours}: no contour lines — terrain step failed')
+    if sea and gpkg_counts(sea, ('sea',))['sea'] == 0:
+        raise SystemExit(f'{sea}: no sea polygons — sea step failed')
     sources = {'osm': gpkg, 'sea': sea, 'hillshade': hs, 'contours': contours,
                'contourInterval': cfg['contourInterval']}
     # Assemble in the work dir (fast container filesystem), copy out once:

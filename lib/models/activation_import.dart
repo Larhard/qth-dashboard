@@ -1,5 +1,6 @@
 /// Importing activation history: ADIF logs (activator side) and the app's own
-/// JSON backup ([ActivationLog.toJson]).
+/// JSON backup ([ActivationLog.toJson]; format 2 also carries favourites and
+/// notes, [PoiUserData]).
 ///
 /// Pure Dart (no Flutter, no dart:io) — shared by the phone Settings screen
 /// and the web planner. Two stages so the heavy part can run in an isolate:
@@ -28,6 +29,7 @@ import 'dart:convert';
 
 import 'activation_log.dart';
 import 'poi_category.dart';
+import 'poi_user_data.dart';
 
 enum ActivationImportFormat {
   adif('ADIF log'),
@@ -74,10 +76,14 @@ class ActivationImportScan {
   /// False for the app's own backup: its refs are restored as they are.
   final bool checkRefs;
 
+  /// Favourites and notes (backup format 2); null for ADIF / format 1.
+  final PoiUserData? user;
+
   const ActivationImportScan({
     required this.format,
     required this.log,
     required this.records,
+    this.user,
     this.recordsWithoutRef = 0,
     this.futureDropped = 0,
     this.warnings = const [],
@@ -126,6 +132,9 @@ class ActivationImportResult {
   final int futureDropped;
   final List<String> warnings;
 
+  /// Favourites and notes to merge (backup format 2); null when none.
+  final PoiUserData? user;
+
   static const unknownSampleSize = 10;
 
   const ActivationImportResult({
@@ -140,18 +149,28 @@ class ActivationImportResult {
     required this.unknownRefCount,
     required this.futureDropped,
     required this.warnings,
+    this.user,
   });
 
-  bool get isEmpty => log.isEmpty;
+  bool get isEmpty => log.isEmpty && (user?.isEmpty ?? true);
 
-  /// The preview text (one paragraph per line).
-  String summary() {
+  /// The preview text (one paragraph per line). With [current] (the stored
+  /// favourites / notes) it says how many favourites are new and how many
+  /// notes would be added or change.
+  String summary({PoiUserData? current}) {
     final lines = <String>[];
     final programs = perProgram.entries.map((e) => '${e.key.tag} ${_n(e.value)}').join(', ');
     final what = '${_n(activationDays)} activation day${activationDays == 1 ? '' : 's'} on '
         '${_n(refs)} reference${refs == 1 ? '' : 's'}${programs.isEmpty ? '' : ' ($programs)'}';
+    final u = user;
+    final hasUser = u != null && !u.isEmpty;
     if (format == ActivationImportFormat.json) {
-      lines.add(isEmpty ? 'The backup holds no activations.' : 'Backup: $what.');
+      if (isEmpty) {
+        lines.add('The backup holds no activations, favourites or notes.');
+      } else if (!log.isEmpty) {
+        lines.add('Backup: $what.');
+      }
+      if (hasUser) lines.add(userSummary(u, current));
     } else if (format == ActivationImportFormat.adif) {
       final qsos = '${_n(records)} QSO${records == 1 ? '' : 's'}';
       lines.add(isEmpty && unknownRefCount == 0
@@ -169,8 +188,30 @@ class ActivationImportResult {
     }
     lines.addAll(warnings);
     if (format == ActivationImportFormat.adif && !isEmpty) lines.add('Dates are UTC from the log.');
-    if (!isEmpty) lines.add('Importing only adds dates.');
+    if (!isEmpty) {
+      lines.add(hasUser
+          ? 'Importing only adds: no date, favourite or note is deleted.'
+          : 'Importing only adds dates.');
+    }
     return lines.join('\n');
+  }
+
+  /// "Favourites: 3 (2 new). Notes: 4 — 1 added, 1 would change (…)".
+  static String userSummary(PoiUserData u, PoiUserData? current) {
+    final st = current?.previewMerge(u);
+    final fav = u.favouriteCount, notes = u.noteCount;
+    final parts = <String>[];
+    if (fav > 0) {
+      parts.add('Favourites: ${_n(fav)}${st == null ? '' : ' (${_n(st.favouritesAdded)} new)'}.');
+    }
+    if (notes > 0) {
+      parts.add(st == null
+          ? 'Notes: ${_n(notes)}.'
+          : 'Notes: ${_n(notes)} — ${_n(st.notesAdded)} added, ${_n(st.notesChanged)} '
+              '${st.notesChanged == 1 ? 'note would change' : 'notes would change'}'
+              '${st.notesChanged > 0 ? ' (the imported text is added below yours)' : ''}.');
+    }
+    return parts.join(' ');
   }
 }
 
@@ -220,6 +261,7 @@ ActivationImportResult finishActivationImport(
     unknownRefCount: unknownCount,
     futureDropped: scan.futureDropped,
     warnings: warnings,
+    user: scan.user == null || scan.user!.isEmpty ? null : scan.user,
   );
 }
 
@@ -231,7 +273,8 @@ ActivationImportResult parseAdif(
 }) =>
     finishActivationImport(scanAdif(text, today: today), knownRef: knownRef);
 
-/// Reads the app's own backup (`{"format":1,"activations":[…]}`).
+/// Reads the app's own backup (`{"format":2,"activations":[…],"favourites":[…],"notes":[…]}`;
+/// format 1 has only `activations`).
 ActivationImportResult parseActivationJson(String text) => finishActivationImport(scanActivationJson(text));
 
 // ── JSON backup ──────────────────────────────────────────────────────────────
@@ -247,12 +290,14 @@ ActivationImportScan scanActivationJson(String text) {
   }
   try {
     final log = ActivationLog.fromJson(json);
-    final list = (json as Map)['activations'];
+    final m = json as Map;
+    final list = m['activations'];
     return ActivationImportScan(
       format: ActivationImportFormat.json,
       log: log,
       records: list is List ? list.length : 0,
       checkRefs: false,
+      user: PoiUserData.fromJson(m['favourites'], m['notes']),
     );
   } on FormatException catch (e) {
     return bad(e.message);
@@ -470,6 +515,24 @@ bool _tagFollows(String text, int p) {
 }
 
 String _n(int n) => n.toString().replaceAllMapped(RegExp(r'\B(?=(\d{3})+(?!\d))'), (_) => ',');
+
+/// Snack text after an import: [addedDates] new activation dates, plus what
+/// [user] (merge of favourites / notes, null when the file had none) changed.
+String importResultText(int addedDates, PoiUserMergeStats? user) {
+  final parts = <String>[
+    if (addedDates > 0) '$addedDates activation date${addedDates == 1 ? '' : 's'}',
+    if (user != null && user.favouritesAdded > 0)
+      '${user.favouritesAdded} favourite${user.favouritesAdded == 1 ? '' : 's'}',
+    if (user != null && user.notesAdded > 0) '${user.notesAdded} note${user.notesAdded == 1 ? '' : 's'}',
+  ];
+  final changed = user?.notesChanged ?? 0;
+  if (parts.isEmpty && changed == 0) {
+    return user == null ? 'Nothing new — every date was already stored.' : 'Nothing new — everything was already stored.';
+  }
+  final added = parts.isEmpty ? '' : 'Added ${parts.join(', ')}';
+  final upd = changed == 0 ? '' : '$changed note${changed == 1 ? '' : 's'} updated';
+  return '${[added, upd].where((x) => x.isNotEmpty).join('; ')}.';
+}
 
 /// Backup file name for [now]: `qth_activations_YYYYMMDD.json`.
 String activationExportFileName(DateTime now) =>
