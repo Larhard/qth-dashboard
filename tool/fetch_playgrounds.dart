@@ -827,7 +827,13 @@ class _Builder {
     req.headers.contentType = ContentType('application', 'x-www-form-urlencoded', charset: 'utf-8');
     req.write('data=${Uri.encodeQueryComponent(query)}');
     final res = await req.close().timeout(timeout);
-    final body = await res.transform(utf8.decoder).join().timeout(timeout);
+    // Also fail when the answer stalls mid-transfer (e.g. a connection that
+    // died while the PC was suspended): no bytes for 5 minutes.
+    final body = await res
+        .timeout(const Duration(minutes: 5))
+        .transform(utf8.decoder)
+        .join()
+        .timeout(timeout);
     return (res.statusCode, body);
   }
 
