@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart' show CameraFit, LatLngBounds, MapCamera, MapController;
+import 'package:flutter_map/flutter_map.dart' show CameraFit, LatLngBounds, MapCamera, MapController, Marker, MarkerLayer;
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
@@ -19,10 +19,13 @@ import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
 import '../map/zone_geometry.dart' show distanceToRegionM;
+import '../models/city.dart';
 import '../models/pinned_zone.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
+import '../refdata/poi_search.dart';
+import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
 import '../services/activation_zone_service.dart';
 import '../services/anchor_service.dart';
@@ -42,6 +45,7 @@ import '../utils/formatting.dart';
 import '../utils/geo_utils.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/city_detail_sheet.dart';
+import '../widgets/map_search_panel.dart';
 import '../widgets/pinned_zones_ui.dart';
 import '../widgets/ref_detail_sheet.dart';
 import 'offline_maps_screen.dart';
@@ -191,6 +195,11 @@ class ServicePoiData implements MapPoiData {
 /// restricted access are left out unless the "Private" chip is on. Tapping an
 /// OpenStreetMap-based attribution opens the OSM copyright page.
 ///
+/// Search (app bar): reference code, name, note text, coordinates or a
+/// Maidenhead locator over the categories loaded on the map — the shared
+/// pure-Dart search of the web planner ([poiSearch]), run on the keyboard's
+/// Search action only, fully offline. Back closes the search first.
+///
 /// Pops with `true` when a navigation target was picked, so the Waypoints
 /// screen closes too and the dashboard refreshes.
 ///
@@ -278,6 +287,17 @@ class _MapScreenState extends State<MapScreen> {
   late final ZoneOverlapFinder _finder = widget.overlapFinder ?? ZoneOverlapFinder(service: widget.zoneService);
   bool _finding = false;
 
+  // Search (S20): open = the app bar shows the field; [_results] null = none yet.
+  bool _searchOpen = false;
+  bool _searching = false;
+  List<SearchResult>? _results;
+  int _searchGen = 0; // bumped on close / new search: a late answer is dropped
+  final _searchText = TextEditingController();
+  final _searchFocus = FocusNode();
+
+  /// Marker of a picked coordinate / locator result (until the next search).
+  LatLng? _searchMark;
+
   late final LatLng _initialCenter;
   late final double _initialZoom;
 
@@ -327,6 +347,8 @@ class _MapScreenState extends State<MapScreen> {
     _pins.removeListener(_onPins);
     _controller.dispose();
     _zone.dispose();
+    _searchText.dispose();
+    _searchFocus.dispose();
     super.dispose();
   }
 
@@ -872,6 +894,183 @@ class _MapScreenState extends State<MapScreen> {
     _snack('Waypoint "${w.name}" added');
   }
 
+  // ── Search ─────────────────────────────────────────────────────────────────
+
+  void _openSearch() {
+    setState(() {
+      _searchOpen = true;
+      _results = null;
+      _searchMark = null;
+    });
+    // The last query stays, selected, so typing replaces it.
+    _searchText.selection = TextSelection(baseOffset: 0, extentOffset: _searchText.text.length);
+    // Explicit focus (keyboard up): the map's own keyboard focus would win
+    // over the field's autofocus.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && _searchOpen) _searchFocus.requestFocus();
+    });
+  }
+
+  void _closeSearch() {
+    _searchGen++;
+    _searchFocus.unfocus();
+    setState(() {
+      _searchOpen = false;
+      _searching = false;
+      _results = null;
+    });
+  }
+
+  /// Runs on the keyboard's Search action only (never per keystroke), over the
+  /// categories shown and loaded — the same inputs as the web planner: the
+  /// unfiltered tables (the Show / rating chips do not hide results), the
+  /// user's notes, restricted playgrounds only with the "Private" chip on.
+  /// Both the first-time key build and the scan run in ~8 ms slices
+  /// ([poiSearchSliced]), so frames keep coming while e.g. the playground
+  /// table is indexed and scanned.
+  Future<void> _runSearch(String query) async {
+    final q = query.trim();
+    if (q.isEmpty) return;
+    final gen = ++_searchGen;
+    final tables = <PoiCategory, RefTable>{};
+    final cities = <PoiCategory, List<City>>{};
+    for (final c in PoiCategory.values) {
+      final s = _selected.contains(c) ? _sources[c] : null;
+      switch (s) {
+        case RefPoiSource():
+          tables[c] = s.table;
+        case RefSubsetPoiSource():
+          tables[c] = s.table;
+        case CityPoiSource():
+          cities[c] = s.cities;
+        case FilteredPoiSource() || null:
+          break;
+      }
+    }
+    setState(() {
+      _searching = true;
+      _results = null;
+    });
+    final sw = Stopwatch()..start();
+    final act = ActivationService.instance;
+    final r = await poiSearchSliced(q,
+        tables: tables,
+        cities: cities,
+        notes: act.user,
+        showRestricted: act.showRestricted,
+        cancelled: () => !mounted || gen != _searchGen);
+    if (!mounted || gen != _searchGen) return;
+    debugPrint('[map] search "$q": ${r.length} results in ${sw.elapsedMilliseconds}ms');
+    if (r.length == 1) {
+      _pickResult(r.first); // same as the planner: a single hit opens at once
+      return;
+    }
+    setState(() {
+      _searching = false;
+      _results = r;
+    });
+  }
+
+  /// Closes the search, moves the map to [r] (the planner's fly-to zoom; a
+  /// locator's zoom follows its precision) and opens the POI's sheet, or for
+  /// coordinates / locators drops a marker and offers Navigate / Add waypoint.
+  void _pickResult(SearchResult r) {
+    _closeSearch();
+    final at = LatLng(r.lat, r.lon);
+    setState(() {
+      _follow = false;
+      _searchMark = r.hit == null ? at : null;
+    });
+    try {
+      _controller.move(at, r.zoom);
+    } catch (_) {}
+    final h = r.hit;
+    if (h == null) {
+      _onSearchPoint(r);
+      return;
+    }
+    // The search's hit measures from itself; the sheet shows distance from us.
+    final p = _pos;
+    _onTapPoi(p == null
+        ? h
+        : h.isRef
+            ? PoiHit.ref(h.category, h.ref!, p.latitude, p.longitude)
+            : PoiHit.city(h.category, h.city!, p.latitude, p.longitude));
+  }
+
+  Future<void> _onSearchPoint(SearchResult r) async {
+    final p = _pos;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: _pal.sheetBg,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
+      builder: (sheetCtx) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(r.title,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: _pal.textPrimary)),
+            const SizedBox(height: 4),
+            Text(r.subtitle, style: TextStyle(fontSize: 14, color: _pal.textSecondary)),
+            Text('${formatLatF(r.lat, widget.coordFormat)}  ${formatLonF(r.lon, widget.coordFormat)}',
+                style: TextStyle(fontSize: 14, color: _pal.textSecondary)),
+            if (p != null)
+              Text(
+                  '${bearing(p.latitude, p.longitude, r.lat, r.lon).round()}°  ·  '
+                  '${formatDistanceUnit(haversineKm(p.latitude, p.longitude, r.lat, r.lon), widget.speedUnit)}',
+                  style: TextStyle(fontSize: 14, color: _pal.textDim)),
+            const SizedBox(height: 16),
+            Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 4, children: [
+              TextButton(
+                onPressed: () => Navigator.pop(sheetCtx),
+                child: Text('Close', style: TextStyle(color: _pal.textDim)),
+              ),
+              OutlinedButton.icon(
+                key: const ValueKey('mapSearchAddWaypoint'),
+                style: OutlinedButton.styleFrom(side: BorderSide(color: _pal.border)),
+                onPressed: () => Navigator.pop(sheetCtx, 'add'),
+                icon: Icon(Icons.add_location_alt_outlined, color: _pal.textSecondary),
+                label: Text('Add waypoint', style: TextStyle(color: _pal.textSecondary)),
+              ),
+              FilledButton.icon(
+                key: const ValueKey('mapSearchNavigate'),
+                style: _actionStyle,
+                onPressed: () => Navigator.pop(sheetCtx, 'go'),
+                icon: const Icon(Icons.navigation_outlined),
+                label: const Text('Navigate here'),
+              ),
+            ]),
+          ]),
+        ),
+      ),
+    );
+    if (!mounted) return;
+    if (action == 'go') {
+      _navigate(r.title, r.lat, r.lon);
+    } else if (action == 'add') {
+      await _onLongPress(LatLng(r.lat, r.lon)); // the same name dialog (confirm step)
+    }
+  }
+
+  Widget _searchField() => TextField(
+        key: const ValueKey('mapSearchField'),
+        controller: _searchText,
+        focusNode: _searchFocus,
+        autofocus: true,
+        textInputAction: TextInputAction.search,
+        style: TextStyle(color: _pal.textPrimary, fontSize: 16),
+        cursorColor: _pal.textPrimary,
+        decoration: InputDecoration(
+          isDense: true,
+          border: InputBorder.none,
+          hintText: 'Reference, name, note, lat lon, locator',
+          hintStyle: TextStyle(color: _pal.textDim, fontSize: 15),
+        ),
+        onSubmitted: _runSearch,
+      );
+
   // ── UI ─────────────────────────────────────────────────────────────────────
 
   /// The selected POI's zone, unless it is pinned and drawn already (a zone
@@ -961,13 +1160,39 @@ class _MapScreenState extends State<MapScreen> {
   @override
   Widget build(BuildContext context) {
     final loading = _loading.any(_selected.contains);
-    return Scaffold(
+    final pos = _pos;
+    return PopScope(
+      // Back closes the search first, then leaves the map.
+      canPop: !_searchOpen,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _searchOpen) _closeSearch();
+      },
+      child: Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
         iconTheme: IconThemeData(color: _pal.textDim),
-        title: Text('Map', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: _pal.textDim)),
-        actions: [_sourceMenu()],
+        title: _searchOpen
+            ? _searchField()
+            : Text('Map', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: _pal.textDim)),
+        actions: _searchOpen
+            ? [
+                IconButton(
+                  key: const ValueKey('mapSearchClose'),
+                  tooltip: 'Close search',
+                  icon: Icon(Icons.close, color: _pal.textDim),
+                  onPressed: _closeSearch,
+                ),
+              ]
+            : [
+                IconButton(
+                  key: const ValueKey('mapSearchButton'),
+                  tooltip: 'Search',
+                  icon: Icon(Icons.search, color: _pal.textDim),
+                  onPressed: _openSearch,
+                ),
+                _sourceMenu(),
+              ],
       ),
       body: Column(children: [
         if (_available.isNotEmpty) _filters(),
@@ -1010,6 +1235,18 @@ class _MapScreenState extends State<MapScreen> {
                 pinnedZones: _pins.visible ? _pins.shapes : const [],
                 commonArea: _pins.visible ? _pins.common.polygons : const [],
                 pinnedPoints: _pinnedPoints,
+                children: [
+                  if (_searchMark != null)
+                    MarkerLayer(markers: [
+                      Marker(
+                        point: _searchMark!,
+                        width: 40,
+                        height: 40,
+                        alignment: Alignment.topCenter, // the pin's tip on the point
+                        child: Icon(Icons.place, key: const ValueKey('mapSearchMarker'), size: 40, color: _pal.nav),
+                      ),
+                    ]),
+                ],
               ),
               ),
             ),
@@ -1056,9 +1293,29 @@ class _MapScreenState extends State<MapScreen> {
                 ),
               ]),
             ),
+            if (_searchOpen && (_searching || _results != null))
+              Positioned.fill(
+                child: LayoutBuilder(
+                  builder: (context, box) => Align(
+                    alignment: Alignment.topCenter,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxHeight: box.maxHeight * 0.75),
+                      child: MapSearchPanel(
+                        dayMode: widget.dayMode,
+                        results: _results,
+                        searching: _searching,
+                        from: pos == null ? null : (lat: pos.latitude, lon: pos.longitude),
+                        unit: widget.speedUnit,
+                        onPick: _pickResult,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
           ]),
         ),
       ]),
+      ),
     );
   }
 }

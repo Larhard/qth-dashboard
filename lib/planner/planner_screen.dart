@@ -282,14 +282,11 @@ class _PlannerScreenState extends State<PlannerScreen> {
       }
     }
     final sw = Stopwatch()..start();
-    // First search over a table: build its keys in chunks (page stays live).
-    for (final e in tables.entries) {
-      await prepareSearchKeys(e.value, namedOnly: searchNamedOnly(e.key));
-    }
-    final tKeys = sw.elapsedMilliseconds;
-    final r = plannerSearch(q, tables: tables, cities: cities, notes: _act.user, showRestricted: _act.showRestricted);
-    debugPrint('[planner] search "$q": ${r.length} results in ${sw.elapsedMilliseconds}ms '
-        '(keys ${tKeys}ms)');
+    // Key build (first search over a table) and the scan both run in short
+    // slices, so the page stays live (a full scan of a big table is 25–40 ms).
+    final r = await poiSearchSliced(q,
+        tables: tables, cities: cities, notes: _act.user, showRestricted: _act.showRestricted);
+    debugPrint('[planner] search "$q": ${r.length} results in ${sw.elapsedMilliseconds}ms');
     return r;
   }
 

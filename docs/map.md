@@ -113,3 +113,38 @@ circle ≈ 4 ms, park ∩ summit ∩ 2 circles ≈ 8 ms, park(3000) ∩ park(300
 800 points are intersected in a background isolate (`ZoneTuning.backgroundPoints`);
 the common area is recomputed only when the set of shown zones changes (once
 after a reload, not per zone).
+
+## Search (phone map and web planner)
+
+One pure-Dart search, `lib/refdata/poi_search.dart` (web-safe; the planner's
+`lib/planner/planner_search.dart` re-exports it, `plannerSearch` = `poiSearch`).
+
+- **What:** reference code (exact, then prefix), name (prefix, then
+  substring; accent-insensitive), the user's notes (snippet in the result),
+  decimal / DDM / DMS coordinates and 2–8 character Maidenhead locators.
+  Over the categories **shown and loaded** on the map: the unfiltered tables —
+  the Show (activation) and rating chips do not hide results; restricted
+  playgrounds only with the "Private" toggle on; playgrounds by name only.
+  At most 30 results, ranked; a single result opens at once.
+- **When:** on Enter / the keyboard's Search action only, never per
+  keystroke. Fully offline.
+- **Cost:** the first search over a table builds its search keys (cached on the
+  table, freed with it); the phone map runs both the key build and the scan in
+  ~8 ms slices (`poiSearchSliced`), showing "Searching…", so frames keep
+  coming. Measured on the build PC (debug VM, `test/map_search_bench_test.dart`,
+  bench tag): playground table (1.03 M rows → 96 k named keys) 0.2–0.3 s to
+  build, SOTA (172 k) ~0.1 s, POTA (99 k) ~0.2 s; with all three shown a cold
+  first search ≈ 0.7 s in ~80 slices, later searches ≈ 90 ms in ~11 slices of
+  ≤ 8 ms (key-build slices occasionally 16–27 ms: GC / JIT).
+- **Phone UI** (`lib/screens/map_screen.dart`, `lib/widgets/map_search_panel.dart`):
+  search icon in the map's app bar → the field replaces the title, keyboard up.
+  Results under the app bar: kind icon, title, program · coordinates (or the
+  note snippet), distance from the GPS fix when there is one (shown only; the
+  order is the shared ranking, as on the web). Pick → the search closes, the
+  map moves to the result at the planner's fly-to zoom (13; locators by
+  precision: 4 / 8 / 12 / 15) and follow-me turns off; a POI opens the same
+  sheet as tapping its marker (zone, pin, guide, Navigate here); coordinates /
+  locators drop a marker (until the next search) and open a small sheet with
+  **Navigate here** and **Add waypoint** (the long-press name dialog). Back
+  (or ✕) closes the search before leaving the map; the last query is kept,
+  selected, when the search reopens.
