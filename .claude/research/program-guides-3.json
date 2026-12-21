@@ -1,0 +1,175 @@
+[
+{"program":"gia","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"GMA German Islands rules EN v1.00 (2018)","url":"https://www.gma.rocks/doc/GI-EN-2018%20v1.00.pdf"},{"id":"gma","title":"GMA general rules","url":"https://www.gma.rocks/doc/rules_en.html"},{"id":"adif","title":"GMA ADIF upload help","url":"https://www.gma.rocks/help/adif.php"}],
+"summary":"GMA German Islands: be ON the island; 4 QSOs (different calls) portable, 25 if mains/generator/building/car; log into GMA.",
+"activator":{
+"before":[
+{"text":"Pick an island that has a GMA reference (DAI/xx-nnn); only listed islands can be activated.","src":"rules","verified":true},
+{"text":"Check access: many islands have a seasonal or year-round entry ban, ranger-only access or nature reserve status.","src":"rules","verified":true},
+{"text":"Get owner/ranger/reserve permission yourself; the activator is responsible for their own actions.","src":"rules","verified":true},
+{"text":"Plan portable (battery) operation if you want the 4-QSO minimum; mains/generator/car means 25.","src":"rules","verified":true},
+{"text":"Have a GMA account ready to upload the log afterwards.","src":"gma","verified":false}],
+"onSite":[
+{"text":"Stand on the island itself; there is no radius rule, the location must be on the island.","src":"rules","verified":true},
+{"text":"Portable: make 4 QSOs with different callsigns.","src":"rules","verified":true},
+{"text":"Fixed power (mains, generator), building or car: 25 QSOs with different calls; may be spread over several days.","src":"rules","verified":true},
+{"text":"QSOs with stations on the same island and QSOs via repeaters do not count.","src":"rules","verified":true},
+{"text":"Leave no damage or disturbance to the environment; safety first.","src":"rules","verified":true}],
+"proof":[
+{"text":"No special proof is named in the GI rules; GMA may ask on request for a logbook extract, photos or GPS/APRS track.","src":"gma","verified":true},
+{"text":"Take a few photos and a GPS track of the landing as cheap insurance.","src":"gma","verified":false}],
+"after":[
+{"text":"Upload the log in ADIF at GMA > ADIF Upload, or enter it in GMA's online log.","src":"adif","verified":true},
+{"text":"ADIF needs CALL, QSO_DATE, TIME_ON in UTC, BAND or FREQ, MODE; local time is the usual error.","src":"adif","verified":true},
+{"text":"Enter the island reference (e.g. DAI/NI-003) as the activated reference when uploading.","src":"adif","verified":true},
+{"text":"Check your Activator Log in GMA; you can edit it at any time.","src":"adif","verified":true}]},
+"chaser":{"items":[
+{"text":"Exchange at least both callsigns and repeats with the island station.","src":"rules","verified":true},
+{"text":"Each different island counts 1 point; repeater QSOs do not count.","src":"rules","verified":true},
+{"text":"Log your own QSOs in GMA (ADIF upload or online log); all activity must be recorded in GMA.","src":"gma","verified":true},
+{"text":"Awards are PDF downloads at 5, 10, 15, 20... points.","src":"rules","verified":true}]},
+"logging":{"activatorUpload":"https://www.gma.rocks (ADIF Upload) / ADIF or GMA online logger; no deadline stated in GI rules","chaserUpload":"Yes, to get credit: chaser's own log in GMA (GMA help snippet: chaser's own log counts whether or not the activator uploads - not directly fetched)","bothMustLog":false,"matching":"Automatic evaluation in the GMA web interface; GI rules do not describe matching in detail."},
+"multiRef":"GMA: one activity may count for several disciplines if each program's conditions are met; each is scored separately.",
+"links":{"rules":"https://www.gma.rocks/doc/GI-EN-2018%20v1.00.pdf","logUpload":"https://www.gma.rocks","spotting":"https://www.gma.rocks","alerts":"https://www.gma.rocks","map":"https://www.gma.rocks/gmamap"}},
+
+{"program":"mota","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"MOTA Rules v1.1 (24 Mar 2022)","url":"https://www.gma.rocks/doc/MOTA_Rules.pdf"},{"id":"gma","title":"GMA general rules","url":"https://www.gma.rocks/doc/rules_en.html"},{"id":"adif","title":"GMA ADIF upload help","url":"https://www.gma.rocks/help/adif.php"}],
+"summary":"Mills on the Air (GMA): within 1 km and in line of sight of the mill; 4 QSOs battery, 33 if mains/vehicle; ADIF to GMA.",
+"activator":{
+"before":[
+{"text":"Use only mills published in GMA; the reference is X plus 5 digits (e.g. X12345).","src":"rules","verified":true},
+{"text":"Check the mill is visible from your spot and within 1,000 m straight-line.","src":"rules","verified":true},
+{"text":"Ask the owner/landowner for permission if the site or your spot is private (general GMA/ham courtesy).","src":"gma","verified":false},
+{"text":"Decide power: battery, no fuel generator gives 4 QSOs; mains, car or vehicle power gives 33.","src":"rules","verified":true},
+{"text":"Have a GMA account ready for the log upload.","src":"adif","verified":false}],
+"onSite":[
+{"text":"Stay in line of sight of the mill and no farther than 1,000 m from it.","src":"rules","verified":true},
+{"text":"Battery/GMA-style station: at least 4 QSOs for a point win.","src":"rules","verified":true},
+{"text":"Mains, car or vehicle-powered: at least 33 QSOs for a successful activation.","src":"rules","verified":true},
+{"text":"A successful activation scores 10 points for the GMA Triathlon; the same mill can score again each calendar year.","src":"rules","verified":true},
+{"text":"Repeater QSOs do not count.","src":"gma","verified":true}],
+"proof":[
+{"text":"The MOTA rules name no proof; GMA may ask for a logbook extract, photos or GPS/APRS track on request.","src":"gma","verified":true},
+{"text":"Photograph the mill from your operating spot to show the line of sight.","src":"rules","verified":false}],
+"after":[
+{"text":"Upload the ADIF at GMA > ADIF Upload or use GMA's online logger.","src":"rules","verified":true},
+{"text":"ADIF: MY_SIG=MOTA and MY_SIG_INFO=X12345 (or MY_MOTA=X12345).","src":"rules","verified":true},
+{"text":"Times must be UTC; the QSO date must be within the reference's valid range.","src":"adif","verified":true},
+{"text":"Download your awards as PDFs from GMA.","src":"rules","verified":true}]},
+"chaser":{"items":[
+{"text":"Each unique mill is 1 point toward the Mill Diploma and the GMA Triathlon.","src":"rules","verified":true},
+{"text":"For the Triathlon each mill can be re-worked every new calendar year.","src":"rules","verified":true},
+{"text":"Upload your own log as ADIF to GMA or use GMA's logger.","src":"rules","verified":true},
+{"text":"Chaser ADIF fields: SIG=MOTA and SIG_INFO=X12345 (or MOTA=X12345).","src":"rules","verified":true},
+{"text":"Awards are PDF downloads.","src":"rules","verified":true}]},
+"logging":{"activatorUpload":"GMA ADIF Upload https://www.gma.rocks/help/adif.php or online logger; no deadline stated","chaserUpload":"Yes: chasers upload their own ADIF to GMA","bothMustLog":false,"matching":"Not specified in MOTA rules; GMA evaluates automatically. Chaser credit comes from the chaser's own log (GMA help, snippet only)."},
+"multiRef":"GMA general rules: one activity may count for several disciplines if each one's conditions are met; scored separately.",
+"links":{"rules":"https://www.gma.rocks/doc/MOTA_Rules.pdf","logUpload":"https://www.gma.rocks/help/adif.php","spotting":"https://www.gma.rocks","alerts":"https://www.gma.rocks","map":"https://www.gma.rocks/gmamap"}},
+
+{"program":"siota","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"SiOTA Rules","url":"https://www.silosontheair.com/rules.html"},{"id":"about","title":"SiOTA About","url":"https://www.silosontheair.com/about.html"},{"id":"check","title":"SiOTA Activator's Checklist","url":"https://www.silosontheair.com/checklist.html"}],
+"summary":"Australian program: register callsign first, be within 1 km of a cylindrical silo, 3 QSOs incl. 1 on HF, upload ADIF; no awards.",
+"activator":{
+"before":[
+{"text":"Register on silosontheair.com and add your callsign BEFORE logging; earlier QSOs are not accepted.","src":"check","verified":true},
+{"text":"Hold an appropriate Australian licence and follow its conditions.","src":"rules","verified":true},
+{"text":"Check the silo qualifies: traditional cylindrical tower silo; bulkhead, bag and trench silos are excluded.","src":"about","verified":true},
+{"text":"Be on public land or get permission for private land.","src":"rules","verified":true},
+{"text":"Set up ADIF logging with MY_SIG=SIOTA and MY_SIG_INFO=full silo code (e.g. VK-ARN2).","src":"check","verified":true},
+{"text":"Note the silo codes offline; coverage may be patchy.","src":"check","verified":true}],
+"onSite":[
+{"text":"Stay within 1 km of the silo.","src":"rules","verified":true},
+{"text":"Make at least 3 QSOs, any band/mode, at least one on HF (160-10 m).","src":"rules","verified":true},
+{"text":"QSOs can be accumulated over several activations of the same silo.","src":"rules","verified":true},
+{"text":"Call 'CQ SiOTA' or 'CQ SILO'; exchange callsigns, signal report and the silo reference.","src":"rules","verified":true},
+{"text":"Repeater, IRLP, EchoLink and remote-station QSOs do not count.","src":"rules","verified":true},
+{"text":"Operate as /P, /M or /PM (portable, mobile, pedestrian mobile).","src":"rules","verified":true}],
+"proof":[
+{"text":"No proof is required; QSOs need no confirmation and the ADIF log is the record.","src":"rules","verified":true},
+{"text":"Taking a photo at each silo is suggested, not required.","src":"about","verified":true}],
+"after":[
+{"text":"Submit an ADIF log containing MY_SIG=SIOTA and MY_SIG_INFO=silo code.","src":"rules","verified":true},
+{"text":"Upload via your logged-in account (exact page not stated in rules; check the site dashboard).","src":"about","verified":false},
+{"text":"Scoring is silos activated x average QSOs per silo for the calendar year; there are no awards.","src":"rules","verified":true}]},
+"chaser":{"items":[
+{"text":"A valid contact needs callsigns, a signal report and the SiOTA reference.","src":"rules","verified":true},
+{"text":"Chasers and SWLs may take part; chasers do not submit logs.","src":"rules","verified":true},
+{"text":"The same call on a different band or mode counts as a separate QSO.","src":"rules","verified":true},
+{"text":"No awards or points; the site shows chaser leaderboards by total QSOs.","src":"about","verified":true}]},
+"logging":{"activatorUpload":"Online on silosontheair.com (account); ADIF with MY_SIG/MY_SIG_INFO; no deadline stated","chaserUpload":"No, chasers do not submit logs","bothMustLog":false,"matching":"Only the activator's log is used; QSOs need no confirmation."},
+"multiRef":"Not addressed in the rules; scoring is per silo per calendar year.",
+"links":{"rules":"https://www.silosontheair.com/rules.html","logUpload":"https://www.silosontheair.com/login","spotting":"","alerts":"","map":"https://www.silosontheair.com/silos"}},
+
+{"program":"arlhs","checked":"2026-12-21",
+"sources":[{"id":"faq","title":"ARLHS FAQ: what is meant by activating a light","url":"https://arlhs.com/faq/what-is-meant-by-activating-a-light/"},{"id":"gen","title":"ARLHS General Awards Rules","url":"https://arlhs.com/awards/general-rules/"},{"id":"chaser","title":"ARLHS Chaser Award Rules","url":"https://arlhs.com/awards/chaser-award-rules/"},{"id":"qsl","title":"ARLHS QSL procedures","url":"https://arlhs.com/faq/qsl-procedures/"},{"id":"two","title":"ARLHS FAQ: two lights in sight","url":"https://arlhs.com/faq/what-if-i-am-within-sight-of-two-lights/"},{"id":"illw","title":"ILLW guidelines","url":"https://illw.net/guidelines"},{"id":"illwhome","title":"ILLW home","url":"https://illw.net/"},{"id":"act","title":"ARLHS Activator application form 2024","url":"https://arlhs.com/wp-content/uploads/2024/11/ARLHS_Awards_Application_Activator_2024.pdf"}],
+"summary":"ARLHS World List of Lights: within 1000 m of the light (or in sight of it), 2 stations exchange calls; awards by QSL; ILLW is a separate event.",
+"activator":{
+"before":[
+{"text":"Use a light listed in the ARLHS World List of Lights; other organisations' numbers are not accepted.","src":"gen","verified":true},
+{"text":"Private light: get permission, preferably in writing; tell the ranger or site authority beforehand.","src":"faq","verified":true},
+{"text":"Active Coast Guard lights: written permission from the authority is needed to board government property.","src":"faq","verified":true},
+{"text":"Announce the activation on the WLOL page of the light (form at the bottom) so it shows on wlol.arlhs.com.","src":"faq","verified":false},
+{"text":"ILLW: optionally register at illw.net; it is separate from ARLHS (3rd full weekend of August; 21-22 Aug 2027).","src":"illwhome","verified":true}],
+"onSite":[
+{"text":"Operate within 1000 m (3300 ft) of the light.","src":"faq","verified":true},
+{"text":"If 1000 m is illegal, unsafe or impractical: within sight of the structure by day or of the beam at night.","src":"faq","verified":true},
+{"text":"Historical (no structure) lights: be on or next to the original lat/lon; no visual-sight rule.","src":"faq","verified":true},
+{"text":"Activation = 2 licensed stations exchange callsigns, and you give the ARLHS number.","src":"faq","verified":true},
+{"text":"Two lights in sight: claim one or both; confirm each separately with name and full ARLHS number.","src":"two","verified":true},
+{"text":"ILLW: station AT or ADJACENT to the light; CW adds LT/LS; no power or antenna limits; not a contest.","src":"illw","verified":true}],
+"proof":[
+{"text":"Activator award needs 2 stations worked from each light; apply on the activator form with QSL details.","src":"act","verified":false},
+{"text":"Answer QSL requests with UTC date/time per QSO, official ARLHS name and number, one light per entry.","src":"qsl","verified":true},
+{"text":"Activator award: 25 unique lights (snippet; the 2024 form shows Bronze/Silver/Gold/Diamond).","src":"act","verified":false},
+{"text":"Some events only accept activations made physically on the property.","src":"faq","verified":true}],
+"after":[
+{"text":"No QSO log upload is required; credit is by QSL/e-QSL and an awards application.","src":"gen","verified":true},
+{"text":"Apply on the Activator Awards form to the Awards Manager; email is preferred, with QSL scans.","src":"gen","verified":true},
+{"text":"Activating a light earns you chaser credit for it automatically, with no QSL needed.","src":"gen","verified":true},
+{"text":"e-QSLs need both ARLHS member numbers and the lighthouse number as printed text.","src":"gen","verified":true}]},
+"chaser":{"items":[
+{"text":"Get a QSL showing the official ARLHS name or number; IOTA or island-only cards don't count.","src":"gen","verified":true},
+{"text":"Ask the activator for the ARLHS number if they might be in sight of a light.","src":"qsl","verified":true},
+{"text":"Chaser awards: Bronze 25, Silver 50, Gold 100 unique lights, domestic or DX.","src":"chaser","verified":true},
+{"text":"All contacts for one award must be from the same DXCC entity.","src":"gen","verified":true},
+{"text":"SWLs qualify (heard basis) for all awards except Activator; needs SWL QSLs.","src":"gen","verified":true},
+{"text":"Scans or photocopies of QSLs are accepted; keep originals ready for inspection.","src":"gen","verified":true},
+{"text":"eCertificates are free; paper costs US $10; membership $15/yr.","src":"gen","verified":true}]},
+"logging":{"activatorUpload":"No log upload in the ARLHS awards system; apply by email to Awards Manager (KB3K) with QSL scans. ILLW: no log requirement stated.","chaserUpload":"No log; awards application with QSL scans","bothMustLog":false,"matching":"QSL-based (card or e-QSL certifying a lighthouse operation with ARLHS name or number). For e-QSLs both parties must be ARLHS members."},
+"multiRef":"Yes: several lights in sight may each be claimed, but each is confirmed separately by name and full number. ILLW can run alongside.",
+"links":{"rules":"https://arlhs.com/faq/what-is-meant-by-activating-a-light/","logUpload":"https://arlhs.com/awards/general-rules/","spotting":"","alerts":"https://illw.net/","map":"https://wlol.arlhs.com"}},
+
+{"program":"wlota","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"WLOTA Rules and Award","url":"https://wlota.com/index.php/awards/rules-award"},{"id":"home","title":"WLOTA home","url":"https://wlota.com/"}],
+"summary":"Operate from the same island as the island's lighthouse (one reference per island, no /MM); new/flagged references need validation; awards are paper-QSL based.",
+"activator":{
+"before":[
+{"text":"Pick an island lighthouse from the WLOTA list (ref 'L xxxx'); mainland lights, buoys and lightships are excluded.","src":"rules","verified":true},
+{"text":"Check the list column 'Validation expedition?'; if Yes, your activation must be validated.","src":"rules","verified":true},
+{"text":"Obtain any required landing/operating authorisations yourself before operating.","src":"rules","verified":true},
+{"text":"If your expedition callsign differs from your home call, prepare a licence photocopy.","src":"rules","verified":true},
+{"text":"New lighthouse reference: Annex 5 form plus a 1:250,000 map; allow up to 60 days; state the planned date.","src":"rules","verified":true}],
+"onSite":[
+{"text":"Be on the same island as the lighthouse; being near the light is not required.","src":"rules","verified":true},
+{"text":"Maritime mobile (/MM) activations are not valid.","src":"rules","verified":true},
+{"text":"No fixed QSO minimum for an ordinary activation; make as many QSOs as you can.","src":"rules","verified":true},
+{"text":"Chaser credit counts HF SSB/CW 2-way QSOs; relay, satellite and packet QSOs are not accepted.","src":"rules","verified":true}],
+"proof":[
+{"text":"Validation needs Annex 6 plus proof of presence: photo, official document or a signed landing statement.","src":"rules","verified":true},
+{"text":"Request validation within 12 months of the expedition's end; late requests are rejected unless HQ allows a derogation.","src":"rules","verified":true},
+{"text":"New (provisional) references need evidence of 100 valid QSOs within 2 months of the activation's end.","src":"rules","verified":true}],
+"after":[
+{"text":"Send validation to WLOTA HQ by email (wlota08 at wlota.com) or by post (F-44510 Le Pouliguen, France); a national checkpoint is preferred.","src":"rules","verified":true},
+{"text":"Activator diplomas: Bronze 5, Silver 10, Gold 15 validated lighthouses.","src":"rules","verified":true},
+{"text":"Best Expedition diploma: validate before 15 January of the following year.","src":"rules","verified":true}]},
+"chaser":{"items":[
+{"text":"World Wide award: 100 different WLOTA lighthouses with QSL confirmation, repeated every 100.","src":"rules","verified":true},
+{"text":"Continental awards every 25 (Africa, S. America) or 50 (other continents); High Latitudes every 50 (>60N or <50S).","src":"rules","verified":true},
+{"text":"All QSOs for one award must come from the same DXCC country; operations since 1 July 1997 qualify.","src":"rules","verified":true},
+{"text":"Apply with an Annex 4 QSO list (date, ref, call, mode) and QSL cards in the same order.","src":"rules","verified":true},
+{"text":"No deadline for chaser certificates; endorsement requests after 31 Jan miss that year's listing.","src":"rules","verified":true},
+{"text":"SWL diplomas are mixed-mode and need SWL reports in the same DXCC.","src":"rules","verified":true}]},
+"logging":{"activatorUpload":"No log upload; validation request (Annex 6 + proof) by email/post to WLOTA HQ within 12 months, where required","chaserUpload":"Awards application with Annex 4 list and QSL cards, email or post to HQ or national checkpoint","bothMustLog":false,"matching":"QSL confirmation (paper cards) checked by HQ/checkpoint; no log matching."},
+"multiRef":"One reference per island even if it has several lighthouses; combining with other programs is not addressed in the rules.",
+"links":{"rules":"https://wlota.com/index.php/awards/rules-award","logUpload":"https://wlota.com/","spotting":"","alerts":"https://wlota.com/","map":"https://www.gma.rocks/gmamap"}}
+]

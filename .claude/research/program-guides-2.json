@@ -1,0 +1,221 @@
+[
+{"program":"llota","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"Reglamento LLOTA (rules text read from the site's es.json strings)","url":"https://llota.app/reglas.html"},{"id":"docs","title":"Documentacion de Usuario","url":"https://llota.app/documentacion.html"}],
+"summary":"Lakes/ponds: within 200 m of the water, 10 QSOs, upload ADIF within 30 days; hunters upload nothing.",
+"activator":{
+"before":[
+{"text":"Register at llota.app (Google or e-mail account), add every callsign you use to your profile.","src":"docs","verified":true},
+{"text":"Pick a reference LLCL-xxxx that is a permanent lake/pond/reservoir >= 400 m2; rivers and pools are excluded.","src":"rules","verified":true},
+{"text":"Check public access to the shore is legal; a LLOTA ref is NOT a permit - get owner/park permission yourself.","src":"rules","verified":true},
+{"text":"Plan RF only: repeaters, VoIP and third-party bridges are banned; simplex or satellite.","src":"rules","verified":true},
+{"text":"Multi-reference: the operating spot must be within 200 m of every lake claimed.","src":"rules","verified":true}],
+"onSite":[
+{"text":"Operate and keep all gear within 200 m of the water's edge, or afloat (/MM).","src":"rules","verified":true},
+{"text":"Portable, tent or parked vehicle is fine; no operating from houses, cabins, buildings or while moving (/M).","src":"rules","verified":true},
+{"text":"Make at least 10 QSOs for a valid activation.","src":"rules","verified":true},
+{"text":"Self-spot on the LLOTA cluster; update the spot on band change (spots expire after 30 min).","src":"docs","verified":true},
+{"text":"Follow ranger/police orders, Leave No Trace, take all rubbish.","src":"rules","verified":true}],
+"proof":[
+{"text":"No photo/permit proof requirement found; the uploaded log is the proof.","src":"rules","verified":false},
+{"text":"Keep permission from owner/park authority yourself (the program offers no cover).","src":"rules","verified":true}],
+"after":[
+{"text":"Upload the log from your profile within 30 days, even if under 10 QSOs (protects hunters and L2L contacts).","src":"rules","verified":true},
+{"text":"ADIF needs CALL, QSO_DATE, BAND, MODE; add MY_SIG=LLOTA and MY_SIG_INFO=LLCL-xxxx so the ref auto-detects.","src":"docs","verified":true},
+{"text":"Multi-operator shift log: one log, set OPERATOR, 10 QSOs each; 'pass the mic' needs one log per operator.","src":"rules","verified":true}]},
+"chaser":{"items":[
+{"text":"Be at any location; watch the LLOTA cluster and work the activator.","src":"docs","verified":true},
+{"text":"Log in your own logbook with a callsign registered in your LLOTA profile.","src":"docs","verified":true},
+{"text":"Do not upload a log: QSOs validate automatically when the activator uploads.","src":"rules","verified":true},
+{"text":"Listen first, wait for pauses, give priority to QRP, mobiles and L2L (lake-to-lake).","src":"rules","verified":true},
+{"text":"Activators cannot claim hunter credit for their own activation.","src":"rules","verified":true}]},
+"logging":{"activatorUpload":"https://llota.app (profile) / ADIF file or manual entry / within 30 days","chaserUpload":"No","bothMustLog":false,"matching":"Automatic: hunter QSOs credited when the activator's log is uploaded, via the hunter's registered callsign."},
+"multiRef":"Yes, several LLOTA lakes at once if all are within 200 m; other programs not stated.",
+"links":{"rules":"https://llota.app/reglas.html","logUpload":"https://llota.app","spotting":"https://llota.app","alerts":null,"map":"https://llota.app"}},
+
+{"program":"bota","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"WWBOTA General Rules 2026 (awards framework)","url":"https://wwbota.net/awardsnew/"},{"id":"upload","title":"WWBOTA log uploader","url":"https://wwbota.net/1ferupload/"},{"id":"spot","title":"How to spot","url":"https://wwbota.net/spotting/"},{"id":"act","title":"Activity Award rules 2026","url":"https://wwbota.net/awardactivityrules/"}],
+"summary":"25 QSOs on HF (5 if VHF-only); up to 5 bunkers at once; activator uploads ADIF to the WWBOTA Logger; zone size not on the official page.",
+"activator":{
+"before":[
+{"text":"Register a WWBOTA account (wwbota.net/register) and link your callsign to it.","src":"upload","verified":true},
+{"text":"Check your national scheme's rules: each xxBOTA scheme may set its own details (zone, access).","src":"rules","verified":true},
+{"text":"Pick the bunker on the WWBOTA map/list; it must start with B/ when spotting.","src":"spot","verified":true},
+{"text":"Get site access/permission yourself; many bunkers are on private or restricted land.","src":"rules","verified":false},
+{"text":"Multi-bunker plan: max 5 bunkers, operating spot inside the zone of each.","src":"rules","verified":true}],
+"onSite":[
+{"text":"Operate inside the bunker's activation zone (distance NOT defined on the official page; 1 km is a map convention only).","src":"rules","verified":false},
+{"text":"Make 25 QSOs on HF (or HF+VHF mix); VHF/UHF-only needs 5.","src":"rules","verified":true},
+{"text":"Same hunter on a second band counts again; same band, different mode does not.","src":"rules","verified":true},
+{"text":"Self-spot via Ham2K PoLo or the WWBOTA cluster (login needed) with reference B/xxx.","src":"spot","verified":true},
+{"text":"Bunker-to-bunker (B2B) contacts count separately; note them for the logger.","src":"upload","verified":true}],
+"proof":[
+{"text":"No photo proof requirement stated; verification is via the WWBOTA Logger record.","src":"rules","verified":false},
+{"text":"Optional: photos can be added via the site's image upload page.","src":"spot","verified":false}],
+"after":[
+{"text":"Upload ADIF (.adi/.adif) at the WWBOTA uploader; list up to 5 bunkers per activation.","src":"upload","verified":true},
+{"text":"Confirm callsign and bunkers, review, then 'Confirm and send to database'.","src":"upload","verified":true},
+{"text":"No upload deadline is stated; for annual awards, repeat visits must fall in the same calendar year.","src":"rules","verified":true}]},
+"chaser":{"items":[
+{"text":"Work activators from anywhere; log in your own log and the WWBOTA Logger.","src":"act","verified":true},
+{"text":"Awards are based on your WWBOTA Logger record, so log or claim contacts there.","src":"rules","verified":true},
+{"text":"Activity Award hunter point: one per UTC day with a contact to a bunker in another listed entity.","src":"act","verified":true},
+{"text":"Claim awards via the Awards claims page; questions to awards@wwbota.org.","src":"rules","verified":true}]},
+"logging":{"activatorUpload":"https://wwbota.net/1ferupload/ / ADIF / no deadline stated","chaserUpload":"Not required for activator credit; award claims use your WWBOTA Logger record (hunter-side logging details not found)","bothMustLog":null,"matching":"Logger record per participant; B2B locations verified in the WWBOTA Logger."},
+"multiRef":"Yes: up to five bunkers simultaneously if within the activation zone of each.",
+"links":{"rules":"https://wwbota.net/awardsnew/","logUpload":"https://wwbota.net/1ferupload/","spotting":"https://wwbota.net/spotting/","alerts":"https://wwbota.net/spotting/","map":"https://wwbota.net/map/"}},
+
+{"program":"tota","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"TOTA Rules (rozhledny.eu/rules)","url":"https://www.rozhledny.eu/rules/"}],
+"summary":"Within 200 m of a lookout tower; 13 QSOs on HF, 3 on VHF; activator uploads ADIF at wwtota.com; chasers do nothing.",
+"activator":{
+"before":[
+{"text":"Register an account at wwtota.com (clubs: one authorised person; special calls via the national coordinator).","src":"rules","verified":true},
+{"text":"Check the tower qualifies: permanent, man-made, viewing function, public access; plain masts/water towers excluded.","src":"rules","verified":true},
+{"text":"Note the tower reference for MY_SIG_INFO (format like OKR-1001).","src":"rules","verified":true},
+{"text":"Propose missing towers to info@wwtota.com or the national coordinator.","src":"rules","verified":true}],
+"onSite":[
+{"text":"Transmit from the tower or within 200 m of it.","src":"rules","verified":true},
+{"text":"Make at least 13 valid QSOs on HF, or 3 on VHF, for a valid activation.","src":"rules","verified":true},
+{"text":"Each unique Tower/Activator/Hunter combination counts once; on VHF the band is part of it.","src":"rules","verified":true},
+{"text":"Tower-to-tower contact scores 3 points; contact with OK2IH or OL1TWR scores 5.","src":"rules","verified":true}],
+"proof":[
+{"text":"No photo/permit proof required on the rules page; the uploaded ADIF is the record.","src":"rules","verified":false}],
+"after":[
+{"text":"Upload the ADIF in the Upload section of wwtota.com; fallback: mail ADIF to info@wwtota.com.","src":"rules","verified":true},
+{"text":"ADIF fields: QSO_DATE, TIME_ON (UTC), BAND, MODE, RST_SENT, RST_RCVD, CALL, STATION_CALLSIGN, MY_SIG=TOTA, MY_SIG_INFO.","src":"rules","verified":true},
+{"text":"Use OPERATOR for the individual's call so points go to the right person.","src":"rules","verified":true},
+{"text":"No upload deadline is stated on the page.","src":"rules","verified":true}]},
+"chaser":{"items":[
+{"text":"Work the tower activator from anywhere; no action needed after a valid QSO.","src":"rules","verified":true},
+{"text":"Points arrive automatically once the activator uploads the log.","src":"rules","verified":true},
+{"text":"Hunter point: 1 per unique Tower/Activator/Hunter QSO.","src":"rules","verified":true},
+{"text":"Download diplomas (Sprint/Alltime/Special) from the Diplomas section after login.","src":"rules","verified":true}]},
+"logging":{"activatorUpload":"https://wwtota.com (Upload section) / ADIF / no deadline stated","chaserUpload":"No","bothMustLog":false,"matching":"Automatic from the activator's uploaded log; hunter credit tied to the hunter's registered callsign."},
+"multiRef":"Not stated on the rules page.",
+"links":{"rules":"https://www.rozhledny.eu/rules/","logUpload":"https://wwtota.com","spotting":null,"alerts":null,"map":"https://www.rozhledny.eu"}},
+
+{"program":"wca","checked":"2026-12-21",
+"sources":[{"id":"award","title":"WCA Award rules","url":"http://wcagroup.org/?page_id=135"},{"id":"act","title":"WCA Activator award","url":"http://wcagroup.org/?page_id=137"},{"id":"elog","title":"WCA E-Log FAQ","url":"http://wcagroup.org/?page_id=6491"},{"id":"import","title":"WCA E-Log import","url":"https://www.qth.cz/wcagroup/import/"}],
+"summary":"Within 1 km of the castle; 50 QSOs for activator credit; repeat QSOs invalid; logs via the WCA E-Log; photos may be requested.",
+"activator":{
+"before":[
+{"text":"Find the castle/fort in the WCA list; reference is country prefix plus number, e.g. DL-00001.","src":"award","verified":true},
+{"text":"Check if the national program has its own distance rule; some do.","src":"award","verified":true},
+{"text":"No notification to the WCA Committee needed before activating.","src":"award","verified":true},
+{"text":"Permission/permit rules are not in the WCA rules; ask the castle owner or authority.","src":"award","verified":false}],
+"onSite":[
+{"text":"Stay no more than 1 km from the activated reference.","src":"award","verified":true},
+{"text":"Make 50 QSOs for activator credit; the object then counts for all WCA awards.","src":"award","verified":true},
+{"text":"Repeated QSOs are not valid: each object counts once regardless of band or mode.","src":"award","verified":true},
+{"text":"One activation may count for several references if all are within 1 km.","src":"award","verified":true},
+{"text":"Suggested frequencies: CW 7.031/14.031 MHz, SSB 7.131/14.251 MHz (full list on the rules page).","src":"award","verified":true}],
+"proof":[
+{"text":"Take photos/video: the Committee can request them if an activation seems doubtful.","src":"award","verified":true},
+{"text":"WCAA application: object names/numbers, total QSOs, dates; no photos/logs required.","src":"act","verified":true}],
+"after":[
+{"text":"Import the log into the WCA E-Log: base callsign only (no /P), WCA number like UA-00014.","src":"import","verified":true},
+{"text":"Wrong QSOs are deleted on import; check your results in the E-Log search afterwards.","src":"import","verified":true},
+{"text":"Apply for WCAA online or by e-mail to the award manager (RN1CW); certificate is free.","src":"act","verified":true},
+{"text":"Upload format and deadline are not stated.","src":"elog","verified":true}]},
+"chaser":{"items":[
+{"text":"Work activators; award rests on QSL cards, or on the E-Log without QSLs.","src":"award","verified":true},
+{"text":"Applications based on QSLs must be signed by two radio amateurs; QSL shows the WCA number.","src":"award","verified":true},
+{"text":"Certified applications without QSLs are accepted; the manager may ask for QSLs.","src":"award","verified":true},
+{"text":"WCA-50 and up need contacts with at least 2 countries on different continents (WCA-1000: 10 countries, 3 continents).","src":"award","verified":true},
+{"text":"SWLs follow the same rules.","src":"award","verified":true}]},
+"logging":{"activatorUpload":"https://www.qth.cz/wcagroup/import/ / log file import, callsign without suffix / no deadline stated","chaserUpload":"Optional: hunters can import logs to the E-Log for QSL-free applications; else QSLs","bothMustLog":null,"matching":"WCA E-Log verifies logged QSOs; QSL cards are the alternative."},
+"multiRef":"Yes, several references if all within 1 km; national program numbers map to WCA numbers.",
+"links":{"rules":"http://wcagroup.org/?page_id=135","logUpload":"https://www.qth.cz/wcagroup/import/","spotting":null,"alerts":null,"map":"http://wcagroup.org/?page_id=27655"}},
+
+{"program":"sbw","checked":"2026-12-21",
+"sources":[{"id":"ausschr","title":"SBW Ausschreibung 2026","url":"http://www.dl2lto.de/sbw/sc/SBW_ausschreibung.htm"},{"id":"abr","title":"SBW Abrechnung","url":"http://www.dl2lto.de/sbw/sc/SBW_abrechnung.htm"},{"id":"dip","title":"Saechsisches Berg Diplom","url":"http://www.dl2lto.de/sbw/sc/SBW_diplom.htm"}],
+"summary":"Year-long VHF+ contest (>=144 MHz): work from listed summits or to them; log extract by e-mail until 31 Jan of the next year.",
+"activator":{
+"before":[
+{"text":"Pick a summit from the current Bergliste (187 mountains for 2026); an alternative summit as listed is allowed.","src":"ausschr","verified":true},
+{"text":"Plan VHF and up only: 144 MHz and above; FM, SSB, CW.","src":"ausschr","verified":true},
+{"text":"No relays and no remote-controlled stations.","src":"ausschr","verified":true},
+{"text":"Watch the Saxon FM summit calling frequencies: 145.425, 430.150, 1297.500, 2321.475 MHz.","src":"ausschr","verified":true},
+{"text":"A comms channel for higher bands is suggested on 145.375 MHz.","src":"ausschr","verified":true}],
+"onSite":[
+{"text":"Operate from the summit (Gipfel); the rules give no metre/height zone.","src":"ausschr","verified":true},
+{"text":"One direct QSO from the summit = summit point.","src":"ausschr","verified":true},
+{"text":"At least 6 direct QSOs with different callsigns to/from the same summit = 1 QSO point.","src":"ausschr","verified":true},
+{"text":"Stations on the same summit may not count each other.","src":"ausschr","verified":true},
+{"text":"Summit-to-summit QSOs can also count as valley (zumBerg) QSOs.","src":"ausschr","verified":true}],
+"proof":[
+{"text":"No photo proof; a log extract is enough, even a paper log.","src":"abr","verified":true},
+{"text":"Show the summit relationships clearly for the Berg zu Berg diploma.","src":"dip","verified":true}],
+"after":[
+{"text":"E-mail the log to abrechnung-sbw@outlook.de by 31 Jan of the following year (2026: 31 Jan 2027).","src":"abr","verified":true},
+{"text":"Put your callsign in the file name, e.g. DL1XXX_SBW_Abrechnung_2026.xlsm; PDF/TXT/ODS are fine.","src":"abr","verified":true},
+{"text":"Expect an acknowledgement; if none after 2 days, resend.","src":"abr","verified":true},
+{"text":"Late logs count only as check logs.","src":"abr","verified":true},
+{"text":"Berg zu Berg diploma (50/100/200 summit-to-summit QSOs): apply separately to DL2DXA, no time limit.","src":"dip","verified":true}]},
+"chaser":{"items":[
+{"text":"Valley QSO (Tal-QSO): work summit stations from any location.","src":"ausschr","verified":true},
+{"text":"At least 1 direct QSO with a station on a listed summit gives a valley point.","src":"ausschr","verified":true},
+{"text":"Submit your own log extract by 31 Jan; participation is by calendar year (UTC).","src":"abr","verified":true},
+{"text":"SWLs can take part; the rules apply analogously.","src":"ausschr","verified":true}]},
+"logging":{"activatorUpload":"abrechnung-sbw@outlook.de (e-mail) / any readable log: xlsm, ods, txt, pdf; UDXLog supported / by 31 Jan of the next year","chaserUpload":"Yes, every participant submits their own Abrechnung","bothMustLog":true,"matching":"Organisers check submitted logs against each other; there is no central database."},
+"multiRef":"One summit per list entry; summit-to-summit QSOs count in both roles; other programs not covered.",
+"links":{"rules":"http://www.dl2lto.de/sbw/sc/SBW_ausschreibung.htm","logUpload":"http://www.dl2lto.de/sbw/sc/SBW_abrechnung.htm","spotting":null,"alerts":null,"map":"http://www.dl2lto.de/sbw/sc/SBW_bergliste.htm"}},
+
+{"program":"zlota","checked":"2026-12-21",
+"sources":[{"id":"rules","title":"ZLOTA - Rules","url":"https://ontheair.nz/topics/45"},{"id":"faq","title":"ZLOTA - FAQ","url":"https://ontheair.nz/topics/40"}],
+"summary":"One shared log site (ontheair.nz); per-type zone/QSO minimums; only the activator must log; off-grid power; permission is the operator's duty.",
+"activator":{
+"before":[
+{"text":"Register at ontheair.nz and check the asset type's page for its specific zone.","src":"rules","verified":true},
+{"text":"Get right of access/permission before visiting; the site's access flags are best-effort.","src":"faq","verified":true},
+{"text":"DOC land: public access by default; camping/temporary structures may be restricted.","src":"faq","verified":true},
+{"text":"Private land has no right of access; get landowner permission.","src":"faq","verified":true},
+{"text":"Follow licence conditions, bylaws and park regulations.","src":"rules","verified":true}],
+"onSite":[
+{"text":"The operator must stand inside the zone; antennas and supports may extend outside.","src":"rules","verified":true},
+{"text":"Run off-grid on power you brought; no power limit.","src":"rules","verified":true},
+{"text":"Exchange callsigns and signal reports; swapping references is encouraged.","src":"rules","verified":true},
+{"text":"Same operators on other bands/modes at one location count as one contact.","src":"rules","verified":true},
+{"text":"Activator points: once per place per UTC year.","src":"faq","verified":true}],
+"proof":[
+{"text":"No photo or certificate proof is required; the log is the record.","src":"rules","verified":false},
+{"text":"Minimum log fields: time, date, band/frequency, mode, both calls, reference, both reports.","src":"rules","verified":true}],
+"after":[
+{"text":"Upload one activator log on ontheair.nz; the activator log alone gives both sides points.","src":"faq","verified":true},
+{"text":"Enter base callsigns without /P or prefixes; tick Portable and pick the place.","src":"faq","verified":true},
+{"text":"Several places for one contact: use 'Add Place' or separate rows per place.","src":"faq","verified":true},
+{"text":"No upload deadline found on the rules or FAQ pages.","src":"faq","verified":false}]},
+"chaser":{"items":[
+{"text":"Work the activator; your credit comes from the activator's log.","src":"faq","verified":true},
+{"text":"Chaser points: once per place per UTC day.","src":"faq","verified":true},
+{"text":"If worried the activator did not log you, submit a chaser log (one calendar day per log).","src":"faq","verified":true},
+{"text":"P2P: one side at a ZLOTA place, the other portable at ZLOTA/POTA/SOTA/WWFF.","src":"faq","verified":true}]},
+"logging":{"activatorUpload":"https://ontheair.nz / web form or ADIF from logging program / no deadline found","chaserUpload":"Optional (only if the activator may not have logged you)","bothMustLog":false,"matching":"Activator log matched to chasers by callsign; a chaser log is a backup."},
+"multiRef":"Yes: several places per contact; WWFF/POTA/SOTA/HEMA/LLOTA assets are shared on ontheair.nz.",
+"perType":{
+"hut":[
+{"text":"Be within 100 m of the hut or in its designated camping area.","src":"rules","verified":true},
+{"text":"1 QSO qualifies.","src":"rules","verified":true},
+{"text":"Eligible: DOC or club huts and off-grid private backcountry huts.","src":"rules","verified":true}],
+"park":[
+{"text":"Be inside the park boundary; marine parks extend 100 m onshore past the high-tide mark.","src":"rules","verified":true},
+{"text":"4 QSOs to qualify.","src":"rules","verified":true},
+{"text":"Eligible: LINZ Protected Areas or Regional Council regional parks.","src":"rules","verified":true}],
+"island":[
+{"text":"Be on the island, its intertidal zone, or a craft moored/anchored adjacent to it.","src":"rules","verified":true},
+{"text":"1 QSO to activate; the NZART minor islands award needs 5.","src":"rules","verified":true},
+{"text":"Listed in the LINZ NZ Gazetteer.","src":"rules","verified":true}],
+"lake":[
+{"text":"Be on the lake surface, any island in it, or within 500 m of the shore.","src":"rules","verified":true},
+{"text":"2 QSOs to qualify.","src":"rules","verified":true},
+{"text":"Listed in the LINZ NZ Gazetteer.","src":"rules","verified":true}],
+"lighthouse":[
+{"text":"Be within sight of the light; if not visible, within 1-70 km as set on its page.","src":"rules","verified":true},
+{"text":"4 QSOs to qualify.","src":"rules","verified":true},
+{"text":"Check each light's page for its zone.","src":"rules","verified":true}],
+"volcano":[
+{"text":"Usually within 800 m of the feature, sometimes larger; check the volcano's page.","src":"rules","verified":true},
+{"text":"4 QSOs to qualify.","src":"rules","verified":true},
+{"text":"Must be publicly accessible, or visible from public land in the zone.","src":"rules","verified":true}]},
+"links":{"rules":"https://ontheair.nz/topics/45","logUpload":"https://ontheair.nz","spotting":null,"alerts":null,"map":"https://ontheair.nz"}}
+]
