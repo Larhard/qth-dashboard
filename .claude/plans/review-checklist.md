@@ -35,3 +35,4 @@ Add every new class of real finding. Each real finding gets a regression test.
 
 ## Hosting
 - Test server configs on the OLDEST supported distro packages (nginx 1.18: Ubuntu 22.04 / Debian 11), not only the latest image — e.g. its mime.types lacks .wasm.
+- PowerShell: an if/else that yields a one-item array is unrolled to a string; splatting it (`@x`) then passes characters. Wrap in `@(...)` and test both branches.

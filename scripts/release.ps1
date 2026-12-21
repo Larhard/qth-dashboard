@@ -40,7 +40,9 @@ try {
     # effort: on failure the previous file is kept. $env:SKIP_PLAYGROUNDS=1
     # skips it; $env:PLAYGROUNDS_CACHE_ONLY=1 rebuilds from the cache offline.
     if ($env:SKIP_PLAYGROUNDS -ne '1') {
-        $pg = if ($env:PLAYGROUNDS_CACHE_ONLY -eq '1') { @('--cache-only') } else { @('--max-age-days', '80') }
+        # @(...) keeps a one-item list an array (else PowerShell unrolls it to a
+        # string and splatting passes it character by character).
+        $pg = @(if ($env:PLAYGROUNDS_CACHE_ONLY -eq '1') { '--cache-only' } else { '--max-age-days'; '80' })
         dart run tool/fetch_playgrounds.dart --pack world @pg
         if ($LASTEXITCODE -ne 0) {
             Write-Warning 'Playground data not refreshed - previous file kept.'
