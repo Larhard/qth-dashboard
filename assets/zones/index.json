@@ -1,0 +1,5326 @@
+{
+ "algo": 2,
+ "attribution": "Activation zones produced using Copernicus WorldDEM-30 © DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved",
+ "contentSha256": "6b190cf25247c3e51dc20124155063fd94053bce9d2f2db1b19ca99e819f97a6",
+ "format": 1,
+ "generated": "2026-12-21",
+ "params": {
+  "capM": 3000.0,
+  "searchM": 150.0,
+  "simplifyM": 12.0
+ },
+ "programs": {
+  "gma": {
+   "chunks": {
+    "4L": {
+     "b": 63,
+     "f": "gma-4L.bin",
+     "n": 1
+    },
+    "6K": {
+     "b": 230,
+     "f": "gma-6K.bin",
+     "n": 1
+    },
+    "9A0": {
+     "b": 200,
+     "f": "gma-9A0.bin",
+     "n": 2
+    },
+    "AX": {
+     "b": 532,
+     "f": "gma-AX.bin",
+     "n": 7
+    },
+    "C3M": {
+     "b": 71,
+     "f": "gma-C3M.bin",
+     "n": 1
+    },
+    "CE9": {
+     "b": 64,
+     "f": "gma-CE9.bin",
+     "n": 1
+    },
+    "CEM": {
+     "b": 213,
+     "f": "gma-CEM.bin",
+     "n": 4
+    },
+    "CQ": {
+     "b": 133,
+     "f": "gma-CQ.bin",
+     "n": 2
+    },
+    "CS": {
+     "b": 92,
+     "f": "gma-CS.bin",
+     "n": 1
+    },
+    "CT": {
+     "b": 1179,
+     "f": "gma-CT.bin",
+     "n": 17
+    },
+    "CU": {
+     "b": 109,
+     "f": "gma-CU.bin",
+     "n": 2
+    },
+    "DA/AL": {
+     "b": 23834,
+     "f": "gma-DA_2FAL.bin",
+     "n": 233
+    },
+    "DA/AM": {
+     "b": 17540,
+     "f": "gma-DA_2FAM.bin",
+     "n": 158
+    },
+    "DA/AV": {
+     "b": 199279,
+     "f": "gma-DA_2FAV.bin",
+     "n": 437
+    },
+    "DA/BE": {
+     "b": 7922,
+     "f": "gma-DA_2FBE.bin",
+     "n": 78
+    },
+    "DA/BG": {
+     "b": 5178,
+     "f": "gma-DA_2FBG.bin",
+     "n": 63
+    },
+    "DA/BM": {
+     "b": 82235,
+     "f": "gma-DA_2FBM.bin",
+     "n": 595
+    },
+    "DA/BW": {
+     "b": 169653,
+     "f": "gma-DA_2FBW.bin",
+     "n": 1061
+    },
+    "DA/CG": {
+     "b": 8447,
+     "f": "gma-DA_2FCG.bin",
+     "n": 85
+    },
+    "DA/EW": {
+     "b": 5566,
+     "f": "gma-DA_2FEW.bin",
+     "n": 51
+    },
+    "DA/HE": {
+     "b": 81058,
+     "f": "gma-DA_2FHE.bin",
+     "n": 562
+    },
+    "DA/IS": {
+     "b": 2295,
+     "f": "gma-DA_2FIS.bin",
+     "n": 22
+    },
+    "DA/KW": {
+     "b": 3144,
+     "f": "gma-DA_2FKW.bin",
+     "n": 38
+    },
+    "DA/MF": {
+     "b": 7933,
+     "f": "gma-DA_2FMF.bin",
+     "n": 88
+    },
+    "DA/ND": {
+     "b": 62635,
+     "f": "gma-DA_2FND.bin",
+     "n": 166
+    },
+    "DA/NI": {
+     "b": 106175,
+     "f": "gma-DA_2FNI.bin",
+     "n": 398
+    },
+    "DA/NW": {
+     "b": 61692,
+     "f": "gma-DA_2FNW.bin",
+     "n": 376
+    },
+    "DA/RP": {
+     "b": 104713,
+     "f": "gma-DA_2FRP.bin",
+     "n": 542
+    },
+    "DA/SA": {
+     "b": 98425,
+     "f": "gma-DA_2FSA.bin",
+     "n": 339
+    },
+    "DA/SR": {
+     "b": 12678,
+     "f": "gma-DA_2FSR.bin",
+     "n": 83
+    },
+    "DA/SX": {
+     "b": 159155,
+     "f": "gma-DA_2FSX.bin",
+     "n": 770
+    },
+    "DA/TH": {
+     "b": 167838,
+     "f": "gma-DA_2FTH.bin",
+     "n": 899
+    },
+    "DA/WS": {
+     "b": 9166,
+     "f": "gma-DA_2FWS.bin",
+     "n": 97
+    },
+    "DB": {
+     "b": 310,
+     "f": "gma-DB.bin",
+     "n": 2
+    },
+    "E7": {
+     "b": 71,
+     "f": "gma-E7.bin",
+     "n": 1
+    },
+    "E7M": {
+     "b": 1340,
+     "f": "gma-E7M.bin",
+     "n": 16
+    },
+    "EA1": {
+     "b": 203,
+     "f": "gma-EA1.bin",
+     "n": 3
+    },
+    "EA2": {
+     "b": 3353,
+     "f": "gma-EA2.bin",
+     "n": 54
+    },
+    "EA6": {
+     "b": 3351,
+     "f": "gma-EA6.bin",
+     "n": 50
+    },
+    "EC": {
+     "b": 38465,
+     "f": "gma-EC.bin",
+     "n": 418
+    },
+    "EC6": {
+     "b": 2461,
+     "f": "gma-EC6.bin",
+     "n": 31
+    },
+    "EC8": {
+     "b": 18052,
+     "f": "gma-EC8.bin",
+     "n": 147
+    },
+    "EI": {
+     "b": 25418,
+     "f": "gma-EI.bin",
+     "n": 329
+    },
+    "ERM": {
+     "b": 122774,
+     "f": "gma-ERM.bin",
+     "n": 704
+    },
+    "ESM": {
+     "b": 118,
+     "f": "gma-ESM.bin",
+     "n": 1
+    },
+    "F": {
+     "b": 10992,
+     "f": "gma-F.bin",
+     "n": 104
+    },
+    "FA": {
+     "b": 209941,
+     "f": "gma-FA.bin",
+     "n": 1437
+    },
+    "FC": {
+     "b": 192,
+     "f": "gma-FC.bin",
+     "n": 4
+    },
+    "G": {
+     "b": 27542,
+     "f": "gma-G.bin",
+     "n": 269
+    },
+    "GD": {
+     "b": 384,
+     "f": "gma-GD.bin",
+     "n": 6
+    },
+    "GI": {
+     "b": 4309,
+     "f": "gma-GI.bin",
+     "n": 49
+    },
+    "GJ": {
+     "b": 312,
+     "f": "gma-GJ.bin",
+     "n": 1
+    },
+    "GM": {
+     "b": 63373,
+     "f": "gma-GM.bin",
+     "n": 855
+    },
+    "GU": {
+     "b": 758,
+     "f": "gma-GU.bin",
+     "n": 2
+    },
+    "GW": {
+     "b": 16826,
+     "f": "gma-GW.bin",
+     "n": 208
+    },
+    "HB9": {
+     "b": 17281,
+     "f": "gma-HB9.bin",
+     "n": 246
+    },
+    "HBL": {
+     "b": 343,
+     "f": "gma-HBL.bin",
+     "n": 4
+    },
+    "HG": {
+     "b": 73152,
+     "f": "gma-HG.bin",
+     "n": 468
+    },
+    "HK": {
+     "b": 763,
+     "f": "gma-HK.bin",
+     "n": 10
+    },
+    "I": {
+     "b": 61,
+     "f": "gma-I.bin",
+     "n": 1
+    },
+    "IT": {
+     "b": 57179,
+     "f": "gma-IT.bin",
+     "n": 476
+    },
+    "JWM": {
+     "b": 167,
+     "f": "gma-JWM.bin",
+     "n": 3
+    },
+    "K1": {
+     "b": 93,
+     "f": "gma-K1.bin",
+     "n": 1
+    },
+    "K4C": {
+     "b": 727,
+     "f": "gma-K4C.bin",
+     "n": 12
+    },
+    "K4T": {
+     "b": 711,
+     "f": "gma-K4T.bin",
+     "n": 10
+    },
+    "K5N": {
+     "b": 48,
+     "f": "gma-K5N.bin",
+     "n": 1
+    },
+    "K5T": {
+     "b": 487,
+     "f": "gma-K5T.bin",
+     "n": 3
+    },
+    "K6": {
+     "b": 49,
+     "f": "gma-K6.bin",
+     "n": 1
+    },
+    "K7M": {
+     "b": 2010,
+     "f": "gma-K7M.bin",
+     "n": 36
+    },
+    "K7O": {
+     "b": 97,
+     "f": "gma-K7O.bin",
+     "n": 2
+    },
+    "LB": {
+     "b": 3891,
+     "f": "gma-LB.bin",
+     "n": 46
+    },
+    "LYM": {
+     "b": 1833,
+     "f": "gma-LYM.bin",
+     "n": 4
+    },
+    "LZM/AI": {
+     "b": 13706,
+     "f": "gma-LZM_2FAI.bin",
+     "n": 72
+    },
+    "LZM/AP": {
+     "b": 13742,
+     "f": "gma-LZM_2FAP.bin",
+     "n": 67
+    },
+    "LZM/BH": {
+     "b": 1071,
+     "f": "gma-LZM_2FBH.bin",
+     "n": 7
+    },
+    "LZM/BI": {
+     "b": 2304,
+     "f": "gma-LZM_2FBI.bin",
+     "n": 18
+    },
+    "LZM/BL": {
+     "b": 438,
+     "f": "gma-LZM_2FBL.bin",
+     "n": 6
+    },
+    "LZM/BO": {
+     "b": 3292,
+     "f": "gma-LZM_2FBO.bin",
+     "n": 14
+    },
+    "LZM/BR": {
+     "b": 9734,
+     "f": "gma-LZM_2FBR.bin",
+     "n": 69
+    },
+    "LZM/CG": {
+     "b": 5305,
+     "f": "gma-LZM_2FCG.bin",
+     "n": 22
+    },
+    "LZM/CH": {
+     "b": 515,
+     "f": "gma-LZM_2FCH.bin",
+     "n": 7
+    },
+    "LZM/CI": {
+     "b": 11978,
+     "f": "gma-LZM_2FCI.bin",
+     "n": 72
+    },
+    "LZM/CP": {
+     "b": 23364,
+     "f": "gma-LZM_2FCP.bin",
+     "n": 134
+    },
+    "LZM/CU": {
+     "b": 3528,
+     "f": "gma-LZM_2FCU.bin",
+     "n": 21
+    },
+    "LZM/DB": {
+     "b": 762,
+     "f": "gma-LZM_2FDB.bin",
+     "n": 5
+    },
+    "LZM/DR": {
+     "b": 7684,
+     "f": "gma-LZM_2FDR.bin",
+     "n": 47
+    },
+    "LZM/EL": {
+     "b": 5015,
+     "f": "gma-LZM_2FEL.bin",
+     "n": 27
+    },
+    "LZM/EM": {
+     "b": 24451,
+     "f": "gma-LZM_2FEM.bin",
+     "n": 103
+    },
+    "LZM/EN": {
+     "b": 25514,
+     "f": "gma-LZM_2FEN.bin",
+     "n": 116
+    },
+    "LZM/EO": {
+     "b": 6030,
+     "f": "gma-LZM_2FEO.bin",
+     "n": 41
+    },
+    "LZM/EP": {
+     "b": 15564,
+     "f": "gma-LZM_2FEP.bin",
+     "n": 65
+    },
+    "LZM/ER": {
+     "b": 9820,
+     "f": "gma-LZM_2FER.bin",
+     "n": 75
+    },
+    "LZM/ET": {
+     "b": 26645,
+     "f": "gma-LZM_2FET.bin",
+     "n": 143
+    },
+    "LZM/EV": {
+     "b": 2444,
+     "f": "gma-LZM_2FEV.bin",
+     "n": 14
+    },
+    "LZM/EZ": {
+     "b": 249,
+     "f": "gma-LZM_2FEZ.bin",
+     "n": 3
+    },
+    "LZM/GB": {
+     "b": 6735,
+     "f": "gma-LZM_2FGB.bin",
+     "n": 44
+    },
+    "LZM/GO": {
+     "b": 12347,
+     "f": "gma-LZM_2FGO.bin",
+     "n": 82
+    },
+    "LZM/GR": {
+     "b": 307,
+     "f": "gma-LZM_2FGR.bin",
+     "n": 4
+    },
+    "LZM/KC": {
+     "b": 25137,
+     "f": "gma-LZM_2FKC.bin",
+     "n": 132
+    },
+    "LZM/KF": {
+     "b": 15320,
+     "f": "gma-LZM_2FKF.bin",
+     "n": 94
+    },
+    "LZM/KI": {
+     "b": 2131,
+     "f": "gma-LZM_2FKI.bin",
+     "n": 14
+    },
+    "LZM/KK": {
+     "b": 3398,
+     "f": "gma-LZM_2FKK.bin",
+     "n": 19
+    },
+    "LZM/KO": {
+     "b": 5159,
+     "f": "gma-LZM_2FKO.bin",
+     "n": 30
+    },
+    "LZM/KR": {
+     "b": 10506,
+     "f": "gma-LZM_2FKR.bin",
+     "n": 58
+    },
+    "LZM/KT": {
+     "b": 19358,
+     "f": "gma-LZM_2FKT.bin",
+     "n": 113
+    },
+    "LZM/KZ": {
+     "b": 8641,
+     "f": "gma-LZM_2FKZ.bin",
+     "n": 55
+    },
+    "LZM/LA": {
+     "b": 18302,
+     "f": "gma-LZM_2FLA.bin",
+     "n": 98
+    },
+    "LZM/LI": {
+     "b": 2054,
+     "f": "gma-LZM_2FLI.bin",
+     "n": 13
+    },
+    "LZM/LL": {
+     "b": 7654,
+     "f": "gma-LZM_2FLL.bin",
+     "n": 34
+    },
+    "LZM/LO": {
+     "b": 5448,
+     "f": "gma-LZM_2FLO.bin",
+     "n": 37
+    },
+    "LZM/LS": {
+     "b": 1353,
+     "f": "gma-LZM_2FLS.bin",
+     "n": 9
+    },
+    "LZM/LT": {
+     "b": 5988,
+     "f": "gma-LZM_2FLT.bin",
+     "n": 29
+    },
+    "LZM/LU": {
+     "b": 762,
+     "f": "gma-LZM_2FLU.bin",
+     "n": 6
+    },
+    "LZM/MA": {
+     "b": 4191,
+     "f": "gma-LZM_2FMA.bin",
+     "n": 31
+    },
+    "LZM/MC": {
+     "b": 3154,
+     "f": "gma-LZM_2FMC.bin",
+     "n": 21
+    },
+    "LZM/MK": {
+     "b": 8654,
+     "f": "gma-LZM_2FMK.bin",
+     "n": 51
+    },
+    "LZM/ML": {
+     "b": 7294,
+     "f": "gma-LZM_2FML.bin",
+     "n": 39
+    },
+    "LZM/MU": {
+     "b": 10208,
+     "f": "gma-LZM_2FMU.bin",
+     "n": 69
+    },
+    "LZM/NE": {
+     "b": 41680,
+     "f": "gma-LZM_2FNE.bin",
+     "n": 147
+    },
+    "LZM/NW": {
+     "b": 29671,
+     "f": "gma-LZM_2FNW.bin",
+     "n": 109
+    },
+    "LZM/OG": {
+     "b": 6909,
+     "f": "gma-LZM_2FOG.bin",
+     "n": 30
+    },
+    "LZM/OS": {
+     "b": 6199,
+     "f": "gma-LZM_2FOS.bin",
+     "n": 37
+    },
+    "LZM/PE": {
+     "b": 2081,
+     "f": "gma-LZM_2FPE.bin",
+     "n": 16
+    },
+    "LZM/PL": {
+     "b": 15290,
+     "f": "gma-LZM_2FPL.bin",
+     "n": 62
+    },
+    "LZM/PO": {
+     "b": 8836,
+     "f": "gma-LZM_2FPO.bin",
+     "n": 54
+    },
+    "LZM/PR": {
+     "b": 11800,
+     "f": "gma-LZM_2FPR.bin",
+     "n": 94
+    },
+    "LZM/PV": {
+     "b": 9308,
+     "f": "gma-LZM_2FPV.bin",
+     "n": 46
+    },
+    "LZM/RD": {
+     "b": 1728,
+     "f": "gma-LZM_2FRD.bin",
+     "n": 18
+    },
+    "LZM/RI": {
+     "b": 33568,
+     "f": "gma-LZM_2FRI.bin",
+     "n": 219
+    },
+    "LZM/RU": {
+     "b": 1175,
+     "f": "gma-LZM_2FRU.bin",
+     "n": 8
+    },
+    "LZM/RV": {
+     "b": 1887,
+     "f": "gma-LZM_2FRV.bin",
+     "n": 14
+    },
+    "LZM/RZ": {
+     "b": 6818,
+     "f": "gma-LZM_2FRZ.bin",
+     "n": 40
+    },
+    "LZM/SA": {
+     "b": 5088,
+     "f": "gma-LZM_2FSA.bin",
+     "n": 24
+    },
+    "LZM/SC": {
+     "b": 538,
+     "f": "gma-LZM_2FSC.bin",
+     "n": 5
+    },
+    "LZM/SD": {
+     "b": 25270,
+     "f": "gma-LZM_2FSD.bin",
+     "n": 133
+    },
+    "LZM/SI": {
+     "b": 30361,
+     "f": "gma-LZM_2FSI.bin",
+     "n": 151
+    },
+    "LZM/SL": {
+     "b": 725,
+     "f": "gma-LZM_2FSL.bin",
+     "n": 8
+    },
+    "LZM/SN": {
+     "b": 6954,
+     "f": "gma-LZM_2FSN.bin",
+     "n": 43
+    },
+    "LZM/SO": {
+     "b": 12254,
+     "f": "gma-LZM_2FSO.bin",
+     "n": 70
+    },
+    "LZM/SP": {
+     "b": 24210,
+     "f": "gma-LZM_2FSP.bin",
+     "n": 135
+    },
+    "LZM/SR": {
+     "b": 132341,
+     "f": "gma-LZM_2FSR.bin",
+     "n": 932
+    },
+    "LZM/ST": {
+     "b": 11623,
+     "f": "gma-LZM_2FST.bin",
+     "n": 60
+    },
+    "LZM/SV": {
+     "b": 6277,
+     "f": "gma-LZM_2FSV.bin",
+     "n": 39
+    },
+    "LZM/SZ": {
+     "b": 502,
+     "f": "gma-LZM_2FSZ.bin",
+     "n": 4
+    },
+    "LZM/TG": {
+     "b": 2410,
+     "f": "gma-LZM_2FTG.bin",
+     "n": 15
+    },
+    "LZM/TN": {
+     "b": 10545,
+     "f": "gma-LZM_2FTN.bin",
+     "n": 69
+    },
+    "LZM/TR": {
+     "b": 6987,
+     "f": "gma-LZM_2FTR.bin",
+     "n": 47
+    },
+    "LZM/TU": {
+     "b": 6698,
+     "f": "gma-LZM_2FTU.bin",
+     "n": 38
+    },
+    "LZM/TV": {
+     "b": 16645,
+     "f": "gma-LZM_2FTV.bin",
+     "n": 84
+    },
+    "LZM/VA": {
+     "b": 22409,
+     "f": "gma-LZM_2FVA.bin",
+     "n": 125
+    },
+    "LZM/VC": {
+     "b": 5281,
+     "f": "gma-LZM_2FVC.bin",
+     "n": 35
+    },
+    "LZM/VE": {
+     "b": 4830,
+     "f": "gma-LZM_2FVE.bin",
+     "n": 26
+    },
+    "LZM/VH": {
+     "b": 21770,
+     "f": "gma-LZM_2FVH.bin",
+     "n": 137
+    },
+    "LZM/VI": {
+     "b": 9746,
+     "f": "gma-LZM_2FVI.bin",
+     "n": 64
+    },
+    "LZM/VK": {
+     "b": 8723,
+     "f": "gma-LZM_2FVK.bin",
+     "n": 40
+    },
+    "LZM/VL": {
+     "b": 8957,
+     "f": "gma-LZM_2FVL.bin",
+     "n": 45
+    },
+    "LZM/VR": {
+     "b": 7138,
+     "f": "gma-LZM_2FVR.bin",
+     "n": 59
+    },
+    "LZM/VS": {
+     "b": 5758,
+     "f": "gma-LZM_2FVS.bin",
+     "n": 37
+    },
+    "LZM/WP": {
+     "b": 50084,
+     "f": "gma-LZM_2FWP.bin",
+     "n": 315
+    },
+    "LZM/WR": {
+     "b": 59686,
+     "f": "gma-LZM_2FWR.bin",
+     "n": 392
+    },
+    "LZM/YZ": {
+     "b": 5159,
+     "f": "gma-LZM_2FYZ.bin",
+     "n": 32
+    },
+    "LZM/ZA": {
+     "b": 3084,
+     "f": "gma-LZM_2FZA.bin",
+     "n": 21
+    },
+    "LZM/ZE": {
+     "b": 3508,
+     "f": "gma-LZM_2FZE.bin",
+     "n": 24
+    },
+    "LZM/ZT": {
+     "b": 6753,
+     "f": "gma-LZM_2FZT.bin",
+     "n": 61
+    },
+    "M": {
+     "b": 5980,
+     "f": "gma-M.bin",
+     "n": 43
+    },
+    "MM": {
+     "b": 59,
+     "f": "gma-MM.bin",
+     "n": 1
+    },
+    "MW": {
+     "b": 8765,
+     "f": "gma-MW.bin",
+     "n": 72
+    },
+    "OE": {
+     "b": 321,
+     "f": "gma-OE.bin",
+     "n": 5
+    },
+    "OE0/BL": {
+     "b": 2127,
+     "f": "gma-OE0_2FBL.bin",
+     "n": 18
+    },
+    "OE0/KT": {
+     "b": 21296,
+     "f": "gma-OE0_2FKT.bin",
+     "n": 158
+    },
+    "OE0/NO": {
+     "b": 14562,
+     "f": "gma-OE0_2FNO.bin",
+     "n": 138
+    },
+    "OE0/OO": {
+     "b": 26813,
+     "f": "gma-OE0_2FOO.bin",
+     "n": 237
+    },
+    "OE0/SB": {
+     "b": 18672,
+     "f": "gma-OE0_2FSB.bin",
+     "n": 223
+    },
+    "OE0/ST": {
+     "b": 20766,
+     "f": "gma-OE0_2FST.bin",
+     "n": 211
+    },
+    "OE0/TI": {
+     "b": 35878,
+     "f": "gma-OE0_2FTI.bin",
+     "n": 427
+    },
+    "OE0/VB": {
+     "b": 35643,
+     "f": "gma-OE0_2FVB.bin",
+     "n": 413
+    },
+    "OE0/WI": {
+     "b": 3753,
+     "f": "gma-OE0_2FWI.bin",
+     "n": 16
+    },
+    "OF0": {
+     "b": 112,
+     "f": "gma-OF0.bin",
+     "n": 1
+    },
+    "OK": {
+     "b": 494,
+     "f": "gma-OK.bin",
+     "n": 6
+    },
+    "OL/JC": {
+     "b": 154984,
+     "f": "gma-OL_2FJC.bin",
+     "n": 993
+    },
+    "OL/JM": {
+     "b": 86476,
+     "f": "gma-OL_2FJM.bin",
+     "n": 435
+    },
+    "OL/KA": {
+     "b": 93633,
+     "f": "gma-OL_2FKA.bin",
+     "n": 455
+    },
+    "OL/KR": {
+     "b": 53154,
+     "f": "gma-OL_2FKR.bin",
+     "n": 316
+    },
+    "OL/LI": {
+     "b": 69488,
+     "f": "gma-OL_2FLI.bin",
+     "n": 477
+    },
+    "OL/MO": {
+     "b": 28032,
+     "f": "gma-OL_2FMO.bin",
+     "n": 202
+    },
+    "OL/OL": {
+     "b": 25389,
+     "f": "gma-OL_2FOL.bin",
+     "n": 155
+    },
+    "OL/PA": {
+     "b": 34437,
+     "f": "gma-OL_2FPA.bin",
+     "n": 216
+    },
+    "OL/PL": {
+     "b": 198158,
+     "f": "gma-OL_2FPL.bin",
+     "n": 1089
+    },
+    "OL/ST": {
+     "b": 165362,
+     "f": "gma-OL_2FST.bin",
+     "n": 889
+    },
+    "OL/US": {
+     "b": 117399,
+     "f": "gma-OL_2FUS.bin",
+     "n": 745
+    },
+    "OL/VY": {
+     "b": 38298,
+     "f": "gma-OL_2FVY.bin",
+     "n": 245
+    },
+    "OL/ZL": {
+     "b": 18792,
+     "f": "gma-OL_2FZL.bin",
+     "n": 151
+    },
+    "OM0": {
+     "b": 4231,
+     "f": "gma-OM0.bin",
+     "n": 43
+    },
+    "ON": {
+     "b": 153,
+     "f": "gma-ON.bin",
+     "n": 1
+    },
+    "OP": {
+     "b": 9773,
+     "f": "gma-OP.bin",
+     "n": 58
+    },
+    "OV": {
+     "b": 8886,
+     "f": "gma-OV.bin",
+     "n": 28
+    },
+    "OY": {
+     "b": 10374,
+     "f": "gma-OY.bin",
+     "n": 132
+    },
+    "PA": {
+     "b": 659,
+     "f": "gma-PA.bin",
+     "n": 1
+    },
+    "PB": {
+     "b": 4002,
+     "f": "gma-PB.bin",
+     "n": 10
+    },
+    "PJM": {
+     "b": 1778,
+     "f": "gma-PJM.bin",
+     "n": 17
+    },
+    "R2": {
+     "b": 2075,
+     "f": "gma-R2.bin",
+     "n": 6
+    },
+    "R4": {
+     "b": 84,
+     "f": "gma-R4.bin",
+     "n": 1
+    },
+    "R5": {
+     "b": 10439,
+     "f": "gma-R5.bin",
+     "n": 109
+    },
+    "R6": {
+     "b": 192,
+     "f": "gma-R6.bin",
+     "n": 2
+    },
+    "S50": {
+     "b": 12463,
+     "f": "gma-S50.bin",
+     "n": 151
+    },
+    "SA": {
+     "b": 425,
+     "f": "gma-SA.bin",
+     "n": 5
+    },
+    "SO/BI": {
+     "b": 70,
+     "f": "gma-SO_2FBI.bin",
+     "n": 1
+    },
+    "SO/BS": {
+     "b": 95,
+     "f": "gma-SO_2FBS.bin",
+     "n": 1
+    },
+    "SO/BZ": {
+     "b": 180,
+     "f": "gma-SO_2FBZ.bin",
+     "n": 3
+    },
+    "SO/DS": {
+     "b": 22603,
+     "f": "gma-SO_2FDS.bin",
+     "n": 170
+    },
+    "SO/IS": {
+     "b": 877,
+     "f": "gma-SO_2FIS.bin",
+     "n": 5
+    },
+    "SO/KA": {
+     "b": 56,
+     "f": "gma-SO_2FKA.bin",
+     "n": 1
+    },
+    "SO/KP": {
+     "b": 1918,
+     "f": "gma-SO_2FKP.bin",
+     "n": 6
+    },
+    "SO/LB": {
+     "b": 3114,
+     "f": "gma-SO_2FLB.bin",
+     "n": 9
+    },
+    "SO/LD": {
+     "b": 8536,
+     "f": "gma-SO_2FLD.bin",
+     "n": 27
+    },
+    "SO/LU": {
+     "b": 57446,
+     "f": "gma-SO_2FLU.bin",
+     "n": 141
+    },
+    "SO/MP": {
+     "b": 85935,
+     "f": "gma-SO_2FMP.bin",
+     "n": 357
+    },
+    "SO/MZ": {
+     "b": 6518,
+     "f": "gma-SO_2FMZ.bin",
+     "n": 21
+    },
+    "SO/OP": {
+     "b": 7594,
+     "f": "gma-SO_2FOP.bin",
+     "n": 43
+    },
+    "SO/PD": {
+     "b": 28246,
+     "f": "gma-SO_2FPD.bin",
+     "n": 81
+    },
+    "SO/PK": {
+     "b": 199045,
+     "f": "gma-SO_2FPK.bin",
+     "n": 816
+    },
+    "SO/PM": {
+     "b": 6710,
+     "f": "gma-SO_2FPM.bin",
+     "n": 18
+    },
+    "SO/SK": {
+     "b": 44865,
+     "f": "gma-SO_2FSK.bin",
+     "n": 201
+    },
+    "SO/SL": {
+     "b": 26037,
+     "f": "gma-SO_2FSL.bin",
+     "n": 97
+    },
+    "SO/SW": {
+     "b": 127,
+     "f": "gma-SO_2FSW.bin",
+     "n": 1
+    },
+    "SO/TA": {
+     "b": 271,
+     "f": "gma-SO_2FTA.bin",
+     "n": 5
+    },
+    "SO/WM": {
+     "b": 13947,
+     "f": "gma-SO_2FWM.bin",
+     "n": 35
+    },
+    "SO/WP": {
+     "b": 3946,
+     "f": "gma-SO_2FWP.bin",
+     "n": 14
+    },
+    "SO/ZP": {
+     "b": 12047,
+     "f": "gma-SO_2FZP.bin",
+     "n": 26
+    },
+    "SX": {
+     "b": 1377,
+     "f": "gma-SX.bin",
+     "n": 17
+    },
+    "TC": {
+     "b": 1833,
+     "f": "gma-TC.bin",
+     "n": 23
+    },
+    "UNM": {
+     "b": 8842,
+     "f": "gma-UNM.bin",
+     "n": 86
+    },
+    "US": {
+     "b": 7492,
+     "f": "gma-US.bin",
+     "n": 85
+    },
+    "V5M": {
+     "b": 7684,
+     "f": "gma-V5M.bin",
+     "n": 74
+    },
+    "VA": {
+     "b": 1030,
+     "f": "gma-VA.bin",
+     "n": 1
+    },
+    "VA6": {
+     "b": 1178,
+     "f": "gma-VA6.bin",
+     "n": 17
+    },
+    "VA7": {
+     "b": 823,
+     "f": "gma-VA7.bin",
+     "n": 11
+    },
+    "VE9": {
+     "b": 69,
+     "f": "gma-VE9.bin",
+     "n": 1
+    },
+    "VK1": {
+     "b": 2634,
+     "f": "gma-VK1.bin",
+     "n": 42
+    },
+    "VK6": {
+     "b": 8742,
+     "f": "gma-VK6.bin",
+     "n": 86
+    },
+    "W": {
+     "b": 172,
+     "f": "gma-W.bin",
+     "n": 3
+    },
+    "XCT": {
+     "b": 970,
+     "f": "gma-XCT.bin",
+     "n": 12
+    },
+    "XE7": {
+     "b": 196,
+     "f": "gma-XE7.bin",
+     "n": 3
+    },
+    "XEA1": {
+     "b": 10395,
+     "f": "gma-XEA1.bin",
+     "n": 125
+    },
+    "XEA2": {
+     "b": 751,
+     "f": "gma-XEA2.bin",
+     "n": 10
+    },
+    "XEA4": {
+     "b": 4995,
+     "f": "gma-XEA4.bin",
+     "n": 55
+    },
+    "XEA5": {
+     "b": 94,
+     "f": "gma-XEA5.bin",
+     "n": 1
+    },
+    "XEI": {
+     "b": 69,
+     "f": "gma-XEI.bin",
+     "n": 1
+    },
+    "XG": {
+     "b": 505,
+     "f": "gma-XG.bin",
+     "n": 2
+    },
+    "XGM": {
+     "b": 710,
+     "f": "gma-XGM.bin",
+     "n": 8
+    },
+    "XGW": {
+     "b": 79,
+     "f": "gma-XGW.bin",
+     "n": 1
+    },
+    "XHA": {
+     "b": 79,
+     "f": "gma-XHA.bin",
+     "n": 1
+    },
+    "XHL": {
+     "b": 523,
+     "f": "gma-XHL.bin",
+     "n": 9
+    },
+    "XI": {
+     "b": 1414,
+     "f": "gma-XI.bin",
+     "n": 27
+    },
+    "XJA": {
+     "b": 4818,
+     "f": "gma-XJA.bin",
+     "n": 62
+    },
+    "XJA5": {
+     "b": 373,
+     "f": "gma-XJA5.bin",
+     "n": 3
+    },
+    "XJA6": {
+     "b": 1550,
+     "f": "gma-XJA6.bin",
+     "n": 21
+    },
+    "XJA8": {
+     "b": 866,
+     "f": "gma-XJA8.bin",
+     "n": 14
+    },
+    "XKLA": {
+     "b": 55,
+     "f": "gma-XKLA.bin",
+     "n": 1
+    },
+    "XKLF": {
+     "b": 786,
+     "f": "gma-XKLF.bin",
+     "n": 15
+    },
+    "XKLS": {
+     "b": 129,
+     "f": "gma-XKLS.bin",
+     "n": 2
+    },
+    "XKP4": {
+     "b": 308,
+     "f": "gma-XKP4.bin",
+     "n": 4
+    },
+    "XLA": {
+     "b": 1831,
+     "f": "gma-XLA.bin",
+     "n": 20
+    },
+    "XLX": {
+     "b": 191,
+     "f": "gma-XLX.bin",
+     "n": 1
+    },
+    "XLZ": {
+     "b": 1890,
+     "f": "gma-XLZ.bin",
+     "n": 27
+    },
+    "XOE": {
+     "b": 1111,
+     "f": "gma-XOE.bin",
+     "n": 16
+    },
+    "XON": {
+     "b": 330,
+     "f": "gma-XON.bin",
+     "n": 2
+    },
+    "XPY1": {
+     "b": 62,
+     "f": "gma-XPY1.bin",
+     "n": 1
+    },
+    "XSM": {
+     "b": 2222,
+     "f": "gma-XSM.bin",
+     "n": 25
+    },
+    "XSP": {
+     "b": 797,
+     "f": "gma-XSP.bin",
+     "n": 8
+    },
+    "XSV": {
+     "b": 92,
+     "f": "gma-XSV.bin",
+     "n": 1
+    },
+    "XTF": {
+     "b": 135,
+     "f": "gma-XTF.bin",
+     "n": 2
+    },
+    "XUT": {
+     "b": 239,
+     "f": "gma-XUT.bin",
+     "n": 3
+    },
+    "XVE1": {
+     "b": 765,
+     "f": "gma-XVE1.bin",
+     "n": 5
+    },
+    "XVE2": {
+     "b": 1074,
+     "f": "gma-XVE2.bin",
+     "n": 12
+    },
+    "XVE6": {
+     "b": 742,
+     "f": "gma-XVE6.bin",
+     "n": 14
+    },
+    "XVE7": {
+     "b": 307,
+     "f": "gma-XVE7.bin",
+     "n": 2
+    },
+    "XVK3": {
+     "b": 1130,
+     "f": "gma-XVK3.bin",
+     "n": 13
+    },
+    "XVK4": {
+     "b": 126,
+     "f": "gma-XVK4.bin",
+     "n": 2
+    },
+    "XVK6": {
+     "b": 797,
+     "f": "gma-XVK6.bin",
+     "n": 10
+    },
+    "XW0C": {
+     "b": 270,
+     "f": "gma-XW0C.bin",
+     "n": 3
+    },
+    "XW1": {
+     "b": 283,
+     "f": "gma-XW1.bin",
+     "n": 4
+    },
+    "XW3": {
+     "b": 3427,
+     "f": "gma-XW3.bin",
+     "n": 28
+    },
+    "XW4C": {
+     "b": 186,
+     "f": "gma-XW4C.bin",
+     "n": 3
+    },
+    "XW4K": {
+     "b": 664,
+     "f": "gma-XW4K.bin",
+     "n": 3
+    },
+    "XW4V": {
+     "b": 1726,
+     "f": "gma-XW4V.bin",
+     "n": 16
+    },
+    "XW5A": {
+     "b": 153,
+     "f": "gma-XW5A.bin",
+     "n": 1
+    },
+    "XW5N": {
+     "b": 699,
+     "f": "gma-XW5N.bin",
+     "n": 9
+    },
+    "XW5T": {
+     "b": 163,
+     "f": "gma-XW5T.bin",
+     "n": 3
+    },
+    "XW6": {
+     "b": 1819,
+     "f": "gma-XW6.bin",
+     "n": 25
+    },
+    "XW7A": {
+     "b": 320,
+     "f": "gma-XW7A.bin",
+     "n": 5
+    },
+    "XW7I": {
+     "b": 837,
+     "f": "gma-XW7I.bin",
+     "n": 13
+    },
+    "XW7M": {
+     "b": 1200,
+     "f": "gma-XW7M.bin",
+     "n": 13
+    },
+    "XW7N": {
+     "b": 846,
+     "f": "gma-XW7N.bin",
+     "n": 15
+    },
+    "XW7O": {
+     "b": 938,
+     "f": "gma-XW7O.bin",
+     "n": 12
+    },
+    "XW7W": {
+     "b": 3380,
+     "f": "gma-XW7W.bin",
+     "n": 43
+    },
+    "XW7Y": {
+     "b": 459,
+     "f": "gma-XW7Y.bin",
+     "n": 6
+    },
+    "XW8V": {
+     "b": 400,
+     "f": "gma-XW8V.bin",
+     "n": 1
+    },
+    "XYO": {
+     "b": 149,
+     "f": "gma-XYO.bin",
+     "n": 2
+    },
+    "XYU": {
+     "b": 432,
+     "f": "gma-XYU.bin",
+     "n": 6
+    },
+    "XZ3": {
+     "b": 67,
+     "f": "gma-XZ3.bin",
+     "n": 1
+    },
+    "XZL1": {
+     "b": 1595,
+     "f": "gma-XZL1.bin",
+     "n": 22
+    },
+    "XZL3": {
+     "b": 3731,
+     "f": "gma-XZL3.bin",
+     "n": 57
+    },
+    "XZS": {
+     "b": 4321,
+     "f": "gma-XZS.bin",
+     "n": 44
+    },
+    "YLM": {
+     "b": 183,
+     "f": "gma-YLM.bin",
+     "n": 2
+    },
+    "YP": {
+     "b": 4826,
+     "f": "gma-YP.bin",
+     "n": 43
+    },
+    "YT": {
+     "b": 523,
+     "f": "gma-YT.bin",
+     "n": 7
+    },
+    "Z3M": {
+     "b": 799,
+     "f": "gma-Z3M.bin",
+     "n": 8
+    },
+    "ZM1": {
+     "b": 164,
+     "f": "gma-ZM1.bin",
+     "n": 1
+    },
+    "ZM3": {
+     "b": 228,
+     "f": "gma-ZM3.bin",
+     "n": 2
+    },
+    "ZT": {
+     "b": 15124,
+     "f": "gma-ZT.bin",
+     "n": 140
+    }
+   },
+   "count": 32094,
+   "zoneMeters": 25
+  },
+  "hema": {
+   "chunks": {
+    "1B": {
+     "b": 1610,
+     "f": "hema-1B.bin",
+     "n": 23
+    },
+    "5B": {
+     "b": 4568,
+     "f": "hema-5B.bin",
+     "n": 70
+    },
+    "9H": {
+     "b": 257,
+     "f": "hema-9H.bin",
+     "n": 2
+    },
+    "9M2": {
+     "b": 4753,
+     "f": "hema-9M2.bin",
+     "n": 81
+    },
+    "9M8": {
+     "b": 39062,
+     "f": "hema-9M8.bin",
+     "n": 660
+    },
+    "C3": {
+     "b": 545,
+     "f": "hema-C3.bin",
+     "n": 11
+    },
+    "CT": {
+     "b": 29680,
+     "f": "hema-CT.bin",
+     "n": 362
+    },
+    "DL": {
+     "b": 89424,
+     "f": "hema-DL.bin",
+     "n": 915
+    },
+    "EA1": {
+     "b": 12279,
+     "f": "hema-EA1.bin",
+     "n": 202
+    },
+    "EA2": {
+     "b": 3270,
+     "f": "hema-EA2.bin",
+     "n": 53
+    },
+    "EA3": {
+     "b": 3966,
+     "f": "hema-EA3.bin",
+     "n": 56
+    },
+    "EA5": {
+     "b": 24039,
+     "f": "hema-EA5.bin",
+     "n": 345
+    },
+    "EA6": {
+     "b": 4450,
+     "f": "hema-EA6.bin",
+     "n": 69
+    },
+    "EA8": {
+     "b": 762,
+     "f": "hema-EA8.bin",
+     "n": 13
+    },
+    "EI": {
+     "b": 25493,
+     "f": "hema-EI.bin",
+     "n": 330
+    },
+    "F": {
+     "b": 27830,
+     "f": "hema-F.bin",
+     "n": 348
+    },
+    "G": {
+     "b": 28806,
+     "f": "hema-G.bin",
+     "n": 280
+    },
+    "GD": {
+     "b": 384,
+     "f": "hema-GD.bin",
+     "n": 6
+    },
+    "GI": {
+     "b": 4309,
+     "f": "hema-GI.bin",
+     "n": 49
+    },
+    "GJ": {
+     "b": 312,
+     "f": "hema-GJ.bin",
+     "n": 1
+    },
+    "GM": {
+     "b": 70785,
+     "f": "hema-GM.bin",
+     "n": 962
+    },
+    "GU": {
+     "b": 758,
+     "f": "hema-GU.bin",
+     "n": 2
+    },
+    "GW": {
+     "b": 18153,
+     "f": "hema-GW.bin",
+     "n": 225
+    },
+    "OE": {
+     "b": 11632,
+     "f": "hema-OE.bin",
+     "n": 226
+    },
+    "OK": {
+     "b": 38023,
+     "f": "hema-OK.bin",
+     "n": 423
+    },
+    "ON": {
+     "b": 2800,
+     "f": "hema-ON.bin",
+     "n": 19
+    },
+    "PA": {
+     "b": 712,
+     "f": "hema-PA.bin",
+     "n": 2
+    },
+    "VE3": {
+     "b": 23214,
+     "f": "hema-VE3.bin",
+     "n": 196
+    },
+    "VK1": {
+     "b": 2774,
+     "f": "hema-VK1.bin",
+     "n": 45
+    },
+    "VK3": {
+     "b": 45447,
+     "f": "hema-VK3.bin",
+     "n": 604
+    },
+    "VK5": {
+     "b": 5297,
+     "f": "hema-VK5.bin",
+     "n": 44
+    },
+    "VK6": {
+     "b": 17492,
+     "f": "hema-VK6.bin",
+     "n": 185
+    },
+    "VK9": {
+     "b": 176,
+     "f": "hema-VK9.bin",
+     "n": 3
+    },
+    "VP8": {
+     "b": 5491,
+     "f": "hema-VP8.bin",
+     "n": 77
+    },
+    "ZL1/HAK": {
+     "b": 4423,
+     "f": "hema-ZL1_2FHAK.bin",
+     "n": 53
+    },
+    "ZL1/HBP": {
+     "b": 19352,
+     "f": "hema-ZL1_2FHBP.bin",
+     "n": 295
+    },
+    "ZL1/HGI": {
+     "b": 16404,
+     "f": "hema-ZL1_2FHGI.bin",
+     "n": 251
+    },
+    "ZL1/HHB": {
+     "b": 20138,
+     "f": "hema-ZL1_2FHHB.bin",
+     "n": 288
+    },
+    "ZL1/HNL": {
+     "b": 10884,
+     "f": "hema-ZL1_2FHNL.bin",
+     "n": 162
+    },
+    "ZL1/HTN": {
+     "b": 4649,
+     "f": "hema-ZL1_2FHTN.bin",
+     "n": 67
+    },
+    "ZL1/HWK": {
+     "b": 21771,
+     "f": "hema-ZL1_2FHWK.bin",
+     "n": 302
+    },
+    "ZL1/HWL": {
+     "b": 14874,
+     "f": "hema-ZL1_2FHWL.bin",
+     "n": 205
+    },
+    "ZL3/HCB": {
+     "b": 44353,
+     "f": "hema-ZL3_2FHCB.bin",
+     "n": 762
+    },
+    "ZL3/HMB": {
+     "b": 17037,
+     "f": "hema-ZL3_2FHMB.bin",
+     "n": 313
+    },
+    "ZL3/HOT": {
+     "b": 6472,
+     "f": "hema-ZL3_2FHOT.bin",
+     "n": 83
+    },
+    "ZL3/HSL": {
+     "b": 9821,
+     "f": "hema-ZL3_2FHSL.bin",
+     "n": 139
+    },
+    "ZL3/HTM": {
+     "b": 9758,
+     "f": "hema-ZL3_2FHTM.bin",
+     "n": 173
+    },
+    "ZL3/HWC": {
+     "b": 31261,
+     "f": "hema-ZL3_2FHWC.bin",
+     "n": 547
+    }
+   },
+   "count": 10529,
+   "zoneMeters": 25
+  },
+  "sota": {
+   "chunks": {
+    "3B8": {
+     "b": 1411,
+     "f": "sota-3B8.bin",
+     "n": 29
+    },
+    "3DA": {
+     "b": 1784,
+     "f": "sota-3DA.bin",
+     "n": 25
+    },
+    "3Y": {
+     "b": 83,
+     "f": "sota-3Y.bin",
+     "n": 1
+    },
+    "4O": {
+     "b": 18521,
+     "f": "sota-4O.bin",
+     "n": 308
+    },
+    "4X": {
+     "b": 2188,
+     "f": "sota-4X.bin",
+     "n": 25
+    },
+    "5B": {
+     "b": 3292,
+     "f": "sota-5B.bin",
+     "n": 48
+    },
+    "7P": {
+     "b": 6571,
+     "f": "sota-7P.bin",
+     "n": 109
+    },
+    "8P": {
+     "b": 80,
+     "f": "sota-8P.bin",
+     "n": 1
+    },
+    "9A": {
+     "b": 32165,
+     "f": "sota-9A.bin",
+     "n": 508
+    },
+    "9H": {
+     "b": 301,
+     "f": "sota-9H.bin",
+     "n": 2
+    },
+    "9M2": {
+     "b": 21636,
+     "f": "sota-9M2.bin",
+     "n": 373
+    },
+    "9M6": {
+     "b": 48,
+     "f": "sota-9M6.bin",
+     "n": 1
+    },
+    "9V": {
+     "b": 79,
+     "f": "sota-9V.bin",
+     "n": 1
+    },
+    "A6": {
+     "b": 5642,
+     "f": "sota-A6.bin",
+     "n": 110
+    },
+    "BV": {
+     "b": 32045,
+     "f": "sota-BV.bin",
+     "n": 589
+    },
+    "C3": {
+     "b": 460,
+     "f": "sota-C3.bin",
+     "n": 10
+    },
+    "CE3": {
+     "b": 6891,
+     "f": "sota-CE3.bin",
+     "n": 140
+    },
+    "CT": {
+     "b": 20431,
+     "f": "sota-CT.bin",
+     "n": 273
+    },
+    "CT3": {
+     "b": 1225,
+     "f": "sota-CT3.bin",
+     "n": 21
+    },
+    "CU": {
+     "b": 1603,
+     "f": "sota-CU.bin",
+     "n": 29
+    },
+    "CX": {
+     "b": 1863,
+     "f": "sota-CX.bin",
+     "n": 18
+    },
+    "D4": {
+     "b": 4517,
+     "f": "sota-D4.bin",
+     "n": 87
+    },
+    "DL": {
+     "b": 14028,
+     "f": "sota-DL.bin",
+     "n": 262
+    },
+    "DM": {
+     "b": 42705,
+     "f": "sota-DM.bin",
+     "n": 424
+    },
+    "DU2": {
+     "b": 47386,
+     "f": "sota-DU2.bin",
+     "n": 769
+    },
+    "DU3": {
+     "b": 12297,
+     "f": "sota-DU3.bin",
+     "n": 214
+    },
+    "DU4": {
+     "b": 11113,
+     "f": "sota-DU4.bin",
+     "n": 173
+    },
+    "DUC": {
+     "b": 9970,
+     "f": "sota-DUC.bin",
+     "n": 146
+    },
+    "E5": {
+     "b": 768,
+     "f": "sota-E5.bin",
+     "n": 7
+    },
+    "E7": {
+     "b": 43992,
+     "f": "sota-E7.bin",
+     "n": 646
+    },
+    "EA1": {
+     "b": 71495,
+     "f": "sota-EA1.bin",
+     "n": 1149
+    },
+    "EA2": {
+     "b": 44017,
+     "f": "sota-EA2.bin",
+     "n": 720
+    },
+    "EA3": {
+     "b": 23728,
+     "f": "sota-EA3.bin",
+     "n": 412
+    },
+    "EA4": {
+     "b": 33051,
+     "f": "sota-EA4.bin",
+     "n": 468
+    },
+    "EA5": {
+     "b": 32700,
+     "f": "sota-EA5.bin",
+     "n": 523
+    },
+    "EA6": {
+     "b": 5702,
+     "f": "sota-EA6.bin",
+     "n": 101
+    },
+    "EA7": {
+     "b": 43016,
+     "f": "sota-EA7.bin",
+     "n": 690
+    },
+    "EA8": {
+     "b": 6314,
+     "f": "sota-EA8.bin",
+     "n": 122
+    },
+    "EA9": {
+     "b": 86,
+     "f": "sota-EA9.bin",
+     "n": 1
+    },
+    "EI": {
+     "b": 27632,
+     "f": "sota-EI.bin",
+     "n": 389
+    },
+    "ER": {
+     "b": 3013,
+     "f": "sota-ER.bin",
+     "n": 26
+    },
+    "ES": {
+     "b": 308,
+     "f": "sota-ES.bin",
+     "n": 3
+    },
+    "F/AB": {
+     "b": 30340,
+     "f": "sota-F_2FAB.bin",
+     "n": 567
+    },
+    "F/AM": {
+     "b": 38852,
+     "f": "sota-F_2FAM.bin",
+     "n": 751
+    },
+    "F/CR": {
+     "b": 17867,
+     "f": "sota-F_2FCR.bin",
+     "n": 299
+    },
+    "F/JU": {
+     "b": 7387,
+     "f": "sota-F_2FJU.bin",
+     "n": 88
+    },
+    "F/MC": {
+     "b": 15006,
+     "f": "sota-F_2FMC.bin",
+     "n": 199
+    },
+    "F/PE": {
+     "b": 17683,
+     "f": "sota-F_2FPE.bin",
+     "n": 312
+    },
+    "F/PO": {
+     "b": 12518,
+     "f": "sota-F_2FPO.bin",
+     "n": 252
+    },
+    "FG": {
+     "b": 1130,
+     "f": "sota-FG.bin",
+     "n": 19
+    },
+    "FH": {
+     "b": 517,
+     "f": "sota-FH.bin",
+     "n": 11
+    },
+    "FJ": {
+     "b": 161,
+     "f": "sota-FJ.bin",
+     "n": 3
+    },
+    "FK": {
+     "b": 19907,
+     "f": "sota-FK.bin",
+     "n": 347
+    },
+    "FL": {
+     "b": 46598,
+     "f": "sota-FL.bin",
+     "n": 377
+    },
+    "FM": {
+     "b": 764,
+     "f": "sota-FM.bin",
+     "n": 15
+    },
+    "FP": {
+     "b": 298,
+     "f": "sota-FP.bin",
+     "n": 4
+    },
+    "FR": {
+     "b": 1107,
+     "f": "sota-FR.bin",
+     "n": 19
+    },
+    "FS": {
+     "b": 159,
+     "f": "sota-FS.bin",
+     "n": 2
+    },
+    "FW": {
+     "b": 214,
+     "f": "sota-FW.bin",
+     "n": 3
+    },
+    "G": {
+     "b": 15283,
+     "f": "sota-G.bin",
+     "n": 173
+    },
+    "GD": {
+     "b": 349,
+     "f": "sota-GD.bin",
+     "n": 5
+    },
+    "GI": {
+     "b": 5134,
+     "f": "sota-GI.bin",
+     "n": 65
+    },
+    "GJ": {
+     "b": 311,
+     "f": "sota-GJ.bin",
+     "n": 1
+    },
+    "GM": {
+     "b": 81837,
+     "f": "sota-GM.bin",
+     "n": 1219
+    },
+    "GU": {
+     "b": 737,
+     "f": "sota-GU.bin",
+     "n": 2
+    },
+    "GW": {
+     "b": 11790,
+     "f": "sota-GW.bin",
+     "n": 159
+    },
+    "HA": {
+     "b": 20669,
+     "f": "sota-HA.bin",
+     "n": 241
+    },
+    "HB": {
+     "b": 67959,
+     "f": "sota-HB.bin",
+     "n": 1341
+    },
+    "HB0": {
+     "b": 490,
+     "f": "sota-HB0.bin",
+     "n": 9
+    },
+    "HI": {
+     "b": 25857,
+     "f": "sota-HI.bin",
+     "n": 418
+    },
+    "HL/BS": {
+     "b": 1363,
+     "f": "sota-HL_2FBS.bin",
+     "n": 26
+    },
+    "HL/CB": {
+     "b": 13192,
+     "f": "sota-HL_2FCB.bin",
+     "n": 247
+    },
+    "HL/CN": {
+     "b": 8386,
+     "f": "sota-HL_2FCN.bin",
+     "n": 145
+    },
+    "HL/DG": {
+     "b": 998,
+     "f": "sota-HL_2FDG.bin",
+     "n": 19
+    },
+    "HL/DJ": {
+     "b": 582,
+     "f": "sota-HL_2FDJ.bin",
+     "n": 11
+    },
+    "HL/GB": {
+     "b": 24429,
+     "f": "sota-HL_2FGB.bin",
+     "n": 430
+    },
+    "HL/GG": {
+     "b": 10363,
+     "f": "sota-HL_2FGG.bin",
+     "n": 176
+    },
+    "HL/GJ": {
+     "b": 481,
+     "f": "sota-HL_2FGJ.bin",
+     "n": 8
+    },
+    "HL/GN": {
+     "b": 18093,
+     "f": "sota-HL_2FGN.bin",
+     "n": 332
+    },
+    "HL/GW": {
+     "b": 22204,
+     "f": "sota-HL_2FGW.bin",
+     "n": 398
+    },
+    "HL/IN": {
+     "b": 1854,
+     "f": "sota-HL_2FIN.bin",
+     "n": 36
+    },
+    "HL/JB": {
+     "b": 11815,
+     "f": "sota-HL_2FJB.bin",
+     "n": 215
+    },
+    "HL/JJ": {
+     "b": 279,
+     "f": "sota-HL_2FJJ.bin",
+     "n": 5
+    },
+    "HL/JN": {
+     "b": 20475,
+     "f": "sota-HL_2FJN.bin",
+     "n": 381
+    },
+    "HL/SL": {
+     "b": 694,
+     "f": "sota-HL_2FSL.bin",
+     "n": 12
+    },
+    "HL/US": {
+     "b": 1171,
+     "f": "sota-HL_2FUS.bin",
+     "n": 21
+    },
+    "HR": {
+     "b": 53440,
+     "f": "sota-HR.bin",
+     "n": 890
+    },
+    "I/AA": {
+     "b": 12071,
+     "f": "sota-I_2FAA.bin",
+     "n": 233
+    },
+    "I/AB": {
+     "b": 8836,
+     "f": "sota-I_2FAB.bin",
+     "n": 152
+    },
+    "I/BS": {
+     "b": 7919,
+     "f": "sota-I_2FBS.bin",
+     "n": 112
+    },
+    "I/CA": {
+     "b": 12715,
+     "f": "sota-I_2FCA.bin",
+     "n": 223
+    },
+    "I/CL": {
+     "b": 8322,
+     "f": "sota-I_2FCL.bin",
+     "n": 133
+    },
+    "I/ER": {
+     "b": 6376,
+     "f": "sota-I_2FER.bin",
+     "n": 107
+    },
+    "I/FV": {
+     "b": 10498,
+     "f": "sota-I_2FFV.bin",
+     "n": 206
+    },
+    "I/LG": {
+     "b": 5593,
+     "f": "sota-I_2FLG.bin",
+     "n": 103
+    },
+    "I/LO": {
+     "b": 17441,
+     "f": "sota-I_2FLO.bin",
+     "n": 372
+    },
+    "I/LZ": {
+     "b": 12895,
+     "f": "sota-I_2FLZ.bin",
+     "n": 218
+    },
+    "I/MC": {
+     "b": 7988,
+     "f": "sota-I_2FMC.bin",
+     "n": 134
+    },
+    "I/MO": {
+     "b": 3626,
+     "f": "sota-I_2FMO.bin",
+     "n": 52
+    },
+    "I/PM": {
+     "b": 17837,
+     "f": "sota-I_2FPM.bin",
+     "n": 373
+    },
+    "I/PU": {
+     "b": 2264,
+     "f": "sota-I_2FPU.bin",
+     "n": 21
+    },
+    "I/SI": {
+     "b": 17532,
+     "f": "sota-I_2FSI.bin",
+     "n": 291
+    },
+    "I/TN": {
+     "b": 10855,
+     "f": "sota-I_2FTN.bin",
+     "n": 222
+    },
+    "I/TO": {
+     "b": 14473,
+     "f": "sota-I_2FTO.bin",
+     "n": 227
+    },
+    "I/UM": {
+     "b": 6733,
+     "f": "sota-I_2FUM.bin",
+     "n": 106
+    },
+    "I/VA": {
+     "b": 6489,
+     "f": "sota-I_2FVA.bin",
+     "n": 139
+    },
+    "I/VE": {
+     "b": 15109,
+     "f": "sota-I_2FVE.bin",
+     "n": 284
+    },
+    "IA": {
+     "b": 195,
+     "f": "sota-IA.bin",
+     "n": 3
+    },
+    "IS0": {
+     "b": 20121,
+     "f": "sota-IS0.bin",
+     "n": 313
+    },
+    "J8": {
+     "b": 561,
+     "f": "sota-J8.bin",
+     "n": 12
+    },
+    "JA/AC": {
+     "b": 3294,
+     "f": "sota-JA_2FAC.bin",
+     "n": 51
+    },
+    "JA/AM": {
+     "b": 4899,
+     "f": "sota-JA_2FAM.bin",
+     "n": 87
+    },
+    "JA/AT": {
+     "b": 9648,
+     "f": "sota-JA_2FAT.bin",
+     "n": 170
+    },
+    "JA/CB": {
+     "b": 810,
+     "f": "sota-JA_2FCB.bin",
+     "n": 13
+    },
+    "JA/FI": {
+     "b": 6391,
+     "f": "sota-JA_2FFI.bin",
+     "n": 107
+    },
+    "JA/FS": {
+     "b": 14464,
+     "f": "sota-JA_2FFS.bin",
+     "n": 247
+    },
+    "JA/GF": {
+     "b": 16360,
+     "f": "sota-JA_2FGF.bin",
+     "n": 272
+    },
+    "JA/GM": {
+     "b": 5252,
+     "f": "sota-JA_2FGM.bin",
+     "n": 105
+    },
+    "JA/HG": {
+     "b": 16150,
+     "f": "sota-JA_2FHG.bin",
+     "n": 289
+    },
+    "JA/HS": {
+     "b": 17925,
+     "f": "sota-JA_2FHS.bin",
+     "n": 299
+    },
+    "JA/IB": {
+     "b": 1551,
+     "f": "sota-JA_2FIB.bin",
+     "n": 25
+    },
+    "JA/IK": {
+     "b": 2444,
+     "f": "sota-JA_2FIK.bin",
+     "n": 32
+    },
+    "JA/IT": {
+     "b": 13572,
+     "f": "sota-JA_2FIT.bin",
+     "n": 225
+    },
+    "JA/KN": {
+     "b": 1980,
+     "f": "sota-JA_2FKN.bin",
+     "n": 33
+    },
+    "JA/KT": {
+     "b": 9913,
+     "f": "sota-JA_2FKT.bin",
+     "n": 163
+    },
+    "JA/ME": {
+     "b": 7898,
+     "f": "sota-JA_2FME.bin",
+     "n": 142
+    },
+    "JA/MG": {
+     "b": 6053,
+     "f": "sota-JA_2FMG.bin",
+     "n": 99
+    },
+    "JA/NI": {
+     "b": 10314,
+     "f": "sota-JA_2FNI.bin",
+     "n": 187
+    },
+    "JA/NN": {
+     "b": 13472,
+     "f": "sota-JA_2FNN.bin",
+     "n": 243
+    },
+    "JA/NR": {
+     "b": 4247,
+     "f": "sota-JA_2FNR.bin",
+     "n": 74
+    },
+    "JA/OS": {
+     "b": 1611,
+     "f": "sota-JA_2FOS.bin",
+     "n": 21
+    },
+    "JA/OY": {
+     "b": 13686,
+     "f": "sota-JA_2FOY.bin",
+     "n": 216
+    },
+    "JA/SI": {
+     "b": 5725,
+     "f": "sota-JA_2FSI.bin",
+     "n": 86
+    },
+    "JA/SN": {
+     "b": 11153,
+     "f": "sota-JA_2FSN.bin",
+     "n": 198
+    },
+    "JA/SO": {
+     "b": 9218,
+     "f": "sota-JA_2FSO.bin",
+     "n": 161
+    },
+    "JA/ST": {
+     "b": 1400,
+     "f": "sota-JA_2FST.bin",
+     "n": 25
+    },
+    "JA/TG": {
+     "b": 6524,
+     "f": "sota-JA_2FTG.bin",
+     "n": 119
+    },
+    "JA/TK": {
+     "b": 2156,
+     "f": "sota-JA_2FTK.bin",
+     "n": 39
+    },
+    "JA/TT": {
+     "b": 3961,
+     "f": "sota-JA_2FTT.bin",
+     "n": 66
+    },
+    "JA/TY": {
+     "b": 4020,
+     "f": "sota-JA_2FTY.bin",
+     "n": 69
+    },
+    "JA/WK": {
+     "b": 8265,
+     "f": "sota-JA_2FWK.bin",
+     "n": 142
+    },
+    "JA/YG": {
+     "b": 15288,
+     "f": "sota-JA_2FYG.bin",
+     "n": 253
+    },
+    "JA/YM": {
+     "b": 8892,
+     "f": "sota-JA_2FYM.bin",
+     "n": 161
+    },
+    "JA/YN": {
+     "b": 5383,
+     "f": "sota-JA_2FYN.bin",
+     "n": 99
+    },
+    "JA5": {
+     "b": 34631,
+     "f": "sota-JA5.bin",
+     "n": 598
+    },
+    "JA6": {
+     "b": 61411,
+     "f": "sota-JA6.bin",
+     "n": 1028
+    },
+    "JA8": {
+     "b": 54259,
+     "f": "sota-JA8.bin",
+     "n": 925
+    },
+    "JW": {
+     "b": 80149,
+     "f": "sota-JW.bin",
+     "n": 1422
+    },
+    "JX": {
+     "b": 209,
+     "f": "sota-JX.bin",
+     "n": 4
+    },
+    "K0M": {
+     "b": 3757,
+     "f": "sota-K0M.bin",
+     "n": 33
+    },
+    "KH0": {
+     "b": 1327,
+     "f": "sota-KH0.bin",
+     "n": 19
+    },
+    "KH2": {
+     "b": 324,
+     "f": "sota-KH2.bin",
+     "n": 3
+    },
+    "KH6": {
+     "b": 4574,
+     "f": "sota-KH6.bin",
+     "n": 67
+    },
+    "KH8": {
+     "b": 607,
+     "f": "sota-KH8.bin",
+     "n": 11
+    },
+    "KLA/AE": {
+     "b": 63,
+     "f": "sota-KLA_2FAE.bin",
+     "n": 1
+    },
+    "KLA/AN": {
+     "b": 9376,
+     "f": "sota-KLA_2FAN.bin",
+     "n": 190
+    },
+    "KLA/AW": {
+     "b": 57,
+     "f": "sota-KLA_2FAW.bin",
+     "n": 1
+    },
+    "KLA/BE": {
+     "b": 1002,
+     "f": "sota-KLA_2FBE.bin",
+     "n": 21
+    },
+    "KLA/BR": {
+     "b": 162,
+     "f": "sota-KLA_2FBR.bin",
+     "n": 2
+    },
+    "KLA/CE": {
+     "b": 40408,
+     "f": "sota-KLA_2FCE.bin",
+     "n": 782
+    },
+    "KLA/CW": {
+     "b": 43265,
+     "f": "sota-KLA_2FCW.bin",
+     "n": 835
+    },
+    "KLA/DI": {
+     "b": 58,
+     "f": "sota-KLA_2FDI.bin",
+     "n": 1
+    },
+    "KLA/KM": {
+     "b": 23520,
+     "f": "sota-KLA_2FKM.bin",
+     "n": 470
+    },
+    "KLA/KN": {
+     "b": 37498,
+     "f": "sota-KLA_2FKN.bin",
+     "n": 752
+    },
+    "KLA/KS": {
+     "b": 36625,
+     "f": "sota-KLA_2FKS.bin",
+     "n": 713
+    },
+    "KLA/LN": {
+     "b": 34651,
+     "f": "sota-KLA_2FLN.bin",
+     "n": 627
+    },
+    "KLA/LS": {
+     "b": 36524,
+     "f": "sota-KLA_2FLS.bin",
+     "n": 697
+    },
+    "KLA/MC": {
+     "b": 32349,
+     "f": "sota-KLA_2FMC.bin",
+     "n": 599
+    },
+    "KLA/ME": {
+     "b": 34758,
+     "f": "sota-KLA_2FME.bin",
+     "n": 643
+    },
+    "KLA/MW": {
+     "b": 44547,
+     "f": "sota-KLA_2FMW.bin",
+     "n": 851
+    },
+    "KLA/NK": {
+     "b": 27880,
+     "f": "sota-KLA_2FNK.bin",
+     "n": 509
+    },
+    "KLA/SK": {
+     "b": 22475,
+     "f": "sota-KLA_2FSK.bin",
+     "n": 433
+    },
+    "KLA/VE": {
+     "b": 44565,
+     "f": "sota-KLA_2FVE.bin",
+     "n": 844
+    },
+    "KLA/VW": {
+     "b": 47530,
+     "f": "sota-KLA_2FVW.bin",
+     "n": 902
+    },
+    "KLA/YA": {
+     "b": 31464,
+     "f": "sota-KLA_2FYA.bin",
+     "n": 566
+    },
+    "KLF/AE": {
+     "b": 40284,
+     "f": "sota-KLF_2FAE.bin",
+     "n": 737
+    },
+    "KLF/AW": {
+     "b": 41255,
+     "f": "sota-KLF_2FAW.bin",
+     "n": 707
+    },
+    "KLF/CE": {
+     "b": 39888,
+     "f": "sota-KLF_2FCE.bin",
+     "n": 773
+    },
+    "KLF/CW": {
+     "b": 30651,
+     "f": "sota-KLF_2FCW.bin",
+     "n": 585
+    },
+    "KLF/DE": {
+     "b": 35939,
+     "f": "sota-KLF_2FDE.bin",
+     "n": 685
+    },
+    "KLF/FN": {
+     "b": 12714,
+     "f": "sota-KLF_2FFN.bin",
+     "n": 207
+    },
+    "KLF/KU": {
+     "b": 52,
+     "f": "sota-KLF_2FKU.bin",
+     "n": 1
+    },
+    "KLF/ME": {
+     "b": 32987,
+     "f": "sota-KLF_2FME.bin",
+     "n": 644
+    },
+    "KLF/MW": {
+     "b": 28528,
+     "f": "sota-KLF_2FMW.bin",
+     "n": 515
+    },
+    "KLF/NE": {
+     "b": 34071,
+     "f": "sota-KLF_2FNE.bin",
+     "n": 651
+    },
+    "KLF/NO": {
+     "b": 61,
+     "f": "sota-KLF_2FNO.bin",
+     "n": 1
+    },
+    "KLF/NW": {
+     "b": 33703,
+     "f": "sota-KLF_2FNW.bin",
+     "n": 583
+    },
+    "KLF/SF": {
+     "b": 16936,
+     "f": "sota-KLF_2FSF.bin",
+     "n": 297
+    },
+    "KLF/TT": {
+     "b": 48987,
+     "f": "sota-KLF_2FTT.bin",
+     "n": 823
+    },
+    "KLF/YK": {
+     "b": 2578,
+     "f": "sota-KLF_2FYK.bin",
+     "n": 42
+    },
+    "KLS/HA": {
+     "b": 17430,
+     "f": "sota-KLS_2FHA.bin",
+     "n": 349
+    },
+    "KLS/HO": {
+     "b": 2903,
+     "f": "sota-KLS_2FHO.bin",
+     "n": 60
+    },
+    "KLS/JU": {
+     "b": 22189,
+     "f": "sota-KLS_2FJU.bin",
+     "n": 410
+    },
+    "KLS/KE": {
+     "b": 2359,
+     "f": "sota-KLS_2FKE.bin",
+     "n": 41
+    },
+    "KLS/PE": {
+     "b": 407,
+     "f": "sota-KLS_2FPE.bin",
+     "n": 8
+    },
+    "KLS/SI": {
+     "b": 31879,
+     "f": "sota-KLS_2FSI.bin",
+     "n": 566
+    },
+    "KLS/SK": {
+     "b": 3682,
+     "f": "sota-KLS_2FSK.bin",
+     "n": 75
+    },
+    "KLS/WR": {
+     "b": 19378,
+     "f": "sota-KLS_2FWR.bin",
+     "n": 316
+    },
+    "KP4": {
+     "b": 5609,
+     "f": "sota-KP4.bin",
+     "n": 95
+    },
+    "LA/AA": {
+     "b": 10471,
+     "f": "sota-LA_2FAA.bin",
+     "n": 124
+    },
+    "LA/AH": {
+     "b": 2067,
+     "f": "sota-LA_2FAH.bin",
+     "n": 19
+    },
+    "LA/BU": {
+     "b": 12443,
+     "f": "sota-LA_2FBU.bin",
+     "n": 161
+    },
+    "LA/FM": {
+     "b": 33675,
+     "f": "sota-LA_2FFM.bin",
+     "n": 425
+    },
+    "LA/HE": {
+     "b": 36090,
+     "f": "sota-LA_2FHE.bin",
+     "n": 509
+    },
+    "LA/HL": {
+     "b": 31793,
+     "f": "sota-LA_2FHL.bin",
+     "n": 429
+    },
+    "LA/HM": {
+     "b": 19823,
+     "f": "sota-LA_2FHM.bin",
+     "n": 257
+    },
+    "LA/MR": {
+     "b": 43974,
+     "f": "sota-LA_2FMR.bin",
+     "n": 760
+    },
+    "LA/NL": {
+     "b": 27614,
+     "f": "sota-LA_2FNL.bin",
+     "n": 531
+    },
+    "LA/NT": {
+     "b": 33988,
+     "f": "sota-LA_2FNT.bin",
+     "n": 412
+    },
+    "LA/OF": {
+     "b": 254,
+     "f": "sota-LA_2FOF.bin",
+     "n": 2
+    },
+    "LA/OL": {
+     "b": 25365,
+     "f": "sota-LA_2FOL.bin",
+     "n": 361
+    },
+    "LA/OS": {
+     "b": 506,
+     "f": "sota-LA_2FOS.bin",
+     "n": 4
+    },
+    "LA/RL": {
+     "b": 21934,
+     "f": "sota-LA_2FRL.bin",
+     "n": 308
+    },
+    "LA/SA": {
+     "b": 20212,
+     "f": "sota-LA_2FSA.bin",
+     "n": 333
+    },
+    "LA/SF": {
+     "b": 40787,
+     "f": "sota-LA_2FSF.bin",
+     "n": 599
+    },
+    "LA/ST": {
+     "b": 25758,
+     "f": "sota-LA_2FST.bin",
+     "n": 325
+    },
+    "LA/TM": {
+     "b": 23402,
+     "f": "sota-LA_2FTM.bin",
+     "n": 307
+    },
+    "LA/TN": {
+     "b": 29342,
+     "f": "sota-LA_2FTN.bin",
+     "n": 473
+    },
+    "LA/TR": {
+     "b": 25926,
+     "f": "sota-LA_2FTR.bin",
+     "n": 415
+    },
+    "LA/VA": {
+     "b": 8788,
+     "f": "sota-LA_2FVA.bin",
+     "n": 110
+    },
+    "LA/VF": {
+     "b": 1642,
+     "f": "sota-LA_2FVF.bin",
+     "n": 18
+    },
+    "LUD": {
+     "b": 3492,
+     "f": "sota-LUD.bin",
+     "n": 48
+    },
+    "LUH": {
+     "b": 2256,
+     "f": "sota-LUH.bin",
+     "n": 36
+    },
+    "LUI": {
+     "b": 204,
+     "f": "sota-LUI.bin",
+     "n": 3
+    },
+    "LUK": {
+     "b": 5734,
+     "f": "sota-LUK.bin",
+     "n": 88
+    },
+    "LUM": {
+     "b": 43681,
+     "f": "sota-LUM.bin",
+     "n": 821
+    },
+    "LUN": {
+     "b": 175,
+     "f": "sota-LUN.bin",
+     "n": 2
+    },
+    "LUP": {
+     "b": 48703,
+     "f": "sota-LUP.bin",
+     "n": 865
+    },
+    "LUQ": {
+     "b": 3010,
+     "f": "sota-LUQ.bin",
+     "n": 30
+    },
+    "LUR": {
+     "b": 47072,
+     "f": "sota-LUR.bin",
+     "n": 797
+    },
+    "LUS": {
+     "b": 31105,
+     "f": "sota-LUS.bin",
+     "n": 506
+    },
+    "LUU": {
+     "b": 57,
+     "f": "sota-LUU.bin",
+     "n": 1
+    },
+    "LUV": {
+     "b": 24613,
+     "f": "sota-LUV.bin",
+     "n": 397
+    },
+    "LUY": {
+     "b": 52174,
+     "f": "sota-LUY.bin",
+     "n": 902
+    },
+    "LX": {
+     "b": 575,
+     "f": "sota-LX.bin",
+     "n": 4
+    },
+    "LY": {
+     "b": 820,
+     "f": "sota-LY.bin",
+     "n": 3
+    },
+    "LZ": {
+     "b": 45048,
+     "f": "sota-LZ.bin",
+     "n": 674
+    },
+    "OD": {
+     "b": 2530,
+     "f": "sota-OD.bin",
+     "n": 16
+    },
+    "OE/BL": {
+     "b": 212,
+     "f": "sota-OE_2FBL.bin",
+     "n": 2
+    },
+    "OE/KT": {
+     "b": 15459,
+     "f": "sota-OE_2FKT.bin",
+     "n": 282
+    },
+    "OE/NO": {
+     "b": 13387,
+     "f": "sota-OE_2FNO.bin",
+     "n": 199
+    },
+    "OE/OO": {
+     "b": 12458,
+     "f": "sota-OE_2FOO.bin",
+     "n": 219
+    },
+    "OE/SB": {
+     "b": 12369,
+     "f": "sota-OE_2FSB.bin",
+     "n": 247
+    },
+    "OE/ST": {
+     "b": 24390,
+     "f": "sota-OE_2FST.bin",
+     "n": 433
+    },
+    "OE/TI": {
+     "b": 27522,
+     "f": "sota-OE_2FTI.bin",
+     "n": 599
+    },
+    "OE/TL": {
+     "b": 2968,
+     "f": "sota-OE_2FTL.bin",
+     "n": 58
+    },
+    "OE/VB": {
+     "b": 6323,
+     "f": "sota-OE_2FVB.bin",
+     "n": 131
+    },
+    "OE/WI": {
+     "b": 90,
+     "f": "sota-OE_2FWI.bin",
+     "n": 1
+    },
+    "OH": {
+     "b": 26301,
+     "f": "sota-OH.bin",
+     "n": 300
+    },
+    "OK": {
+     "b": 18737,
+     "f": "sota-OK.bin",
+     "n": 231
+    },
+    "OM": {
+     "b": 25265,
+     "f": "sota-OM.bin",
+     "n": 370
+    },
+    "ON": {
+     "b": 3168,
+     "f": "sota-ON.bin",
+     "n": 18
+    },
+    "OY": {
+     "b": 6747,
+     "f": "sota-OY.bin",
+     "n": 108
+    },
+    "OZ": {
+     "b": 1997,
+     "f": "sota-OZ.bin",
+     "n": 12
+    },
+    "P4": {
+     "b": 73,
+     "f": "sota-P4.bin",
+     "n": 1
+    },
+    "PA": {
+     "b": 732,
+     "f": "sota-PA.bin",
+     "n": 2
+    },
+    "PJ2": {
+     "b": 161,
+     "f": "sota-PJ2.bin",
+     "n": 3
+    },
+    "PJ4": {
+     "b": 50,
+     "f": "sota-PJ4.bin",
+     "n": 1
+    },
+    "PJ5": {
+     "b": 110,
+     "f": "sota-PJ5.bin",
+     "n": 2
+    },
+    "PJ6": {
+     "b": 105,
+     "f": "sota-PJ6.bin",
+     "n": 2
+    },
+    "PJ7": {
+     "b": 138,
+     "f": "sota-PJ7.bin",
+     "n": 3
+    },
+    "PP1/AC": {
+     "b": 7062,
+     "f": "sota-PP1_2FAC.bin",
+     "n": 124
+    },
+    "PP1/AL": {
+     "b": 7247,
+     "f": "sota-PP1_2FAL.bin",
+     "n": 132
+    },
+    "PP1/CI": {
+     "b": 11392,
+     "f": "sota-PP1_2FCI.bin",
+     "n": 217
+    },
+    "PP1/CO": {
+     "b": 13365,
+     "f": "sota-PP1_2FCO.bin",
+     "n": 238
+    },
+    "PP1/GP": {
+     "b": 4920,
+     "f": "sota-PP1_2FGP.bin",
+     "n": 92
+    },
+    "PP1/IM": {
+     "b": 374,
+     "f": "sota-PP1_2FIM.bin",
+     "n": 7
+    },
+    "PP1/LI": {
+     "b": 5774,
+     "f": "sota-PP1_2FLI.bin",
+     "n": 111
+    },
+    "PP1/MO": {
+     "b": 779,
+     "f": "sota-PP1_2FMO.bin",
+     "n": 16
+    },
+    "PP1/NC": {
+     "b": 10758,
+     "f": "sota-PP1_2FNC.bin",
+     "n": 212
+    },
+    "PP1/SF": {
+     "b": 12995,
+     "f": "sota-PP1_2FSF.bin",
+     "n": 242
+    },
+    "PP1/SM": {
+     "b": 122,
+     "f": "sota-PP1_2FSM.bin",
+     "n": 2
+    },
+    "PP1/ST": {
+     "b": 6272,
+     "f": "sota-PP1_2FST.bin",
+     "n": 109
+    },
+    "PP1/VI": {
+     "b": 1851,
+     "f": "sota-PP1_2FVI.bin",
+     "n": 36
+    },
+    "PP2": {
+     "b": 60069,
+     "f": "sota-PP2.bin",
+     "n": 756
+    },
+    "PP5": {
+     "b": 38490,
+     "f": "sota-PP5.bin",
+     "n": 600
+    },
+    "PP6": {
+     "b": 2267,
+     "f": "sota-PP6.bin",
+     "n": 30
+    },
+    "PP7": {
+     "b": 7617,
+     "f": "sota-PP7.bin",
+     "n": 123
+    },
+    "PQ2": {
+     "b": 28371,
+     "f": "sota-PQ2.bin",
+     "n": 374
+    },
+    "PR8": {
+     "b": 13960,
+     "f": "sota-PR8.bin",
+     "n": 102
+    },
+    "PS7": {
+     "b": 14223,
+     "f": "sota-PS7.bin",
+     "n": 212
+    },
+    "PS8": {
+     "b": 14336,
+     "f": "sota-PS8.bin",
+     "n": 122
+    },
+    "PT2": {
+     "b": 556,
+     "f": "sota-PT2.bin",
+     "n": 4
+    },
+    "PT7": {
+     "b": 45333,
+     "f": "sota-PT7.bin",
+     "n": 745
+    },
+    "PY1": {
+     "b": 68287,
+     "f": "sota-PY1.bin",
+     "n": 1289
+    },
+    "PY2": {
+     "b": 51297,
+     "f": "sota-PY2.bin",
+     "n": 804
+    },
+    "PY3": {
+     "b": 18525,
+     "f": "sota-PY3.bin",
+     "n": 220
+    },
+    "PY4/BH": {
+     "b": 20727,
+     "f": "sota-PY4_2FBH.bin",
+     "n": 311
+    },
+    "PY4/CM": {
+     "b": 3036,
+     "f": "sota-PY4_2FCM.bin",
+     "n": 35
+    },
+    "PY4/CV": {
+     "b": 2400,
+     "f": "sota-PY4_2FCV.bin",
+     "n": 35
+    },
+    "PY4/JQ": {
+     "b": 43038,
+     "f": "sota-PY4_2FJQ.bin",
+     "n": 543
+    },
+    "PY4/ML": {
+     "b": 28046,
+     "f": "sota-PY4_2FML.bin",
+     "n": 519
+    },
+    "PY4/MO": {
+     "b": 19325,
+     "f": "sota-PY4_2FMO.bin",
+     "n": 337
+    },
+    "PY4/NM": {
+     "b": 14179,
+     "f": "sota-PY4_2FNM.bin",
+     "n": 177
+    },
+    "PY4/NO": {
+     "b": 5893,
+     "f": "sota-PY4_2FNO.bin",
+     "n": 52
+    },
+    "PY4/OM": {
+     "b": 5199,
+     "f": "sota-PY4_2FOM.bin",
+     "n": 74
+    },
+    "PY4/SM": {
+     "b": 26934,
+     "f": "sota-PY4_2FSM.bin",
+     "n": 427
+    },
+    "PY4/TM": {
+     "b": 2377,
+     "f": "sota-PY4_2FTM.bin",
+     "n": 21
+    },
+    "PY4/VL": {
+     "b": 30402,
+     "f": "sota-PY4_2FVL.bin",
+     "n": 537
+    },
+    "PY4/VM": {
+     "b": 30280,
+     "f": "sota-PY4_2FVM.bin",
+     "n": 519
+    },
+    "PY4/VO": {
+     "b": 29604,
+     "f": "sota-PY4_2FVO.bin",
+     "n": 471
+    },
+    "PY5": {
+     "b": 24744,
+     "f": "sota-PY5.bin",
+     "n": 377
+    },
+    "PY6/CN": {
+     "b": 31551,
+     "f": "sota-PY6_2FCN.bin",
+     "n": 479
+    },
+    "PY6/CS": {
+     "b": 31514,
+     "f": "sota-PY6_2FCS.bin",
+     "n": 467
+    },
+    "PY6/EO": {
+     "b": 2139,
+     "f": "sota-PY6_2FEO.bin",
+     "n": 20
+    },
+    "PY6/II": {
+     "b": 19752,
+     "f": "sota-PY6_2FII.bin",
+     "n": 319
+    },
+    "PY6/JV": {
+     "b": 33268,
+     "f": "sota-PY6_2FJV.bin",
+     "n": 501
+    },
+    "PY6/NE": {
+     "b": 7582,
+     "f": "sota-PY6_2FNE.bin",
+     "n": 112
+    },
+    "PY6/PS": {
+     "b": 20667,
+     "f": "sota-PY6_2FPS.bin",
+     "n": 376
+    },
+    "PY6/SA": {
+     "b": 965,
+     "f": "sota-PY6_2FSA.bin",
+     "n": 8
+    },
+    "PY6/SF": {
+     "b": 14100,
+     "f": "sota-PY6_2FSF.bin",
+     "n": 189
+    },
+    "PYF": {
+     "b": 103,
+     "f": "sota-PYF.bin",
+     "n": 2
+    },
+    "PYT": {
+     "b": 210,
+     "f": "sota-PYT.bin",
+     "n": 2
+    },
+    "R3": {
+     "b": 5055,
+     "f": "sota-R3.bin",
+     "n": 9
+    },
+    "R9U": {
+     "b": 28555,
+     "f": "sota-R9U.bin",
+     "n": 348
+    },
+    "S5": {
+     "b": 24401,
+     "f": "sota-S5.bin",
+     "n": 407
+    },
+    "S7": {
+     "b": 1120,
+     "f": "sota-S7.bin",
+     "n": 23
+    },
+    "SM": {
+     "b": 88636,
+     "f": "sota-SM.bin",
+     "n": 1083
+    },
+    "SP": {
+     "b": 17344,
+     "f": "sota-SP.bin",
+     "n": 211
+    },
+    "SV": {
+     "b": 48732,
+     "f": "sota-SV.bin",
+     "n": 821
+    },
+    "TF": {
+     "b": 59076,
+     "f": "sota-TF.bin",
+     "n": 910
+    },
+    "TI": {
+     "b": 24479,
+     "f": "sota-TI.bin",
+     "n": 400
+    },
+    "TK": {
+     "b": 8870,
+     "f": "sota-TK.bin",
+     "n": 166
+    },
+    "UT": {
+     "b": 28098,
+     "f": "sota-UT.bin",
+     "n": 426
+    },
+    "V5/ER": {
+     "b": 17888,
+     "f": "sota-V5_2FER.bin",
+     "n": 329
+    },
+    "V5/HA": {
+     "b": 17420,
+     "f": "sota-V5_2FHA.bin",
+     "n": 288
+    },
+    "V5/KA": {
+     "b": 34343,
+     "f": "sota-V5_2FKA.bin",
+     "n": 534
+    },
+    "V5/KH": {
+     "b": 14695,
+     "f": "sota-V5_2FKH.bin",
+     "n": 259
+    },
+    "V5/NK": {
+     "b": 39344,
+     "f": "sota-V5_2FNK.bin",
+     "n": 719
+    },
+    "V5/OK": {
+     "b": 663,
+     "f": "sota-V5_2FOK.bin",
+     "n": 10
+    },
+    "V5/OM": {
+     "b": 221,
+     "f": "sota-V5_2FOM.bin",
+     "n": 3
+    },
+    "V5/OS": {
+     "b": 62,
+     "f": "sota-V5_2FOS.bin",
+     "n": 1
+    },
+    "V5/OT": {
+     "b": 8085,
+     "f": "sota-V5_2FOT.bin",
+     "n": 137
+    },
+    "V5/OU": {
+     "b": 278,
+     "f": "sota-V5_2FOU.bin",
+     "n": 4
+    },
+    "V5/SK": {
+     "b": 26758,
+     "f": "sota-V5_2FSK.bin",
+     "n": 435
+    },
+    "VE1": {
+     "b": 4842,
+     "f": "sota-VE1.bin",
+     "n": 32
+    },
+    "VE2/AT": {
+     "b": 2765,
+     "f": "sota-VE2_2FAT.bin",
+     "n": 36
+    },
+    "VE2/BL": {
+     "b": 3759,
+     "f": "sota-VE2_2FBL.bin",
+     "n": 44
+    },
+    "VE2/BU": {
+     "b": 27673,
+     "f": "sota-VE2_2FBU.bin",
+     "n": 310
+    },
+    "VE2/CN": {
+     "b": 15940,
+     "f": "sota-VE2_2FCN.bin",
+     "n": 188
+    },
+    "VE2/CV": {
+     "b": 6318,
+     "f": "sota-VE2_2FCV.bin",
+     "n": 89
+    },
+    "VE2/ES": {
+     "b": 3332,
+     "f": "sota-VE2_2FES.bin",
+     "n": 47
+    },
+    "VE2/GA": {
+     "b": 18881,
+     "f": "sota-VE2_2FGA.bin",
+     "n": 252
+    },
+    "VE2/HR": {
+     "b": 5641,
+     "f": "sota-VE2_2FHR.bin",
+     "n": 73
+    },
+    "VE2/JH": {
+     "b": 24027,
+     "f": "sota-VE2_2FJH.bin",
+     "n": 298
+    },
+    "VE2/LE": {
+     "b": 24019,
+     "f": "sota-VE2_2FLE.bin",
+     "n": 265
+    },
+    "VE2/LR": {
+     "b": 11112,
+     "f": "sota-VE2_2FLR.bin",
+     "n": 149
+    },
+    "VE2/MA": {
+     "b": 11022,
+     "f": "sota-VE2_2FMA.bin",
+     "n": 121
+    },
+    "VE2/ML": {
+     "b": 681,
+     "f": "sota-VE2_2FML.bin",
+     "n": 8
+    },
+    "VE2/OU": {
+     "b": 7084,
+     "f": "sota-VE2_2FOU.bin",
+     "n": 88
+    },
+    "VE2/QC": {
+     "b": 15912,
+     "f": "sota-VE2_2FQC.bin",
+     "n": 217
+    },
+    "VE2/SC": {
+     "b": 38409,
+     "f": "sota-VE2_2FSC.bin",
+     "n": 463
+    },
+    "VE2/SG": {
+     "b": 28516,
+     "f": "sota-VE2_2FSG.bin",
+     "n": 367
+    },
+    "VE2/SJ": {
+     "b": 7189,
+     "f": "sota-VE2_2FSJ.bin",
+     "n": 93
+    },
+    "VE3": {
+     "b": 96823,
+     "f": "sota-VE3.bin",
+     "n": 1000
+    },
+    "VE4": {
+     "b": 3574,
+     "f": "sota-VE4.bin",
+     "n": 20
+    },
+    "VE5": {
+     "b": 22198,
+     "f": "sota-VE5.bin",
+     "n": 104
+    },
+    "VE6/AS": {
+     "b": 4949,
+     "f": "sota-VE6_2FAS.bin",
+     "n": 103
+    },
+    "VE6/BC": {
+     "b": 6187,
+     "f": "sota-VE6_2FBC.bin",
+     "n": 116
+    },
+    "VE6/BF": {
+     "b": 803,
+     "f": "sota-VE6_2FBF.bin",
+     "n": 16
+    },
+    "VE6/BK": {
+     "b": 4880,
+     "f": "sota-VE6_2FBK.bin",
+     "n": 101
+    },
+    "VE6/CH": {
+     "b": 1182,
+     "f": "sota-VE6_2FCH.bin",
+     "n": 4
+    },
+    "VE6/CL": {
+     "b": 320,
+     "f": "sota-VE6_2FCL.bin",
+     "n": 6
+    },
+    "VE6/CM": {
+     "b": 8424,
+     "f": "sota-VE6_2FCM.bin",
+     "n": 26
+    },
+    "VE6/EA": {
+     "b": 2079,
+     "f": "sota-VE6_2FEA.bin",
+     "n": 7
+    },
+    "VE6/EC": {
+     "b": 5842,
+     "f": "sota-VE6_2FEC.bin",
+     "n": 122
+    },
+    "VE6/GS": {
+     "b": 1312,
+     "f": "sota-VE6_2FGS.bin",
+     "n": 28
+    },
+    "VE6/HC": {
+     "b": 23741,
+     "f": "sota-VE6_2FHC.bin",
+     "n": 442
+    },
+    "VE6/HN": {
+     "b": 933,
+     "f": "sota-VE6_2FHN.bin",
+     "n": 13
+    },
+    "VE6/JF": {
+     "b": 5753,
+     "f": "sota-VE6_2FJF.bin",
+     "n": 121
+    },
+    "VE6/JS": {
+     "b": 26526,
+     "f": "sota-VE6_2FJS.bin",
+     "n": 544
+    },
+    "VE6/KL": {
+     "b": 328,
+     "f": "sota-VE6_2FKL.bin",
+     "n": 7
+    },
+    "VE6/RA": {
+     "b": 10410,
+     "f": "sota-VE6_2FRA.bin",
+     "n": 169
+    },
+    "VE6/RJ": {
+     "b": 1914,
+     "f": "sota-VE6_2FRJ.bin",
+     "n": 41
+    },
+    "VE6/ST": {
+     "b": 18576,
+     "f": "sota-VE6_2FST.bin",
+     "n": 280
+    },
+    "VE6/VC": {
+     "b": 5926,
+     "f": "sota-VE6_2FVC.bin",
+     "n": 127
+    },
+    "VE7/AC": {
+     "b": 20384,
+     "f": "sota-VE7_2FAC.bin",
+     "n": 387
+    },
+    "VE7/AT": {
+     "b": 50,
+     "f": "sota-VE7_2FAT.bin",
+     "n": 1
+    },
+    "VE7/BN": {
+     "b": 158,
+     "f": "sota-VE7_2FBN.bin",
+     "n": 3
+    },
+    "VE7/BS": {
+     "b": 558,
+     "f": "sota-VE7_2FBS.bin",
+     "n": 9
+    },
+    "VE7/BT": {
+     "b": 85,
+     "f": "sota-VE7_2FBT.bin",
+     "n": 2
+    },
+    "VE7/CC": {
+     "b": 317,
+     "f": "sota-VE7_2FCC.bin",
+     "n": 6
+    },
+    "VE7/CE": {
+     "b": 15995,
+     "f": "sota-VE7_2FCE.bin",
+     "n": 332
+    },
+    "VE7/CK": {
+     "b": 1764,
+     "f": "sota-VE7_2FCK.bin",
+     "n": 32
+    },
+    "VE7/CL": {
+     "b": 5060,
+     "f": "sota-VE7_2FCL.bin",
+     "n": 69
+    },
+    "VE7/CN": {
+     "b": 71,
+     "f": "sota-VE7_2FCN.bin",
+     "n": 1
+    },
+    "VE7/CO": {
+     "b": 2554,
+     "f": "sota-VE7_2FCO.bin",
+     "n": 38
+    },
+    "VE7/CP": {
+     "b": 35456,
+     "f": "sota-VE7_2FCP.bin",
+     "n": 683
+    },
+    "VE7/CS": {
+     "b": 34151,
+     "f": "sota-VE7_2FCS.bin",
+     "n": 606
+    },
+    "VE7/CV": {
+     "b": 8592,
+     "f": "sota-VE7_2FCV.bin",
+     "n": 133
+    },
+    "VE7/CW": {
+     "b": 1565,
+     "f": "sota-VE7_2FCW.bin",
+     "n": 23
+    },
+    "VE7/DK": {
+     "b": 50,
+     "f": "sota-VE7_2FDK.bin",
+     "n": 1
+    },
+    "VE7/DL": {
+     "b": 265,
+     "f": "sota-VE7_2FDL.bin",
+     "n": 5
+    },
+    "VE7/EK": {
+     "b": 2064,
+     "f": "sota-VE7_2FEK.bin",
+     "n": 36
+    },
+    "VE7/EN": {
+     "b": 613,
+     "f": "sota-VE7_2FEN.bin",
+     "n": 13
+    },
+    "VE7/FF": {
+     "b": 794,
+     "f": "sota-VE7_2FFF.bin",
+     "n": 15
+    },
+    "VE7/FN": {
+     "b": 1245,
+     "f": "sota-VE7_2FFN.bin",
+     "n": 18
+    },
+    "VE7/FV": {
+     "b": 32638,
+     "f": "sota-VE7_2FFV.bin",
+     "n": 615
+    },
+    "VE7/GH": {
+     "b": 113,
+     "f": "sota-VE7_2FGH.bin",
+     "n": 2
+    },
+    "VE7/GV": {
+     "b": 4539,
+     "f": "sota-VE7_2FGV.bin",
+     "n": 82
+    },
+    "VE7/KB": {
+     "b": 11165,
+     "f": "sota-VE7_2FKB.bin",
+     "n": 168
+    },
+    "VE7/KS": {
+     "b": 187,
+     "f": "sota-VE7_2FKS.bin",
+     "n": 4
+    },
+    "VE7/MW": {
+     "b": 254,
+     "f": "sota-VE7_2FMW.bin",
+     "n": 4
+    },
+    "VE7/NC": {
+     "b": 51,
+     "f": "sota-VE7_2FNC.bin",
+     "n": 1
+    },
+    "VE7/NE": {
+     "b": 139,
+     "f": "sota-VE7_2FNE.bin",
+     "n": 2
+    },
+    "VE7/NG": {
+     "b": 645,
+     "f": "sota-VE7_2FNG.bin",
+     "n": 8
+    },
+    "VE7/NI": {
+     "b": 20589,
+     "f": "sota-VE7_2FNI.bin",
+     "n": 354
+    },
+    "VE7/NO": {
+     "b": 2720,
+     "f": "sota-VE7_2FNO.bin",
+     "n": 40
+    },
+    "VE7/NR": {
+     "b": 59,
+     "f": "sota-VE7_2FNR.bin",
+     "n": 1
+    },
+    "VE7/OK": {
+     "b": 3267,
+     "f": "sota-VE7_2FOK.bin",
+     "n": 39
+    },
+    "VE7/ON": {
+     "b": 671,
+     "f": "sota-VE7_2FON.bin",
+     "n": 11
+    },
+    "VE7/OS": {
+     "b": 13457,
+     "f": "sota-VE7_2FOS.bin",
+     "n": 187
+    },
+    "VE7/PE": {
+     "b": 62,
+     "f": "sota-VE7_2FPE.bin",
+     "n": 1
+    },
+    "VE7/PR": {
+     "b": 292,
+     "f": "sota-VE7_2FPR.bin",
+     "n": 4
+    },
+    "VE7/QC": {
+     "b": 59,
+     "f": "sota-VE7_2FQC.bin",
+     "n": 1
+    },
+    "VE7/SC": {
+     "b": 7555,
+     "f": "sota-VE7_2FSC.bin",
+     "n": 145
+    },
+    "VE7/SE": {
+     "b": 141,
+     "f": "sota-VE7_2FSE.bin",
+     "n": 3
+    },
+    "VE7/SJ": {
+     "b": 49,
+     "f": "sota-VE7_2FSJ.bin",
+     "n": 1
+    },
+    "VE7/SL": {
+     "b": 6674,
+     "f": "sota-VE7_2FSL.bin",
+     "n": 136
+    },
+    "VE7/SP": {
+     "b": 200,
+     "f": "sota-VE7_2FSP.bin",
+     "n": 4
+    },
+    "VE7/SQ": {
+     "b": 121,
+     "f": "sota-VE7_2FSQ.bin",
+     "n": 2
+    },
+    "VE7/SR": {
+     "b": 50,
+     "f": "sota-VE7_2FSR.bin",
+     "n": 1
+    },
+    "VE7/ST": {
+     "b": 226,
+     "f": "sota-VE7_2FST.bin",
+     "n": 5
+    },
+    "VE7/SZ": {
+     "b": 56,
+     "f": "sota-VE7_2FSZ.bin",
+     "n": 1
+    },
+    "VE7/TK": {
+     "b": 1035,
+     "f": "sota-VE7_2FTK.bin",
+     "n": 13
+    },
+    "VE7/TN": {
+     "b": 50021,
+     "f": "sota-VE7_2FTN.bin",
+     "n": 791
+    },
+    "VE9": {
+     "b": 10211,
+     "f": "sota-VE9.bin",
+     "n": 125
+    },
+    "VK1": {
+     "b": 3052,
+     "f": "sota-VK1.bin",
+     "n": 48
+    },
+    "VK2": {
+     "b": 85828,
+     "f": "sota-VK2.bin",
+     "n": 1218
+    },
+    "VK3": {
+     "b": 51170,
+     "f": "sota-VK3.bin",
+     "n": 707
+    },
+    "VK4": {
+     "b": 101952,
+     "f": "sota-VK4.bin",
+     "n": 1470
+    },
+    "VK5": {
+     "b": 24632,
+     "f": "sota-VK5.bin",
+     "n": 346
+    },
+    "VK6": {
+     "b": 37976,
+     "f": "sota-VK6.bin",
+     "n": 467
+    },
+    "VK7": {
+     "b": 52325,
+     "f": "sota-VK7.bin",
+     "n": 796
+    },
+    "VK8": {
+     "b": 18146,
+     "f": "sota-VK8.bin",
+     "n": 246
+    },
+    "VK9": {
+     "b": 468,
+     "f": "sota-VK9.bin",
+     "n": 7
+    },
+    "VKH": {
+     "b": 251,
+     "f": "sota-VKH.bin",
+     "n": 5
+    },
+    "VKM": {
+     "b": 143,
+     "f": "sota-VKM.bin",
+     "n": 3
+    },
+    "VO1": {
+     "b": 27272,
+     "f": "sota-VO1.bin",
+     "n": 329
+    },
+    "VO2": {
+     "b": 54,
+     "f": "sota-VO2.bin",
+     "n": 1
+    },
+    "VP0": {
+     "b": 12192,
+     "f": "sota-VP0.bin",
+     "n": 244
+    },
+    "VP8": {
+     "b": 5268,
+     "f": "sota-VP8.bin",
+     "n": 76
+    },
+    "VR": {
+     "b": 3787,
+     "f": "sota-VR.bin",
+     "n": 72
+    },
+    "VY1": {
+     "b": 36236,
+     "f": "sota-VY1.bin",
+     "n": 561
+    },
+    "VY2": {
+     "b": 610,
+     "f": "sota-VY2.bin",
+     "n": 2
+    },
+    "W0C/FR": {
+     "b": 13444,
+     "f": "sota-W0C_2FFR.bin",
+     "n": 227
+    },
+    "W0C/LG": {
+     "b": 4089,
+     "f": "sota-W0C_2FLG.bin",
+     "n": 67
+    },
+    "W0C/MZ": {
+     "b": 9816,
+     "f": "sota-W0C_2FMZ.bin",
+     "n": 144
+    },
+    "W0C/PR": {
+     "b": 9128,
+     "f": "sota-W0C_2FPR.bin",
+     "n": 155
+    },
+    "W0C/RG": {
+     "b": 9952,
+     "f": "sota-W0C_2FRG.bin",
+     "n": 174
+    },
+    "W0C/RP": {
+     "b": 9189,
+     "f": "sota-W0C_2FRP.bin",
+     "n": 125
+    },
+    "W0C/SC": {
+     "b": 7376,
+     "f": "sota-W0C_2FSC.bin",
+     "n": 129
+    },
+    "W0C/SJ": {
+     "b": 10308,
+     "f": "sota-W0C_2FSJ.bin",
+     "n": 179
+    },
+    "W0C/SL": {
+     "b": 2106,
+     "f": "sota-W0C_2FSL.bin",
+     "n": 38
+    },
+    "W0C/SM": {
+     "b": 4937,
+     "f": "sota-W0C_2FSM.bin",
+     "n": 73
+    },
+    "W0C/SP": {
+     "b": 7200,
+     "f": "sota-W0C_2FSP.bin",
+     "n": 130
+    },
+    "W0C/SR": {
+     "b": 9964,
+     "f": "sota-W0C_2FSR.bin",
+     "n": 183
+    },
+    "W0C/UR": {
+     "b": 3937,
+     "f": "sota-W0C_2FUR.bin",
+     "n": 57
+    },
+    "W0C/WE": {
+     "b": 6861,
+     "f": "sota-W0C_2FWE.bin",
+     "n": 116
+    },
+    "W0D": {
+     "b": 26940,
+     "f": "sota-W0D.bin",
+     "n": 236
+    },
+    "W0I": {
+     "b": 1358,
+     "f": "sota-W0I.bin",
+     "n": 2
+    },
+    "W0M": {
+     "b": 5308,
+     "f": "sota-W0M.bin",
+     "n": 57
+    },
+    "W0N": {
+     "b": 1682,
+     "f": "sota-W0N.bin",
+     "n": 15
+    },
+    "W1": {
+     "b": 79068,
+     "f": "sota-W1.bin",
+     "n": 1143
+    },
+    "W2": {
+     "b": 56268,
+     "f": "sota-W2.bin",
+     "n": 716
+    },
+    "W3": {
+     "b": 29010,
+     "f": "sota-W3.bin",
+     "n": 277
+    },
+    "W4A": {
+     "b": 7773,
+     "f": "sota-W4A.bin",
+     "n": 71
+    },
+    "W4C": {
+     "b": 31078,
+     "f": "sota-W4C.bin",
+     "n": 512
+    },
+    "W4G": {
+     "b": 8660,
+     "f": "sota-W4G.bin",
+     "n": 136
+    },
+    "W4K": {
+     "b": 17217,
+     "f": "sota-W4K.bin",
+     "n": 216
+    },
+    "W4T": {
+     "b": 22077,
+     "f": "sota-W4T.bin",
+     "n": 284
+    },
+    "W4V": {
+     "b": 41055,
+     "f": "sota-W4V.bin",
+     "n": 549
+    },
+    "W5A": {
+     "b": 9168,
+     "f": "sota-W5A.bin",
+     "n": 126
+    },
+    "W5M": {
+     "b": 139,
+     "f": "sota-W5M.bin",
+     "n": 1
+    },
+    "W5N": {
+     "b": 69709,
+     "f": "sota-W5N.bin",
+     "n": 1089
+    },
+    "W5O": {
+     "b": 15648,
+     "f": "sota-W5O.bin",
+     "n": 182
+    },
+    "W5T": {
+     "b": 35987,
+     "f": "sota-W5T.bin",
+     "n": 540
+    },
+    "W6/CC": {
+     "b": 4687,
+     "f": "sota-W6_2FCC.bin",
+     "n": 74
+    },
+    "W6/CD": {
+     "b": 1215,
+     "f": "sota-W6_2FCD.bin",
+     "n": 20
+    },
+    "W6/CN": {
+     "b": 1768,
+     "f": "sota-W6_2FCN.bin",
+     "n": 27
+    },
+    "W6/CT": {
+     "b": 17477,
+     "f": "sota-W6_2FCT.bin",
+     "n": 276
+    },
+    "W6/CV": {
+     "b": 977,
+     "f": "sota-W6_2FCV.bin",
+     "n": 17
+    },
+    "W6/IN": {
+     "b": 3133,
+     "f": "sota-W6_2FIN.bin",
+     "n": 54
+    },
+    "W6/NC": {
+     "b": 39266,
+     "f": "sota-W6_2FNC.bin",
+     "n": 538
+    },
+    "W6/ND": {
+     "b": 22377,
+     "f": "sota-W6_2FND.bin",
+     "n": 394
+    },
+    "W6/NE": {
+     "b": 20663,
+     "f": "sota-W6_2FNE.bin",
+     "n": 324
+    },
+    "W6/NS": {
+     "b": 25977,
+     "f": "sota-W6_2FNS.bin",
+     "n": 428
+    },
+    "W6/NW": {
+     "b": 24575,
+     "f": "sota-W6_2FNW.bin",
+     "n": 437
+    },
+    "W6/SC": {
+     "b": 29503,
+     "f": "sota-W6_2FSC.bin",
+     "n": 456
+    },
+    "W6/SD": {
+     "b": 29250,
+     "f": "sota-W6_2FSD.bin",
+     "n": 528
+    },
+    "W6/SN": {
+     "b": 2471,
+     "f": "sota-W6_2FSN.bin",
+     "n": 49
+    },
+    "W6/SS": {
+     "b": 34447,
+     "f": "sota-W6_2FSS.bin",
+     "n": 650
+    },
+    "W6/WH": {
+     "b": 692,
+     "f": "sota-W6_2FWH.bin",
+     "n": 14
+    },
+    "W7A/AE": {
+     "b": 4228,
+     "f": "sota-W7A_2FAE.bin",
+     "n": 57
+    },
+    "W7A/AP": {
+     "b": 5184,
+     "f": "sota-W7A_2FAP.bin",
+     "n": 68
+    },
+    "W7A/AW": {
+     "b": 3839,
+     "f": "sota-W7A_2FAW.bin",
+     "n": 62
+    },
+    "W7A/CN": {
+     "b": 10153,
+     "f": "sota-W7A_2FCN.bin",
+     "n": 135
+    },
+    "W7A/CO": {
+     "b": 9241,
+     "f": "sota-W7A_2FCO.bin",
+     "n": 180
+    },
+    "W7A/CS": {
+     "b": 5477,
+     "f": "sota-W7A_2FCS.bin",
+     "n": 90
+    },
+    "W7A/GI": {
+     "b": 8469,
+     "f": "sota-W7A_2FGI.bin",
+     "n": 148
+    },
+    "W7A/GM": {
+     "b": 6490,
+     "f": "sota-W7A_2FGM.bin",
+     "n": 121
+    },
+    "W7A/GR": {
+     "b": 2797,
+     "f": "sota-W7A_2FGR.bin",
+     "n": 49
+    },
+    "W7A/MN": {
+     "b": 8157,
+     "f": "sota-W7A_2FMN.bin",
+     "n": 155
+    },
+    "W7A/MS": {
+     "b": 9018,
+     "f": "sota-W7A_2FMS.bin",
+     "n": 163
+    },
+    "W7A/NA": {
+     "b": 5366,
+     "f": "sota-W7A_2FNA.bin",
+     "n": 67
+    },
+    "W7A/NM": {
+     "b": 10959,
+     "f": "sota-W7A_2FNM.bin",
+     "n": 165
+    },
+    "W7A/PE": {
+     "b": 6500,
+     "f": "sota-W7A_2FPE.bin",
+     "n": 127
+    },
+    "W7A/PN": {
+     "b": 7890,
+     "f": "sota-W7A_2FPN.bin",
+     "n": 149
+    },
+    "W7A/PW": {
+     "b": 6670,
+     "f": "sota-W7A_2FPW.bin",
+     "n": 126
+    },
+    "W7A/PZ": {
+     "b": 7661,
+     "f": "sota-W7A_2FPZ.bin",
+     "n": 149
+    },
+    "W7A/SC": {
+     "b": 2310,
+     "f": "sota-W7A_2FSC.bin",
+     "n": 48
+    },
+    "W7A/SM": {
+     "b": 8996,
+     "f": "sota-W7A_2FSM.bin",
+     "n": 170
+    },
+    "W7A/YU": {
+     "b": 10738,
+     "f": "sota-W7A_2FYU.bin",
+     "n": 208
+    },
+    "W7A/YV": {
+     "b": 11555,
+     "f": "sota-W7A_2FYV.bin",
+     "n": 199
+    },
+    "W7I/BC": {
+     "b": 5804,
+     "f": "sota-W7I_2FBC.bin",
+     "n": 101
+    },
+    "W7I/BL": {
+     "b": 7716,
+     "f": "sota-W7I_2FBL.bin",
+     "n": 150
+    },
+    "W7I/CI": {
+     "b": 8370,
+     "f": "sota-W7I_2FCI.bin",
+     "n": 146
+    },
+    "W7I/CU": {
+     "b": 18162,
+     "f": "sota-W7I_2FCU.bin",
+     "n": 350
+    },
+    "W7I/ER": {
+     "b": 6443,
+     "f": "sota-W7I_2FER.bin",
+     "n": 101
+    },
+    "W7I/IC": {
+     "b": 20555,
+     "f": "sota-W7I_2FIC.bin",
+     "n": 337
+    },
+    "W7I/LE": {
+     "b": 12133,
+     "f": "sota-W7I_2FLE.bin",
+     "n": 218
+    },
+    "W7I/NI": {
+     "b": 18922,
+     "f": "sota-W7I_2FNI.bin",
+     "n": 298
+    },
+    "W7I/NP": {
+     "b": 13151,
+     "f": "sota-W7I_2FNP.bin",
+     "n": 215
+    },
+    "W7I/SI": {
+     "b": 14740,
+     "f": "sota-W7I_2FSI.bin",
+     "n": 229
+    },
+    "W7I/SR": {
+     "b": 12246,
+     "f": "sota-W7I_2FSR.bin",
+     "n": 186
+    },
+    "W7I/VC": {
+     "b": 10772,
+     "f": "sota-W7I_2FVC.bin",
+     "n": 190
+    },
+    "W7M/BE": {
+     "b": 9659,
+     "f": "sota-W7M_2FBE.bin",
+     "n": 162
+    },
+    "W7M/BR": {
+     "b": 9450,
+     "f": "sota-W7M_2FBR.bin",
+     "n": 171
+    },
+    "W7M/CL": {
+     "b": 10862,
+     "f": "sota-W7M_2FCL.bin",
+     "n": 196
+    },
+    "W7M/FN": {
+     "b": 12834,
+     "f": "sota-W7M_2FFN.bin",
+     "n": 246
+    },
+    "W7M/FS": {
+     "b": 10683,
+     "f": "sota-W7M_2FFS.bin",
+     "n": 201
+    },
+    "W7M/GA": {
+     "b": 9624,
+     "f": "sota-W7M_2FGA.bin",
+     "n": 166
+    },
+    "W7M/GR": {
+     "b": 8812,
+     "f": "sota-W7M_2FGR.bin",
+     "n": 175
+    },
+    "W7M/HB": {
+     "b": 9125,
+     "f": "sota-W7M_2FHB.bin",
+     "n": 145
+    },
+    "W7M/LI": {
+     "b": 12471,
+     "f": "sota-W7M_2FLI.bin",
+     "n": 207
+    },
+    "W7M/LM": {
+     "b": 10349,
+     "f": "sota-W7M_2FLM.bin",
+     "n": 179
+    },
+    "W7M/LO": {
+     "b": 9606,
+     "f": "sota-W7M_2FLO.bin",
+     "n": 163
+    },
+    "W7M/NF": {
+     "b": 8288,
+     "f": "sota-W7M_2FNF.bin",
+     "n": 131
+    },
+    "W7M/PN": {
+     "b": 5614,
+     "f": "sota-W7M_2FPN.bin",
+     "n": 68
+    },
+    "W7M/PS": {
+     "b": 6655,
+     "f": "sota-W7M_2FPS.bin",
+     "n": 72
+    },
+    "W7M/RC": {
+     "b": 5611,
+     "f": "sota-W7M_2FRC.bin",
+     "n": 109
+    },
+    "W7M/SF": {
+     "b": 12431,
+     "f": "sota-W7M_2FSF.bin",
+     "n": 215
+    },
+    "W7N/CK": {
+     "b": 15371,
+     "f": "sota-W7N_2FCK.bin",
+     "n": 288
+    },
+    "W7N/EL": {
+     "b": 12181,
+     "f": "sota-W7N_2FEL.bin",
+     "n": 213
+    },
+    "W7N/EM": {
+     "b": 10367,
+     "f": "sota-W7N_2FEM.bin",
+     "n": 177
+    },
+    "W7N/EN": {
+     "b": 12597,
+     "f": "sota-W7N_2FEN.bin",
+     "n": 213
+    },
+    "W7N/ES": {
+     "b": 7260,
+     "f": "sota-W7N_2FES.bin",
+     "n": 135
+    },
+    "W7N/HU": {
+     "b": 9453,
+     "f": "sota-W7N_2FHU.bin",
+     "n": 154
+    },
+    "W7N/LN": {
+     "b": 16867,
+     "f": "sota-W7N_2FLN.bin",
+     "n": 308
+    },
+    "W7N/NN": {
+     "b": 15263,
+     "f": "sota-W7N_2FNN.bin",
+     "n": 278
+    },
+    "W7N/NS": {
+     "b": 12790,
+     "f": "sota-W7N_2FNS.bin",
+     "n": 239
+    },
+    "W7N/PC": {
+     "b": 11962,
+     "f": "sota-W7N_2FPC.bin",
+     "n": 202
+    },
+    "W7N/TR": {
+     "b": 5198,
+     "f": "sota-W7N_2FTR.bin",
+     "n": 84
+    },
+    "W7N/WC": {
+     "b": 7837,
+     "f": "sota-W7N_2FWC.bin",
+     "n": 119
+    },
+    "W7N/WP": {
+     "b": 12549,
+     "f": "sota-W7N_2FWP.bin",
+     "n": 223
+    },
+    "W7O/CC": {
+     "b": 10055,
+     "f": "sota-W7O_2FCC.bin",
+     "n": 146
+    },
+    "W7O/CE": {
+     "b": 21406,
+     "f": "sota-W7O_2FCE.bin",
+     "n": 320
+    },
+    "W7O/CM": {
+     "b": 8674,
+     "f": "sota-W7O_2FCM.bin",
+     "n": 152
+    },
+    "W7O/CN": {
+     "b": 6607,
+     "f": "sota-W7O_2FCN.bin",
+     "n": 106
+    },
+    "W7O/CS": {
+     "b": 12387,
+     "f": "sota-W7O_2FCS.bin",
+     "n": 199
+    },
+    "W7O/NC": {
+     "b": 8702,
+     "f": "sota-W7O_2FNC.bin",
+     "n": 128
+    },
+    "W7O/NE": {
+     "b": 18844,
+     "f": "sota-W7O_2FNE.bin",
+     "n": 266
+    },
+    "W7O/SC": {
+     "b": 25272,
+     "f": "sota-W7O_2FSC.bin",
+     "n": 392
+    },
+    "W7O/SE": {
+     "b": 13381,
+     "f": "sota-W7O_2FSE.bin",
+     "n": 187
+    },
+    "W7O/WV": {
+     "b": 8935,
+     "f": "sota-W7O_2FWV.bin",
+     "n": 142
+    },
+    "W7U/BE": {
+     "b": 3812,
+     "f": "sota-W7U_2FBE.bin",
+     "n": 69
+    },
+    "W7U/BO": {
+     "b": 5561,
+     "f": "sota-W7U_2FBO.bin",
+     "n": 92
+    },
+    "W7U/CA": {
+     "b": 1971,
+     "f": "sota-W7U_2FCA.bin",
+     "n": 30
+    },
+    "W7U/CR": {
+     "b": 1248,
+     "f": "sota-W7U_2FCR.bin",
+     "n": 17
+    },
+    "W7U/DA": {
+     "b": 2337,
+     "f": "sota-W7U_2FDA.bin",
+     "n": 34
+    },
+    "W7U/DU": {
+     "b": 3457,
+     "f": "sota-W7U_2FDU.bin",
+     "n": 55
+    },
+    "W7U/DV": {
+     "b": 345,
+     "f": "sota-W7U_2FDV.bin",
+     "n": 6
+    },
+    "W7U/EM": {
+     "b": 5645,
+     "f": "sota-W7U_2FEM.bin",
+     "n": 84
+    },
+    "W7U/GA": {
+     "b": 6337,
+     "f": "sota-W7U_2FGA.bin",
+     "n": 88
+    },
+    "W7U/GR": {
+     "b": 4557,
+     "f": "sota-W7U_2FGR.bin",
+     "n": 52
+    },
+    "W7U/IR": {
+     "b": 3295,
+     "f": "sota-W7U_2FIR.bin",
+     "n": 55
+    },
+    "W7U/JU": {
+     "b": 4159,
+     "f": "sota-W7U_2FJU.bin",
+     "n": 73
+    },
+    "W7U/KA": {
+     "b": 4372,
+     "f": "sota-W7U_2FKA.bin",
+     "n": 56
+    },
+    "W7U/MI": {
+     "b": 6491,
+     "f": "sota-W7U_2FMI.bin",
+     "n": 111
+    },
+    "W7U/MO": {
+     "b": 868,
+     "f": "sota-W7U_2FMO.bin",
+     "n": 12
+    },
+    "W7U/NU": {
+     "b": 3686,
+     "f": "sota-W7U_2FNU.bin",
+     "n": 61
+    },
+    "W7U/PI": {
+     "b": 1152,
+     "f": "sota-W7U_2FPI.bin",
+     "n": 18
+    },
+    "W7U/RI": {
+     "b": 301,
+     "f": "sota-W7U_2FRI.bin",
+     "n": 4
+    },
+    "W7U/SE": {
+     "b": 1854,
+     "f": "sota-W7U_2FSE.bin",
+     "n": 29
+    },
+    "W7U/SJ": {
+     "b": 7956,
+     "f": "sota-W7U_2FSJ.bin",
+     "n": 116
+    },
+    "W7U/SL": {
+     "b": 1242,
+     "f": "sota-W7U_2FSL.bin",
+     "n": 25
+    },
+    "W7U/SM": {
+     "b": 3093,
+     "f": "sota-W7U_2FSM.bin",
+     "n": 53
+    },
+    "W7U/SP": {
+     "b": 1406,
+     "f": "sota-W7U_2FSP.bin",
+     "n": 22
+    },
+    "W7U/SU": {
+     "b": 4343,
+     "f": "sota-W7U_2FSU.bin",
+     "n": 62
+    },
+    "W7U/TO": {
+     "b": 4719,
+     "f": "sota-W7U_2FTO.bin",
+     "n": 87
+    },
+    "W7U/UI": {
+     "b": 1949,
+     "f": "sota-W7U_2FUI.bin",
+     "n": 31
+    },
+    "W7U/UT": {
+     "b": 2791,
+     "f": "sota-W7U_2FUT.bin",
+     "n": 46
+    },
+    "W7U/WA": {
+     "b": 1440,
+     "f": "sota-W7U_2FWA.bin",
+     "n": 21
+    },
+    "W7U/WB": {
+     "b": 245,
+     "f": "sota-W7U_2FWB.bin",
+     "n": 5
+    },
+    "W7U/WS": {
+     "b": 7390,
+     "f": "sota-W7U_2FWS.bin",
+     "n": 124
+    },
+    "W7U/WY": {
+     "b": 2322,
+     "f": "sota-W7U_2FWY.bin",
+     "n": 39
+    },
+    "W7W/CH": {
+     "b": 11927,
+     "f": "sota-W7W_2FCH.bin",
+     "n": 244
+    },
+    "W7W/CW": {
+     "b": 6633,
+     "f": "sota-W7W_2FCW.bin",
+     "n": 108
+    },
+    "W7W/FR": {
+     "b": 8763,
+     "f": "sota-W7W_2FFR.bin",
+     "n": 137
+    },
+    "W7W/KG": {
+     "b": 9401,
+     "f": "sota-W7W_2FKG.bin",
+     "n": 160
+    },
+    "W7W/LC": {
+     "b": 10213,
+     "f": "sota-W7W_2FLC.bin",
+     "n": 169
+    },
+    "W7W/MC": {
+     "b": 6115,
+     "f": "sota-W7W_2FMC.bin",
+     "n": 95
+    },
+    "W7W/NO": {
+     "b": 14933,
+     "f": "sota-W7W_2FNO.bin",
+     "n": 260
+    },
+    "W7W/OK": {
+     "b": 21549,
+     "f": "sota-W7W_2FOK.bin",
+     "n": 347
+    },
+    "W7W/PL": {
+     "b": 10271,
+     "f": "sota-W7W_2FPL.bin",
+     "n": 168
+    },
+    "W7W/PO": {
+     "b": 5146,
+     "f": "sota-W7W_2FPO.bin",
+     "n": 82
+    },
+    "W7W/RS": {
+     "b": 5724,
+     "f": "sota-W7W_2FRS.bin",
+     "n": 91
+    },
+    "W7W/SK": {
+     "b": 9427,
+     "f": "sota-W7W_2FSK.bin",
+     "n": 181
+    },
+    "W7W/SN": {
+     "b": 10273,
+     "f": "sota-W7W_2FSN.bin",
+     "n": 184
+    },
+    "W7W/SO": {
+     "b": 7211,
+     "f": "sota-W7W_2FSO.bin",
+     "n": 122
+    },
+    "W7W/ST": {
+     "b": 10169,
+     "f": "sota-W7W_2FST.bin",
+     "n": 152
+    },
+    "W7W/WE": {
+     "b": 4409,
+     "f": "sota-W7W_2FWE.bin",
+     "n": 55
+    },
+    "W7W/WH": {
+     "b": 10428,
+     "f": "sota-W7W_2FWH.bin",
+     "n": 207
+    },
+    "W7Y": {
+     "b": 78532,
+     "f": "sota-W7Y.bin",
+     "n": 1218
+    },
+    "W8M": {
+     "b": 12142,
+     "f": "sota-W8M.bin",
+     "n": 97
+    },
+    "W8O": {
+     "b": 8932,
+     "f": "sota-W8O.bin",
+     "n": 57
+    },
+    "W8V": {
+     "b": 28701,
+     "f": "sota-W8V.bin",
+     "n": 353
+    },
+    "W9": {
+     "b": 8808,
+     "f": "sota-W9.bin",
+     "n": 54
+    },
+    "XE1/CL": {
+     "b": 4698,
+     "f": "sota-XE1_2FCL.bin",
+     "n": 81
+    },
+    "XE1/CM": {
+     "b": 1580,
+     "f": "sota-XE1_2FCM.bin",
+     "n": 24
+    },
+    "XE1/GJ": {
+     "b": 15602,
+     "f": "sota-XE1_2FGJ.bin",
+     "n": 245
+    },
+    "XE1/HD": {
+     "b": 22359,
+     "f": "sota-XE1_2FHD.bin",
+     "n": 386
+    },
+    "XE1/JL": {
+     "b": 53869,
+     "f": "sota-XE1_2FJL.bin",
+     "n": 896
+    },
+    "XE1/MC": {
+     "b": 35888,
+     "f": "sota-XE1_2FMC.bin",
+     "n": 593
+    },
+    "XE1/ML": {
+     "b": 35885,
+     "f": "sota-XE1_2FML.bin",
+     "n": 648
+    },
+    "XE1/MR": {
+     "b": 3597,
+     "f": "sota-XE1_2FMR.bin",
+     "n": 60
+    },
+    "XE1/MX": {
+     "b": 17105,
+     "f": "sota-XE1_2FMX.bin",
+     "n": 287
+    },
+    "XE1/NY": {
+     "b": 20076,
+     "f": "sota-XE1_2FNY.bin",
+     "n": 340
+    },
+    "XE1/PB": {
+     "b": 25735,
+     "f": "sota-XE1_2FPB.bin",
+     "n": 436
+    },
+    "XE1/QT": {
+     "b": 11519,
+     "f": "sota-XE1_2FQT.bin",
+     "n": 187
+    },
+    "XE1/TC": {
+     "b": 1947,
+     "f": "sota-XE1_2FTC.bin",
+     "n": 30
+    },
+    "XE1/VC": {
+     "b": 20108,
+     "f": "sota-XE1_2FVC.bin",
+     "n": 332
+    },
+    "XE2/AG": {
+     "b": 773,
+     "f": "sota-XE2_2FAG.bin",
+     "n": 11
+    },
+    "XE2/BC": {
+     "b": 57743,
+     "f": "sota-XE2_2FBC.bin",
+     "n": 953
+    },
+    "XE2/BS": {
+     "b": 43973,
+     "f": "sota-XE2_2FBS.bin",
+     "n": 758
+    },
+    "XE2/CC": {
+     "b": 49752,
+     "f": "sota-XE2_2FCC.bin",
+     "n": 817
+    },
+    "XE2/CH": {
+     "b": 42730,
+     "f": "sota-XE2_2FCH.bin",
+     "n": 692
+    },
+    "XE2/CN": {
+     "b": 38266,
+     "f": "sota-XE2_2FCN.bin",
+     "n": 653
+    },
+    "XE2/CS": {
+     "b": 38626,
+     "f": "sota-XE2_2FCS.bin",
+     "n": 611
+    },
+    "XE2/CZ": {
+     "b": 29439,
+     "f": "sota-XE2_2FCZ.bin",
+     "n": 463
+    },
+    "XE2/DN": {
+     "b": 59895,
+     "f": "sota-XE2_2FDN.bin",
+     "n": 967
+    },
+    "XE2/DS": {
+     "b": 16305,
+     "f": "sota-XE2_2FDS.bin",
+     "n": 255
+    },
+    "XE2/GI": {
+     "b": 164,
+     "f": "sota-XE2_2FGI.bin",
+     "n": 3
+    },
+    "XE2/NL": {
+     "b": 29248,
+     "f": "sota-XE2_2FNL.bin",
+     "n": 519
+    },
+    "XE2/SC": {
+     "b": 45144,
+     "f": "sota-XE2_2FSC.bin",
+     "n": 823
+    },
+    "XE2/SL": {
+     "b": 46825,
+     "f": "sota-XE2_2FSL.bin",
+     "n": 864
+    },
+    "XE2/SN": {
+     "b": 42239,
+     "f": "sota-XE2_2FSN.bin",
+     "n": 788
+    },
+    "XE2/SP": {
+     "b": 33415,
+     "f": "sota-XE2_2FSP.bin",
+     "n": 518
+    },
+    "XE2/SS": {
+     "b": 37482,
+     "f": "sota-XE2_2FSS.bin",
+     "n": 686
+    },
+    "XE2/TM": {
+     "b": 21916,
+     "f": "sota-XE2_2FTM.bin",
+     "n": 339
+    },
+    "XE2/ZC": {
+     "b": 25182,
+     "f": "sota-XE2_2FZC.bin",
+     "n": 361
+    },
+    "XE3/CM": {
+     "b": 430,
+     "f": "sota-XE3_2FCM.bin",
+     "n": 2
+    },
+    "XE3/CP": {
+     "b": 46712,
+     "f": "sota-XE3_2FCP.bin",
+     "n": 788
+    },
+    "XE3/GL": {
+     "b": 21807,
+     "f": "sota-XE3_2FGL.bin",
+     "n": 390
+    },
+    "XE3/GR": {
+     "b": 46705,
+     "f": "sota-XE3_2FGR.bin",
+     "n": 799
+    },
+    "XE3/OL": {
+     "b": 33146,
+     "f": "sota-XE3_2FOL.bin",
+     "n": 573
+    },
+    "XE3/OX": {
+     "b": 47057,
+     "f": "sota-XE3_2FOX.bin",
+     "n": 799
+    },
+    "XE3/QR": {
+     "b": 166,
+     "f": "sota-XE3_2FQR.bin",
+     "n": 1
+    },
+    "XE3/TB": {
+     "b": 1682,
+     "f": "sota-XE3_2FTB.bin",
+     "n": 31
+    },
+    "XF4": {
+     "b": 168,
+     "f": "sota-XF4.bin",
+     "n": 3
+    },
+    "YBB": {
+     "b": 2579,
+     "f": "sota-YBB.bin",
+     "n": 38
+    },
+    "YBE": {
+     "b": 11020,
+     "f": "sota-YBE.bin",
+     "n": 193
+    },
+    "YBJ": {
+     "b": 33448,
+     "f": "sota-YBJ.bin",
+     "n": 590
+    },
+    "YBS/AC": {
+     "b": 37644,
+     "f": "sota-YBS_2FAC.bin",
+     "n": 631
+    },
+    "YBS/BE": {
+     "b": 7348,
+     "f": "sota-YBS_2FBE.bin",
+     "n": 113
+    },
+    "YBS/JA": {
+     "b": 10639,
+     "f": "sota-YBS_2FJA.bin",
+     "n": 186
+    },
+    "YBS/LA": {
+     "b": 5817,
+     "f": "sota-YBS_2FLA.bin",
+     "n": 100
+    },
+    "YBS/RI": {
+     "b": 7039,
+     "f": "sota-YBS_2FRI.bin",
+     "n": 107
+    },
+    "YBS/SB": {
+     "b": 32055,
+     "f": "sota-YBS_2FSB.bin",
+     "n": 529
+    },
+    "YBS/SS": {
+     "b": 8766,
+     "f": "sota-YBS_2FSS.bin",
+     "n": 153
+    },
+    "YBS/SU": {
+     "b": 30653,
+     "f": "sota-YBS_2FSU.bin",
+     "n": 504
+    },
+    "YL": {
+     "b": 547,
+     "f": "sota-YL.bin",
+     "n": 3
+    },
+    "YO": {
+     "b": 75100,
+     "f": "sota-YO.bin",
+     "n": 1123
+    },
+    "YU": {
+     "b": 30379,
+     "f": "sota-YU.bin",
+     "n": 417
+    },
+    "Z3": {
+     "b": 16431,
+     "f": "sota-Z3.bin",
+     "n": 265
+    },
+    "ZB2": {
+     "b": 72,
+     "f": "sota-ZB2.bin",
+     "n": 1
+    },
+    "ZD": {
+     "b": 554,
+     "f": "sota-ZD.bin",
+     "n": 12
+    },
+    "ZL1": {
+     "b": 90271,
+     "f": "sota-ZL1.bin",
+     "n": 1336
+    },
+    "ZL3/CB": {
+     "b": 50061,
+     "f": "sota-ZL3_2FCB.bin",
+     "n": 900
+    },
+    "ZL3/FL": {
+     "b": 41491,
+     "f": "sota-ZL3_2FFL.bin",
+     "n": 843
+    },
+    "ZL3/MB": {
+     "b": 19746,
+     "f": "sota-ZL3_2FMB.bin",
+     "n": 375
+    },
+    "ZL3/OT": {
+     "b": 30306,
+     "f": "sota-ZL3_2FOT.bin",
+     "n": 529
+    },
+    "ZL3/SL": {
+     "b": 19479,
+     "f": "sota-ZL3_2FSL.bin",
+     "n": 332
+    },
+    "ZL3/TM": {
+     "b": 16722,
+     "f": "sota-ZL3_2FTM.bin",
+     "n": 298
+    },
+    "ZL3/WC": {
+     "b": 41578,
+     "f": "sota-ZL3_2FWC.bin",
+     "n": 767
+    },
+    "ZL7": {
+     "b": 635,
+     "f": "sota-ZL7.bin",
+     "n": 8
+    },
+    "ZL8": {
+     "b": 162,
+     "f": "sota-ZL8.bin",
+     "n": 3
+    },
+    "ZL9": {
+     "b": 1364,
+     "f": "sota-ZL9.bin",
+     "n": 25
+    },
+    "ZS/EC": {
+     "b": 53727,
+     "f": "sota-ZS_2FEC.bin",
+     "n": 862
+    },
+    "ZS/EL": {
+     "b": 17977,
+     "f": "sota-ZS_2FEL.bin",
+     "n": 283
+    },
+    "ZS/FS": {
+     "b": 16787,
+     "f": "sota-ZS_2FFS.bin",
+     "n": 260
+    },
+    "ZS/GP": {
+     "b": 1189,
+     "f": "sota-ZS_2FGP.bin",
+     "n": 15
+    },
+    "ZS/KN": {
+     "b": 31025,
+     "f": "sota-ZS_2FKN.bin",
+     "n": 443
+    },
+    "ZS/LP": {
+     "b": 38687,
+     "f": "sota-ZS_2FLP.bin",
+     "n": 642
+    },
+    "ZS/MP": {
+     "b": 14236,
+     "f": "sota-ZS_2FMP.bin",
+     "n": 220
+    },
+    "ZS/NC": {
+     "b": 50271,
+     "f": "sota-ZS_2FNC.bin",
+     "n": 757
+    },
+    "ZS/NW": {
+     "b": 5798,
+     "f": "sota-ZS_2FNW.bin",
+     "n": 85
+    },
+    "ZS/WC": {
+     "b": 56898,
+     "f": "sota-ZS_2FWC.bin",
+     "n": 955
+    },
+    "ZS8": {
+     "b": 136,
+     "f": "sota-ZS8.bin",
+     "n": 2
+    }
+   },
+   "count": 172134,
+   "zoneMeters": 25
+  }
+ },
+ "scale": 100000,
+ "scope": "world",
+ "source": "Copernicus DEM GLO-30 (AWS open data)",
+ "version": 3
+}
