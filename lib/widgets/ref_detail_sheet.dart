@@ -20,6 +20,7 @@ import '../utils/mgrs_utils.dart';
 import 'poi_user_block.dart';
 import 'playground_widgets.dart';
 import 'poi_widgets.dart';
+import 'program_guide_screen.dart';
 import 'ref_activation_block.dart';
 
 /// Detail sheet for an amateur-radio reference: identity (with the rating
@@ -87,7 +88,8 @@ class RefDetailSheet extends StatelessWidget {
       case ZoneStatus.shown:
         final shape = s.shape!;
         return switch (shape.source) {
-          ZoneSource.circle => 'Estimated activation zone — ${plan.radiusM.round()} m around the point',
+          ZoneSource.circle => 'Estimated activation zone — ${plan.radiusM.round()} m around the point'
+              '${_zoneOfficial(s) ? '' : ' (size not official)'}',
           ZoneSource.summit => 'Estimated activation zone — from elevation data, approximate (±30 m)'
               '${shape.capped ? '. The zone extends beyond the drawn area' : ''}'
               '${shape.uncertainSummit ? '. The listed position may be off' : ''}',
@@ -102,6 +104,12 @@ class RefDetailSheet extends StatelessWidget {
           _ => 'Boundary unavailable — not found in OpenStreetMap',
         };
     }
+  }
+
+  static bool _zoneOfficial(ZoneState s) {
+    final h = s.hit;
+    if (h == null || !h.isRef) return true;
+    return ruleFor(h.category, h.ref!.ref)?.zoneVerified ?? true;
   }
 
   void _copy(BuildContext ctx, String text) {
@@ -159,11 +167,11 @@ class RefDetailSheet extends StatelessWidget {
     String zoneText(ActivationRule r) => switch (r.zone) {
           ZoneKind.vertical => 'Within ${r.zoneMeters} m vertically of the summit',
           ZoneKind.radius => r.zoneFromPoint
-              ? 'Within ${r.zoneMeters} m of the object'
+              ? 'Within ${r.zoneMeters} m of the object${r.zoneVerified ? '' : ' (size not official)'}'
               : 'Within ${r.zoneMeters} m (see note)',
           ZoneKind.insideArea => 'Inside the reference boundary',
           ZoneKind.onIsland => 'On an island of the group',
-          ZoneKind.unknown => 'Not confirmed — check the rules',
+          ZoneKind.unknown => r.verified ? 'Varies per reference — see note' : 'Not confirmed — check the rules',
         };
 
     final est = (rule != null && rule.zone == ZoneKind.vertical && position != null)
@@ -282,9 +290,22 @@ class RefDetailSheet extends StatelessWidget {
                 row('Your position',
                     '${formatDistanceUnit(hit.distKm, speedUnit)} away — '
                     '${inRadius ? 'inside' : 'outside'} the ${rule.zoneMeters} m zone'),
-              Padding(
-                padding: const EdgeInsets.only(top: 6),
-                child: Text(rule.note, style: TextStyle(fontSize: 13, color: value, height: 1.35)),
+              // The rule summary opens the program's checklist guide.
+              InkWell(
+                key: const ValueKey('ruleGuide'),
+                onTap: () => openProgramGuide(ctx, category: hit.category, ref: ref.ref, dayMode: dayMode),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  child: Text.rich(
+                    TextSpan(children: [
+                      TextSpan(text: rule.note),
+                      TextSpan(
+                          text: '  Checklist ›',
+                          style: TextStyle(color: color, fontWeight: FontWeight.w700)),
+                    ]),
+                    style: TextStyle(fontSize: 13, color: value, height: 1.35),
+                  ),
+                ),
               ),
               if (est != null)
                 Padding(

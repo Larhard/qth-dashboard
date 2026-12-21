@@ -195,7 +195,11 @@ void main() {
         'Estimated activation zone — OSM boundary (saved)');
     final b = _hit(PoiCategory.bota, 'B/SP-0001', 52, 21);
     expect(RefDetailSheet.zoneMapText(ActivationZoneService.immediate(b, zonePlanFor(PoiCategory.bota, 'x'))!),
-        'Estimated activation zone — 1000 m around the point');
+        'Estimated activation zone — 1000 m around the point (size not official)',
+        reason: 'BOTA: 1 km is a convention, not an official zone size');
+    final tower = _hit(PoiCategory.tota, 'OKR-1001', 50, 15);
+    expect(RefDetailSheet.zoneMapText(ActivationZoneService.immediate(tower, zonePlanFor(PoiCategory.tota, 'x'))!),
+        'Estimated activation zone — 200 m around the point');
     expect(RefDetailSheet.zoneMapText(ZoneState.idle), isNull);
   });
 

@@ -65,7 +65,7 @@ The POI section on the dashboard shows the nearest point of interest of the
 | WWFF | WWFF | World Wide Flora & Fauna |
 | ZLOTA | ZLOTA | New Zealand On The Air: huts, lakes, islands, parks, volcanoes, lighthouses |
 | IOTA | IOTA | Islands On The Air (group centre + bounding box) |
-| GIA | GIA | GMA Global Island Activity (mostly European inland islands) |
+| GIA | GIA | GMA German Islands (mostly European inland islands) |
 | LLOTA | LLOTA | Lagoons & Lakes On The Air |
 | BOTA | BOTA | Worldwide Bunkers On The Air |
 | TOTA | TOTA | Towers On The Air (rozhledny.eu) |

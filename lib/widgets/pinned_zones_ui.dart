@@ -42,7 +42,9 @@ String? pinUnavailableReason(PoiCategory c, String ref) {
   return switch (rule.zone) {
     ZoneKind.radius when !rule.zoneFromPoint => "No zone shape — measured from the water's edge",
     ZoneKind.onIsland => 'No zone shape — the zone is the island',
-    ZoneKind.unknown => 'No zone shape — rules not confirmed',
+    ZoneKind.unknown => rule.verified
+        ? 'No zone shape — the zone varies per reference'
+        : 'No zone shape — rules not confirmed',
     _ => 'No zone shape for this program',
   };
 }

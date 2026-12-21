@@ -78,7 +78,7 @@ class RefRuleChips extends StatelessWidget {
       if (ref.bonus > 0) chip(Icons.ac_unit, '+${ref.bonus}'),
       if (rule != null) ...switch (rule.zone) {
         ZoneKind.vertical => [chip(Icons.height, '${rule.zoneMeters} m')],
-        ZoneKind.radius => [chip(Icons.radar, _metres(rule.zoneMeters))],
+        ZoneKind.radius => [chip(Icons.radar, '${_metres(rule.zoneMeters)}${rule.zoneVerified ? '' : '?'}')],
         ZoneKind.insideArea => [chip(Icons.crop_free, 'inside')],
         ZoneKind.onIsland => [chip(Icons.waves, 'island')],
         ZoneKind.unknown => [chip(Icons.help_outline, 'rules')],

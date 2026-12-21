@@ -56,6 +56,11 @@ class ActivationRule {
   /// measured from something we don't have (LLOTA: the water's edge).
   final bool zoneFromPoint;
 
+  /// False when the zone SIZE is not defined by the program's official rules
+  /// ([zoneMeters] is a common convention, e.g. BOTA's 1 km): the zone is
+  /// still drawn, but labelled as not official.
+  final bool zoneVerified;
+
   const ActivationRule({
     required this.zone,
     this.zoneMeters = 0,
@@ -66,6 +71,7 @@ class ActivationRule {
     required this.rulesUrl,
     this.verified = true,
     this.zoneFromPoint = true,
+    this.zoneVerified = true,
   });
 }
 
@@ -76,9 +82,10 @@ const activationRules = <PoiCategory, ActivationRule>{
     zoneMeters: 25,
     minQsos: 4,
     hasPoints: true,
-    note: 'Operate within 25 m (vertical) of the summit, portable power, no vehicle. '
+    note: 'Operate inside the activation zone: typically within 25 m (vertical) of the summit, '
+        'as defined by each association. Portable power, no vehicle. '
         '1 QSO makes the activation valid; 4 QSOs to score activator points.',
-    rulesUrl: 'https://www.sota.org.uk/Joining-In/Rules-and-Guidelines',
+    rulesUrl: 'https://www.sota.org.uk/Joining-In/General-Rules',
   ),
   PoiCategory.pota: ActivationRule(
     zone: ZoneKind.insideArea,
@@ -90,14 +97,16 @@ const activationRules = <PoiCategory, ActivationRule>{
     zone: ZoneKind.insideArea,
     minQsos: 44,
     cumulative: true,
-    note: 'Operate from inside the area. 44 QSOs for a valid activation '
-        '(may be accumulated over several activations).',
+    note: 'Operate with the whole station inside the area (vehicle and any power source allowed). '
+        '44 QSOs for a valid activation (may be accumulated over several activations). '
+        'National rules may be stricter.',
     rulesUrl: 'https://wwff.co/rules-faq/',
   ),
   PoiCategory.iota: ActivationRule(
     zone: ZoneKind.onIsland,
-    note: 'Operate from an island of the group. Each QSO credits chasers; '
-        '100 QSOs for the activator to claim the group.',
+    note: 'Operate from land on an island of the group (not from a boat). Each QSO credits '
+        'chasers. 100 QSOs (200 multi-op) and a printed QSL apply only to claiming '
+        'credit for your own island.',
     rulesUrl: 'https://www.iota-world.org/info/rules.html',
   ),
   PoiCategory.gma: ActivationRule(
@@ -107,7 +116,7 @@ const activationRules = <PoiCategory, ActivationRule>{
     hasPoints: true,
     note: 'Operate within 25 m (vertical) of the summit. 4 QSOs for a valid '
         'activation. SOTA summits also count for GMA.',
-    rulesUrl: 'https://www.gma.rocks',
+    rulesUrl: 'https://www.gma.rocks/help/rules.php',
   ),
   PoiCategory.llota: ActivationRule(
     zone: ZoneKind.radius,
@@ -122,9 +131,10 @@ const activationRules = <PoiCategory, ActivationRule>{
     zone: ZoneKind.radius,
     zoneMeters: 1000,
     minQsos: 25,
-    note: 'Operate within 1 km of the bunker (some national schemes differ). '
-        '25 QSOs on HF, or 5 if VHF/UHF only.',
-    rulesUrl: 'https://wwbota.org',
+    zoneVerified: false,
+    note: 'Zone size not defined officially (1 km is a common convention); check your '
+        'national scheme. 25 QSOs on HF, or 5 if VHF/UHF only; up to 5 bunkers at once.',
+    rulesUrl: 'https://wwbota.net/awardsnew/',
   ),
   PoiCategory.tota: ActivationRule(
     zone: ZoneKind.radius,
@@ -146,8 +156,9 @@ const activationRules = <PoiCategory, ActivationRule>{
     zone: ZoneKind.vertical,
     zoneMeters: 25,
     minQsos: 4,
-    note: 'Operate within 25 m (vertical) of the summit. 4 QSOs with different '
-        'operators; 1 point per qualifying activation.',
+    note: 'Operate within 25 m (vertical) of the summit, no vehicle. 4 QSOs with different '
+        'operators; no satellites, repeaters or internet. First activation of a summit '
+        'scores a Unique point, a repeat once per year a Qualified point.',
     rulesUrl: 'https://www.hema.org.uk/rulesWebsite.jsp',
   ),
   PoiCategory.sbw: ActivationRule(
@@ -155,13 +166,13 @@ const activationRules = <PoiCategory, ActivationRule>{
     hasPoints: true,
     note: 'Saxony mountain contest (DARC Sachsen). Check the SBW rules for the '
         'activation zone and QSO minimum.',
-    rulesUrl: 'http://www.dl2lto.de', // no working HTTPS
+    rulesUrl: 'http://www.dl2lto.de/sbw/sc/SBW_ausschreibung.htm', // no working HTTPS
     verified: false,
   ),
   PoiCategory.zlota: ActivationRule(
     zone: ZoneKind.unknown,
     note: 'Rules depend on the asset type (hut, lake, island, park, volcano, lighthouse).',
-    rulesUrl: 'https://ontheair.nz',
+    rulesUrl: _zlotaRulesUrl,
     verified: false,
   ),
   PoiCategory.gia: ActivationRule(
@@ -192,45 +203,53 @@ const activationRules = <PoiCategory, ActivationRule>{
     zone: ZoneKind.radius,
     zoneMeters: 1000,
     note: 'Within 1 km of the light (or within sight of it where that is '
-        'impractical). No fixed QSO minimum.',
+        'impractical). An activation is 2 stations exchanging calls (give the ARLHS '
+        'number); no fixed QSO minimum. Award credit is by QSL.',
     rulesUrl: 'https://arlhs.com/faq/what-is-meant-by-activating-a-light/',
   ),
   PoiCategory.wlota: ActivationRule(
     zone: ZoneKind.onIsland,
-    note: 'Operate from the same island as the lighthouse (no /MM). No fixed QSO '
-        'minimum; 100 QSOs to validate a new reference.',
+    note: 'Operate from the same island as the lighthouse (no /MM). No QSO minimum for '
+        'ordinary activations. A new provisional reference needs 100 valid QSOs within '
+        '2 months; flagged references need validation within 12 months.',
     rulesUrl: 'https://wlota.com/index.php/awards/rules-award',
   ),
 };
 
-/// ZLOTA rules per asset type, keyed by reference prefix. Derived from
-/// ontheair.nz asset-type settings (min QSOs, distance buffer, boundary),
-/// not from a rules page — hence `verified: false`.
+const _zlotaRulesUrl = 'https://ontheair.nz/topics/45';
+
+/// ZLOTA rules per asset type, keyed by reference prefix (ontheair.nz rules
+/// page, checked 2026-12-21). Volcano and lighthouse zones vary per asset
+/// (set on each one's page), so they stay [ZoneKind.unknown]: text only, no
+/// zone is drawn.
 const _zlotaRules = <String, ActivationRule>{
   'ZLH/': ActivationRule(
       zone: ZoneKind.radius, zoneMeters: 100, minQsos: 1,
-      note: 'Hut: within 100 m of the hut. 1 QSO.',
-      rulesUrl: 'https://ontheair.nz', verified: false),
+      note: 'Hut: within 100 m of the hut or in its designated camping area. 1 QSO.',
+      rulesUrl: _zlotaRulesUrl),
   'ZLL/': ActivationRule(
       zone: ZoneKind.radius, zoneMeters: 500, minQsos: 2, zoneFromPoint: false,
-      note: "Lake: within 500 m of the lake's boundary. 2 QSOs.",
-      rulesUrl: 'https://ontheair.nz', verified: false),
+      note: 'Lake: on the lake, an island in it, or within 500 m of the shore. 2 QSOs.',
+      rulesUrl: _zlotaRulesUrl),
   'ZLI/': ActivationRule(
-      zone: ZoneKind.onIsland, minQsos: 5,
-      note: 'Island: operate on the island. 5 QSOs.',
-      rulesUrl: 'https://ontheair.nz', verified: false),
+      zone: ZoneKind.onIsland, minQsos: 1,
+      note: 'Island: on the island, its intertidal zone, or a craft moored or anchored '
+          'next to it. 1 QSO (the NZART minor islands award needs 5).',
+      rulesUrl: _zlotaRulesUrl),
   'ZLP/': ActivationRule(
       zone: ZoneKind.insideArea, minQsos: 4,
-      note: 'Park: operate inside the park boundary. 4 QSOs.',
-      rulesUrl: 'https://ontheair.nz', verified: false),
+      note: 'Park: inside the park boundary (marine parks: up to 100 m onshore past the '
+          'high-tide mark). 4 QSOs.',
+      rulesUrl: _zlotaRulesUrl),
   'ZLV/': ActivationRule(
       zone: ZoneKind.unknown, minQsos: 4,
-      note: 'Volcano: 4 QSOs; check the rules for the activation zone.',
-      rulesUrl: 'https://ontheair.nz', verified: false),
+      note: 'Volcano: usually within about 800 m of the feature, sometimes more; '
+          "check the volcano's page. 4 QSOs.",
+      rulesUrl: _zlotaRulesUrl),
   'ZLB/': ActivationRule(
       zone: ZoneKind.unknown, minQsos: 4,
-      note: 'Lighthouse: within sight of the light. 4 QSOs.',
-      rulesUrl: 'https://ontheair.nz', verified: false),
+      note: "Lighthouse: within sight of the light, or 1–70 km as set on the light's page. 4 QSOs.",
+      rulesUrl: _zlotaRulesUrl),
 };
 
 /// The rule that applies to [ref] of category [c]. Programs whose rules vary

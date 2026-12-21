@@ -11,6 +11,7 @@ import '../theme/palette.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/activation_transfer_section.dart';
 import '../widgets/playground_data_tile.dart';
+import '../widgets/program_guide_screen.dart';
 import 'offline_maps_screen.dart';
 
 /// App settings, reached from the Waypoints screen menu (deliberately NOT from
@@ -23,6 +24,8 @@ import 'offline_maps_screen.dart';
 ///   programs' official sources, and update the playground data from the
 ///   offline-map catalogue ([PlaygroundDataTile]); network only on a tap.
 /// • Offline maps — entry to [OfflineMapsScreen] (installed maps, downloads, import).
+/// • Programs — the program guides (activator / chaser checklists, read-only
+///   here; [ProgramListScreen]).
 /// • Activations — import (ADIF log / backup), export backup, clear
 ///   ([ActivationTransferSection]).
 class SettingsScreen extends StatefulWidget {
@@ -263,6 +266,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
           _section('Amateur radio — on the air'),
           ...ham.map(_categoryTile),
+          Divider(color: _pal.divider, height: 32),
+          _section('Programs',
+              'Checklists per program: what to prepare, do on site, prove and send afterwards, '
+              'for activators and chasers. Not the full rules.'),
+          ListTile(
+            key: const ValueKey('settingsProgramGuides'),
+            leading: Icon(Icons.checklist, color: _pal.textSecondary),
+            title: Text('Program guides…', style: TextStyle(color: _pal.textPrimary)),
+            trailing: Icon(Icons.chevron_right, color: _pal.textDim),
+            onTap: () => openProgramList(context, dayMode: widget.dayMode),
+          ),
           Divider(color: _pal.divider, height: 32),
           _section('Reference data',
               'Each release includes the full world lists as of its build date. '

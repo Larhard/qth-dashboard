@@ -28,7 +28,7 @@ enum PoiCategory {
   wwff('wwff', 'WWFF — Flora & Fauna', 'WWFF', PoiKind.reference),
   zlota('zlota', 'ZLOTA — New Zealand', 'ZLOTA', PoiKind.reference),
   iota('iota', 'IOTA — Islands', 'IOTA', PoiKind.reference),
-  gia('gia', 'GIA — GMA Islands', 'GIA', PoiKind.reference),
+  gia('gia', 'GIA — GMA German Islands', 'GIA', PoiKind.reference),
   llota('llota', 'LLOTA — Lakes & Lagoons', 'LLOTA', PoiKind.reference),
   bota('bota', 'BOTA — Bunkers', 'BOTA', PoiKind.reference),
   tota('tota', 'TOTA — Towers', 'TOTA', PoiKind.reference),

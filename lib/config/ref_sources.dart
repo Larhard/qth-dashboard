@@ -114,7 +114,7 @@ const refSources = <PoiCategory, RefSource>{
     fetch: RefFetch.parts,
     approxBytes: 40 * 1024 * 1024,
     homepage: 'https://www.gma.rocks',
-    attribution: 'Global Mountain Activity (GMA) references © GMA / cqgma.org',
+    attribution: 'Global Mountain Activity (GMA) references © GMA (gma.rocks)',
   ),
   PoiCategory.wca: RefSource(
     url: '$_gmaMap/load_cota_prefixes.php',
@@ -160,7 +160,7 @@ const refSources = <PoiCategory, RefSource>{
     url: '$_gmaMap/load_gia.php',
     approxBytes: 110 * 1024,
     homepage: 'https://www.gma.rocks',
-    attribution: 'Global Island Activity (GIA) island list © GMA, $_gmaAttr',
+    attribution: 'GMA German Islands (GIA) island list © GMA, $_gmaAttr',
   ),
   PoiCategory.mota: RefSource(
     url: '$_gmaMap/load_mota_prefixes.php',

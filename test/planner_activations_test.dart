@@ -13,6 +13,7 @@ import 'package:qth_dashboard/planner/planner_app.dart';
 import 'package:qth_dashboard/planner/planner_controller.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/gugik_tiles.dart';
+import 'package:qth_dashboard/widgets/program_guide_screen.dart';
 
 import 'planner_test_support.dart';
 
@@ -52,6 +53,17 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(item));
   }
+
+  testWidgets('menu: Program guides opens the read-only programs list', (tester) async {
+    await pump(tester);
+    await openMore(tester, 'Program guides');
+    await tester.pumpAndSettle();
+    expect(find.byType(ProgramListScreen), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('programGuide_sota')));
+    await tester.pumpAndSettle();
+    expect(find.text('SOTA guide'), findsOneWidget);
+    expect(find.byType(Checkbox), findsNothing, reason: 'no reference: nothing to tick');
+  });
 
   testWidgets('aerial photo source: chosen from the menu, persisted, attribution shown', (tester) async {
     final c = await pump(tester);
