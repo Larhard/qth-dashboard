@@ -155,7 +155,7 @@ const activationRules = <PoiCategory, ActivationRule>{
     hasPoints: true,
     note: 'Saxony mountain contest (DARC Sachsen). Check the SBW rules for the '
         'activation zone and QSO minimum.',
-    rulesUrl: 'https://www.dl2lto.de',
+    rulesUrl: 'http://www.dl2lto.de', // no working HTTPS
     verified: false,
   ),
   PoiCategory.zlota: ActivationRule(

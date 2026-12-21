@@ -142,7 +142,7 @@ const refSources = <PoiCategory, RefSource>{
   PoiCategory.sbw: RefSource(
     url: '$_gmaMap/load_sbw.php',
     approxBytes: 30 * 1024,
-    homepage: 'https://www.dl2lto.de',
+    homepage: 'http://www.dl2lto.de', // no working HTTPS (TLS handshake fails)
     attribution: 'Sächsischer Bergwettbewerb (SBW) summit list, $_gmaAttr',
   ),
   PoiCategory.zlota: RefSource(
