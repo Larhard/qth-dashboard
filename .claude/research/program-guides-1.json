@@ -1,0 +1,1202 @@
+[
+ {
+  "program": "sota",
+  "checked": "2026-12-21",
+  "sources": [
+   {
+    "id": "rules",
+    "title": "SOTA General Rules v1.21 (June 2022)",
+    "url": "https://storage.sota.org.uk/docs/SOTA-General-Rules-June-2022.pdf"
+   },
+   {
+    "id": "faq",
+    "title": "SOTA General Rules page: FAQ, AUP, environment",
+    "url": "https://www.sota.org.uk/Joining-In/General-Rules"
+   },
+   {
+    "id": "upload",
+    "title": "SOTA database log upload",
+    "url": "https://www.sotadata.org.uk/en/upload"
+   }
+  ],
+  "summary": "Portable power, no vehicle, within 25 m vertical of the summit; 4 QSOs score points; upload log to the SOTA database.",
+  "activator": {
+   "before": [
+    {
+     "text": "Register separately on the SOTA database (logs) and SOTAwatch (alerts/spots); callsign is the username.",
+     "src": "faq",
+     "verified": true
+    },
+    {
+     "text": "Check the summit is on the current Association list; a newly found summit is not valid until the next update.",
+     "src": "faq",
+     "verified": true
+    },
+    {
+     "text": "Check access: activating without permission or customary/open access invalidates the activation.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Private land: need landowner permission unless part of the Activation Zone lies outside the property.",
+     "src": "faq",
+     "verified": true
+    },
+    {
+     "text": "Post an alert on SOTAwatch; only valid SOTA summits may be alerted or spotted.",
+     "src": "faq",
+     "verified": true
+    },
+    {
+     "text": "Check the Association seasonal bonus dates (+3 points, only once per year per region).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Pack portable power only (battery, solar); carry all equipment up yourself.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "onSite": [
+    {
+     "text": "Operate inside the Activation Zone: closed contour typically 25 m vertically below the summit.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Stay away from motor vehicles; no part of the station connected to one.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No generators or fixed mains power of any kind.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Make at least 4 QSOs with 4 different stations to score points; 1 QSO makes it valid.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Exchange callsigns and signal reports; give the summit reference in QSOs.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Repeater QSOs and QSOs with others inside the same AZ do not count; satellite QSOs do.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Any band and mode is allowed within your licence.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Each operator of a shared station needs their own 4 QSOs to claim points.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "proof": [
+    {
+     "text": "No QSL cards, photos or GPS proof are required; the database verifies via logs.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Operating outside the AZ makes the activation invalid and scores nothing.",
+     "src": "faq",
+     "verified": true
+    },
+    {
+     "text": "Keep a GPS track/photo as a personal backup in case of a dispute (not required by the rules).",
+     "src": "rules",
+     "verified": false
+    }
+   ],
+   "after": [
+    {
+     "text": "Submit the log on the SOTA database (web form or CSV file) to claim points.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Submit the log even if you claim nothing, so chasers' claims can be substantiated.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Points count once per summit per calendar year; later repeats may only add a seasonal bonus.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "A log entry cannot be partly edited: copy, correct, delete the original and re-upload.",
+     "src": "faq",
+     "verified": true
+    },
+    {
+     "text": "No upload deadline is stated in the rules; upload promptly.",
+     "src": "rules",
+     "verified": false
+    }
+   ]
+  },
+  "chaser": {
+   "items": [
+    {
+     "text": "Hold a transmitting licence; SWLs may take part separately.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Need one QSO with callsigns and reports exchanged; ask for the summit reference if unsure.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "One summit scores once per UTC day; more QSOs the same day add no points.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Repeater QSOs do not count; satellite QSOs do. QSL cards are not required.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Chasers must submit their own log to claim points.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Activators can claim chaser points for summit-to-summit QSOs.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Working another activator on the same summit that day adds no extra points.",
+     "src": "faq",
+     "verified": true
+    }
+   ]
+  },
+  "logging": {
+   "activatorUpload": "https://www.sotadata.org.uk/en/upload / web form or CSV file / no deadline found in the rules (unverified)",
+   "chaserUpload": "Yes, to claim points, on the same SOTA database (own log).",
+   "bothMustLog": true,
+   "matching": "Chaser claims are verified against the activator log in the database; QSL cards not needed."
+  },
+  "multiRef": "A summit on the border of Associations can be claimed by one Association; the AZ may span both. Other programmes (GMA, HEMA UK) accept SOTA summits but have their own logs.",
+  "links": {
+   "rules": "https://storage.sota.org.uk/docs/SOTA-General-Rules-June-2022.pdf",
+   "logUpload": "https://www.sotadata.org.uk/en/upload",
+   "spotting": "https://sotl.as/",
+   "alerts": "https://sotl.as/",
+   "map": "https://www.sotamaps.org"
+  }
+ },
+ {
+  "program": "pota",
+  "checked": "2026-12-21",
+  "sources": [
+   {
+    "id": "rules",
+    "title": "POTA Rules",
+    "url": "https://docs.pota.app/docs/rules.html"
+   },
+   {
+    "id": "guide",
+    "title": "POTA Activator Guide",
+    "url": "https://docs.pota.app/docs/activator_reference/activator_guide-english.html"
+   },
+   {
+    "id": "logs",
+    "title": "POTA Submitting Logs",
+    "url": "https://docs.pota.app/docs/activator_reference/submitting_logs.html"
+   },
+   {
+    "id": "hunter",
+    "title": "POTA Hunter Guide",
+    "url": "https://docs.pota.app/docs/hunter_guide-english.html"
+   }
+  ],
+  "summary": "Whole station inside a listed public park, 10 QSOs in one UTC day, upload ADIF to pota.app; hunters do not log.",
+  "activator": {
+   "before": [
+    {
+     "text": "Create a pota.app account (Amazon/Facebook/Yahoo login) and add all your callsigns to it.",
+     "src": "guide",
+     "verified": true
+    },
+    {
+     "text": "Pick a park on the official POTA list that is open to the public (legal access or obtainable permission).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Check the park boundary; official agency maps take precedence over POTA maps.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Large stations (tower, generator) may need a park permit; talk to park staff first.",
+     "src": "guide",
+     "verified": true
+    },
+    {
+     "text": "Schedule the activation on pota.app so it shows in alerts; announce on social media.",
+     "src": "guide",
+     "verified": true
+    },
+    {
+     "text": "Check closures/access limits; report closed or outdated parks to help@parksontheair.com.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Test the logging software's ADIF export before leaving.",
+     "src": "guide",
+     "verified": true
+    }
+   ],
+   "onSite": [
+    {
+     "text": "Whole station and operator inside the park boundary on public property; straddling is invalid.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Never cross private land to reach the park or operate from private land inside it.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Trail/river entities: stay within 30.5 m (100 ft) of the edge, on public property.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Make at least 10 QSOs within one UTC day (several sessions that day are summed).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Land repeaters do not count; satellite does. No automated or relayed QSOs.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Any band/mode your licence allows incl. WARC; use the minimum power needed.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Self-spot on pota.app (spots expire about 30 min after the last one); log P2P references.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Two-fer: station must be in the overlap area of all declared parks; one log per park.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "proof": [
+    {
+     "text": "POTA has no formal proof requirement; it is self-regulated.",
+     "src": "guide",
+     "verified": true
+    },
+    {
+     "text": "Photograph paper logs and the operating spot as a backup.",
+     "src": "guide",
+     "verified": true
+    },
+    {
+     "text": "Violations are reported to help@parksontheair.com with enough evidence to prove them.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "after": [
+    {
+     "text": "Upload ADIF at pota.app My Log Uploads (preferred) or email help@parksontheair.com.",
+     "src": "logs",
+     "verified": true
+    },
+    {
+     "text": "ADIF needs STATION_CALLSIGN or OPERATOR, CALL, QSO_DATE, TIME_ON (UTC), BAND, MODE.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "One log covers one park at one location; can span several UTC days.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No submission deadline, but upload promptly: hunters get credit only through your log.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Uploaded wrong log? Use Request Support, wait for removal, then upload the corrected one.",
+     "src": "logs",
+     "verified": true
+    },
+    {
+     "text": "Also upload unsuccessful (<10 QSO) activations so hunters get credit.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Group activations without a club call: each operator uploads their own log.",
+     "src": "rules",
+     "verified": true
+    }
+   ]
+  },
+  "chaser": {
+   "items": [
+    {
+     "text": "Hunters do not submit logs; credit comes only from the activator's log.",
+     "src": "hunter",
+     "verified": true
+    },
+    {
+     "text": "Work any activator from anywhere; hunting from a park makes it a P2P QSO needing activator rules.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "A repeat QSO the same UTC day counts only if band, mode, park or state differs.",
+     "src": "hunter",
+     "verified": true
+    },
+    {
+     "text": "Missing QSO after a month: email help@parksontheair.com.",
+     "src": "hunter",
+     "verified": true
+    },
+    {
+     "text": "Keep your own log (LoTW etc.); stats can lag up to 48 h.",
+     "src": "hunter",
+     "verified": true
+    },
+    {
+     "text": "No formal exchange is required; callsign and report are usual.",
+     "src": "hunter",
+     "verified": true
+    }
+   ]
+  },
+  "logging": {
+   "activatorUpload": "https://pota.app/#/user/logs / ADIF (.adi) / no deadline",
+   "chaserUpload": "No; hunters do not upload.",
+   "bothMustLog": false,
+   "matching": "Hunter credit is derived from activator ADIF logs; duplicates keyed by account, call, mode, date, band, sig info, location."
+  },
+  "multiRef": "Multi-park (two-fer) allowed when the station is in the overlap; separate log per park. Other programmes (WWFF, SOTA) have own rules and logs.",
+  "links": {
+   "rules": "https://docs.pota.app/docs/rules.html",
+   "logUpload": "https://pota.app/#/user/logs",
+   "spotting": "https://pota.app/#/",
+   "alerts": "https://pota.app/#/",
+   "map": "https://pota.app/#/map"
+  }
+ },
+ {
+  "program": "wwff",
+  "checked": "2026-12-21",
+  "sources": [
+   {
+    "id": "rules",
+    "title": "WWFF Global Rules v5.10 (Sept 2025)",
+    "url": "https://wwff.co/wwff_cont/uploads/2025/09/WWFF-Global-Rules-V_5.10.pdf"
+   },
+   {
+    "id": "how",
+    "title": "How to activate a WWFF reference",
+    "url": "https://wwff.co/rules-faq/how-to-activate-a-wwff-reference/"
+   },
+   {
+    "id": "logs",
+    "title": "Confirming and sending logs",
+    "url": "https://wwff.co/rules-faq/confirming-and-sending-log/"
+   }
+  ],
+  "summary": "Whole station inside the area, 44 QSOs (may accumulate), log to your national coordinator (not self-upload), national rules can be stricter.",
+  "activator": {
+   "before": [
+    {
+     "text": "Read the national programme rules first; they override the global rules where they are stricter.",
+     "src": "how",
+     "verified": true
+    },
+    {
+     "text": "Check the reference is in the WWFF Directory and not deleted; parks outside it do not count.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Ensure lawful access; unlawful access can void the activation.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Optionally post the plan on the WWFF Agenda (moderated, allow time).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Find your national coordinator or log manager for log submission (National Programs page).",
+     "src": "logs",
+     "verified": true
+    },
+    {
+     "text": "Overlapping references: pick ONE reference for the whole operation.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Plan to take GPS, park-sign and set-up photos (needed with the log).",
+     "src": "logs",
+     "verified": true
+    }
+   ],
+   "onSite": [
+    {
+     "text": "All equipment (antennas, radio, power) must be inside the boundary; partly inside is not enough.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Marine areas: stay on board; or on land at most 100 m from the high tide line and the border.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Need 44 QSOs for activator awards; they can accrue over several activations.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Same call on another band, mode or date counts as a separate QSO.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Valid QSO needs callsigns plus signal report (not relayed); no repeaters/IRLP/Echolink; satellite OK.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Vehicle operation and any power source are allowed; no aeronautical mobile or automated QSOs.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Call 'CQ WWFF' / 'CQ 44'; typical frequencies e.g. 7.144, 14.244 MHz SSB, 7.024, 14.044 CW.",
+     "src": "how",
+     "verified": true
+    },
+    {
+     "text": "Using one area at a time; start the next reference only after finishing the first.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "proof": [
+    {
+     "text": "Send photos with the log: GPS display (e.g. car navigation), park signs, your set-up.",
+     "src": "logs",
+     "verified": true
+    },
+    {
+     "text": "Coordinator may demand documentary proof later; failure can void the activation.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Keep the log accurate: submission is final, WWFF will not edit data afterwards.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "after": [
+    {
+     "text": "Send an ADIF (or CSV template) log to the national coordinator, not Logsearch directly.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No national programme for that DXCC: email wwfflogs@winqsl.de.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Name the file callsign@referenceYYYYMMDD (slashes become hyphens), e.g. DL1ABC@DLFF-0001 20260101.adi.",
+     "src": "logs",
+     "verified": true
+    },
+    {
+     "text": "ADIF: MY_SIG=WWFF, MY_SIG_INFO=reference, STATION_CALLSIGN; add OPERATOR for club calls.",
+     "src": "logs",
+     "verified": true
+    },
+    {
+     "text": "Submit the log even with fewer than 44 QSOs; hunters still get credit.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No upload deadline is stated; check your national programme.",
+     "src": "logs",
+     "verified": false
+    }
+   ]
+  },
+  "chaser": {
+   "items": [
+    {
+     "text": "Hunter credit needs the activator's log uploaded to WWFF Logsearch; QSL/LoTW not accepted for global awards.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "All QSOs count regardless of whether the activator reached 44.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Hunters do not upload logs for global awards; check progress on Logsearch.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Exchange callsign and signal report; the reference whenever possible.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Park-to-Park award: log SIG=WWFF and SIG_INFO=your own reference.",
+     "src": "logs",
+     "verified": true
+    },
+    {
+     "text": "SWLs send an XLS list to the WWFF team (no Logsearch interface).",
+     "src": "rules",
+     "verified": true
+    }
+   ]
+  },
+  "logging": {
+   "activatorUpload": "National coordinator or log manager (they load Logsearch) / ADIF or CSV / no deadline found; fallback wwfflogs@winqsl.de",
+   "chaserUpload": "No upload needed; credit appears in Logsearch from the activator's log.",
+   "bothMustLog": false,
+   "matching": "Valid QSOs are shown in Logsearch once the activator's log is loaded; no QSL needed."
+  },
+  "multiRef": "One WWFF reference at a time; overlapping WWFF areas: choose one. A park may also be a POTA/other programme reference: log it separately in each programme (check national rules).",
+  "links": {
+   "rules": "https://wwff.co/wwff_cont/uploads/2025/09/WWFF-Global-Rules-V_5.10.pdf",
+   "logUpload": "https://wwff.co/rules-faq/confirming-and-sending-log/",
+   "spotting": "https://wwff.co/agenda/",
+   "alerts": "https://wwff.co/agenda/",
+   "map": "https://wwff.co/"
+  }
+ },
+ {
+  "program": "iota",
+  "checked": "2026-12-21",
+  "sources": [
+   {
+    "id": "rules",
+    "title": "IOTA Programme Rules (PDF)",
+    "url": "https://www.iota-world.org/info/directory/rules-en.pdf"
+   },
+   {
+    "id": "page",
+    "title": "IOTA Programme Rules page",
+    "url": "https://www.iota-world.org/iota-directory/iota-programme-rules.html"
+   }
+  ],
+  "summary": "Operate from a qualifying island; new/rare/difficult groups need documentary validation within 30 days; chasers claim via Club Log/LoTW matches or QSL.",
+  "activator": {
+   "before": [
+    {
+     "text": "Check the island is in the Directory, or has an official name and is >=200 m of sea from the mainland at low tide.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Rules list no committee pre-approval; validation is by evidence after a new/rare/difficult group.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Get landing/operating permits where needed (e.g. most islands off Australia, Mexico, NZ, US west coast).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Arrange a signed transport statement from the boat/plane operator (sample in the rules).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Operating abroad: take a licence copy unless using your own call or CEPT.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Check if the group is provisional, 'most wanted' (needed by 75%) or difficult: validation is then mandatory.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Do not go 'undercover'; if unsure of permission, do not go.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "onSite": [
+    {
+     "text": "Operate from land on the island itself; /MM and boats near the island do not count.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Chasers' contacts must be 1.8-30 MHz (HF category); VHF/UHF has its own category.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No repeater or satellite or cross-mode QSOs (EME is accepted).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Take a photo of the operator against an identifiable island feature (sign, landmark).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "If nothing identifies the island, photograph a GPS reading.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Photograph the operating site, antennas and team; list names/callsigns of all members.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "QSL cards must print the island NAME (not just IOTA number or coordinates).",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "proof": [
+    {
+     "text": "Physical presence: dated hotel/shop invoice, or signed official's statement, or boat/plane operator statement.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Public transport: a ticket showing island and dates may replace the statement.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Statements in English where possible, or with an English translation.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Copy of licence if not using your normal call or CEPT.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Copies of landing/operating permits where required; missing ones can lead to disqualification.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Yachts: show the operation was land-based (photos) as routine.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "after": [
+    {
+     "text": "Provisional/rare/difficult group: send evidence within 30 days of the end of operation, unasked.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Late evidence puts you in 'Waiting for Documentation': QSOs get no credit until resolved.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Upload the log to Club Log and LoTW so chasers get QSO matches.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Own-island credit: >=100 QSOs single-op, 200 multi-op (small shortfall at management discretion).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Own-island credit needs a printed expedition QSL showing you took part and the first contact time.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Where to send evidence/contact: IOTA checkpoints page; exact address not confirmed.",
+     "src": "page",
+     "verified": false
+    }
+   ]
+  },
+  "chaser": {
+   "items": [
+    {
+     "text": "Register on the IOTA website; all submissions are online.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Make contacts yourself with your own callsign, from land, in your own DXCC entity.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Credit needs proof: QSO match on Club Log or LoTW, RSGB IOTA Contest logs, or QSL card.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "QSL must show date, time, band, mode, callsign and printed island name.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Upload your own log to Club Log/LoTW first: the preferred and cheapest route.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Remote operating: one land-based remote within 500 km, same DXCC entity.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "100 Islands certificate needs at least 1 contact on each of 5 continents.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Admin/certificate fees apply (RSGB members get a discount).",
+     "src": "rules",
+     "verified": true
+    }
+   ]
+  },
+  "logging": {
+   "activatorUpload": "Club Log and LoTW (recommended); evidence for validation to IOTA Management within 30 days if requested; address not confirmed",
+   "chaserUpload": "Yes: online claim at iota-world.org using Club Log/LoTW matches, contest matches or QSL cards.",
+   "bothMustLog": true,
+   "matching": "QSO matching between chaser log and activator log on Club Log or LoTW (or IOTA Contest); otherwise QSL with island name."
+  },
+  "multiRef": "One IOTA group per island group; the same operation may also count for other island/lighthouse schemes (not checked). Marine/yacht operation does not count.",
+  "links": {
+   "rules": "https://www.iota-world.org/iota-directory/iota-programme-rules.html",
+   "logUpload": "https://www.iota-world.org/",
+   "spotting": "https://www.iota-world.org/",
+   "alerts": "https://www.iota-world.org/",
+   "map": "https://www.iota-world.org/iota-directory/iota-island-group-listings.html"
+  }
+ },
+ {
+  "program": "gma",
+  "checked": "2026-12-21",
+  "sources": [
+   {
+    "id": "rules",
+    "title": "GMA Rules v1.44 (English PDF)",
+    "url": "https://www.cqgma.org/doc/GMA2021en.pdf"
+   },
+   {
+    "id": "act",
+    "title": "GMA Help: First activation",
+    "url": "https://www.cqgma.org/help/activation.php"
+   },
+   {
+    "id": "adif",
+    "title": "GMA Help: ADIF upload",
+    "url": "https://www.cqgma.org/help/adif.php"
+   },
+   {
+    "id": "ch",
+    "title": "GMA Help: Chaser/Hunter",
+    "url": "https://www.cqgma.org/help/chaser.php"
+   }
+  ],
+  "summary": "Portable, within 25 m vertically of a summit, 4 QSOs; log in GMA (manual or ADIF); chasers log their own QSOs.",
+  "activator": {
+   "before": [
+    {
+     "text": "Create a GMA account (forum SSO login).",
+     "src": "act",
+     "verified": false
+    },
+    {
+     "text": "Choose a valid reference on maps.gma.rocks; the date must lie within valid_from..valid_to.",
+     "src": "act",
+     "verified": true
+    },
+    {
+     "text": "Check access: nature reserves, private property, military areas; the GMA database does not replace local checks.",
+     "src": "act",
+     "verified": true
+    },
+    {
+     "text": "SOTA summits (and HEMA UK) are also GMA references; GMA has own references.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Pack battery power and a logging method; no mains, no generator.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Abroad: check CEPT/guest licence rules.",
+     "src": "act",
+     "verified": true
+    },
+    {
+     "text": "Declare which programmes you intend to activate and follow each one's rules.",
+     "src": "act",
+     "verified": true
+    }
+   ],
+   "onSite": [
+    {
+     "text": "Operate within 25 m vertically of the summit height.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Island highest points below minimum height (IS-): stay close to the top; the 25 m rule is not applied.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Climb the final part under your own power; pedelecs OK, S-pedelecs not.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No motor vehicle, none of the station connected to one; no mains or fuel generators.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Make at least 4 QSOs with different stations; QSOs with other activators on the summit do not count.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Repeater QSOs do not count.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "One summit once per UTC day; overlapping zones: assign only one reference.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Winter bonus +3 points in Nov-Feb.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "proof": [
+    {
+     "text": "From the 6th reference in one day on: add a photo, GPS photo, screenshot, APRS or GPX track.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Otherwise no proof documents are required by the rules.",
+     "src": "rules",
+     "verified": false
+    }
+   ],
+   "after": [
+    {
+     "text": "Enter the log manually in the Activator Log or via GMA > ADIF Upload.",
+     "src": "adif",
+     "verified": true
+    },
+    {
+     "text": "ADIF needs CALL, QSO_DATE (YYYYMMDD), TIME_ON (UTC), BAND or FREQ, MODE.",
+     "src": "adif",
+     "verified": true
+    },
+    {
+     "text": "Enter the activated reference during upload and add cross references (SOTA etc.).",
+     "src": "adif",
+     "verified": true
+    },
+    {
+     "text": "The log can be edited later in the Activator Log.",
+     "src": "adif",
+     "verified": true
+    },
+    {
+     "text": "No upload deadline is stated; check the rules.",
+     "src": "rules",
+     "verified": false
+    }
+   ]
+  },
+  "chaser": {
+   "items": [
+    {
+     "text": "Log your own QSOs in GMA (one-click via GMAwatch); it counts even if the activator never uploads.",
+     "src": "ch",
+     "verified": true
+    },
+    {
+     "text": "QSO needs at least callsign and report exchanged.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Chaser points are credited once per day per summit, whatever the callsign.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "You get the same points as the activator, double for a GMA-only reference, no winter bonus.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Activators earn chaser points for summit-to-summit QSOs.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "You do not need to be at a reference.",
+     "src": "ch",
+     "verified": true
+    }
+   ]
+  },
+  "logging": {
+   "activatorUpload": "https://www.cqgma.org (GMA > ADIF Upload or manual) / ADIF / no deadline found",
+   "chaserUpload": "Yes if you want chaser awards: own log in GMA; one-click from GMAwatch.",
+   "bothMustLog": false,
+   "matching": "Chasers log independently; activator log is not required for the chaser credit per the GMA chaser help."
+  },
+  "multiRef": "Yes: SOTA, HEMA (UK) summits are GMA references; add cross references on upload. Only one summit reference per activation with overlapping zones.",
+  "links": {
+   "rules": "https://www.cqgma.org/help/rules.php",
+   "logUpload": "https://www.cqgma.org/help/adif.php",
+   "spotting": "https://www.cqgma.org/",
+   "alerts": "https://www.cqgma.org/",
+   "map": "https://maps.gma.rocks/"
+  }
+ },
+ {
+  "program": "hema",
+  "checked": "2026-12-21",
+  "sources": [
+   {
+    "id": "rules",
+    "title": "HEMA General Rules (12 Apr 2018)",
+    "url": "https://www.hema.org.uk/rulesWebsite.jsp"
+   },
+   {
+    "id": "access",
+    "title": "HEMA: some thoughts on access",
+    "url": "https://www.hema.org.uk/accessWebsite.jsp"
+   },
+   {
+    "id": "db",
+    "title": "HEMA database/logging",
+    "url": "https://www.hema.org.uk/indexDatabase.jsp"
+   },
+   {
+    "id": "spot",
+    "title": "HEMA spotting engine",
+    "url": "https://www.hema.org.uk/indexSpotting.jsp"
+   }
+  ],
+  "summary": "HuMPs Excluding Marilyns (100-150 m prominence): within 25 m vertical, 4 QSOs with different operators, no relays, log on HEMA database.",
+  "activator": {
+   "before": [
+    {
+     "text": "Create a HEMA database account (newAccount) to log and use spotting/alerts.",
+     "src": "db",
+     "verified": true
+    },
+    {
+     "text": "Check the summit is a HEM (100-150 m prominence) on the HEMA summit list.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Do not assume access: ask the landowner if needed; CROW access land does not cover radio stations.",
+     "src": "access",
+     "verified": true
+    },
+    {
+     "text": "Post an alert on the HEMA spotting engine (New Alert).",
+     "src": "spot",
+     "verified": true
+    },
+    {
+     "text": "Reach the spot on foot/bike with battery or solar power; no quad bikes or vehicles.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Follow local conduct code (e.g. Countryside Code).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Licence limits (frequency, power, mode) apply.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "onSite": [
+    {
+     "text": "Operate within the Activation Zone: within 25 m vertically of the highest point.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Make 4 successful QSOs with different stations AND operators (callsigns+reports).",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No relay contacts: no satellites, repeaters, internet, Echolink.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "QSOs between stations inside the same AZ do not count, even with two references.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Operating from or near a vehicle breaks the spirit of the rules.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Club calls allowed if you log under your own account naming the call.",
+     "src": "rules",
+     "verified": true
+    }
+   ],
+   "proof": [
+    {
+     "text": "All claims are checked; the Awards Manager must be able to verify the contacts happened.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No photos or documents are specified in the rules.",
+     "src": "rules",
+     "verified": false
+    }
+   ],
+   "after": [
+    {
+     "text": "Enter a New Activation in the HEMA database (registered user).",
+     "src": "db",
+     "verified": true
+    },
+    {
+     "text": "Non-qualifying (under 4 QSOs) entries are marked NQ and give no points.",
+     "src": "db",
+     "verified": true
+    },
+    {
+     "text": "First activation of a summit = Uniques point; repeats once per calendar year = Qualified point.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Specify the callsign used if it is a club call.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "No upload deadline is stated.",
+     "src": "rules",
+     "verified": false
+    }
+   ]
+  },
+  "chaser": {
+   "items": [
+    {
+     "text": "Register a HEMA account to collect points and awards.",
+     "src": "db",
+     "verified": true
+    },
+    {
+     "text": "One successful QSO (callsigns and reports) with an activator is a valid chase.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "First chase of a summit counts for Uniques; repeats once per day count for Qualified points.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Chasers operate outside the AZ; no relay (satellite, repeater, internet) contacts.",
+     "src": "rules",
+     "verified": true
+    },
+    {
+     "text": "Enter chases yourself (New Chase) in the database.",
+     "src": "db",
+     "verified": true
+    }
+   ]
+  },
+  "logging": {
+   "activatorUpload": "https://www.hema.org.uk/indexDatabase.jsp / online entry (New Activation) / no deadline found",
+   "chaserUpload": "Yes: New Chase entry in the database.",
+   "bothMustLog": false,
+   "matching": "Claims are checked by the Awards Manager; chaser QSO checked against the activator's contacts."
+  },
+  "multiRef": "Yes in practice: a summit on a border may have two references but QSOs between your own references do not count. HEMA summits can also be GMA references (UK).",
+  "links": {
+   "rules": "https://www.hema.org.uk/rulesWebsite.jsp",
+   "logUpload": "https://www.hema.org.uk/indexDatabase.jsp",
+   "spotting": "https://www.hema.org.uk/indexSpotting.jsp",
+   "alerts": "https://www.hema.org.uk/indexSpotting.jsp",
+   "map": "https://www.hema.org.uk/mapping.jsp"
+  }
+ }
+]
