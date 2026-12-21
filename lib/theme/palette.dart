@@ -246,6 +246,8 @@ class Palette {
   Color get mapClusterText => Colors.black;          // count inside a POI bubble
   Color get mapAttributionBg => day ? kDSheetBg : kNSheet;
   Color get mapAttributionText => day ? kDFg2 : kN3;
+  Color get mapZoneCommon => day ? kDCityP : kN0;    // common area of pinned zones
+  Color get mapZonePin    => day ? kDFg0 : kN1;      // ring around a pinned POI
 
   // Hold-to-clear / progress ring animation endpoints
   Color get ringIdle   => day ? kDEmgRingDim : kNEmgRingDim;

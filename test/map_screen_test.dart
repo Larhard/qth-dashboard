@@ -16,6 +16,9 @@ import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/map_tiles.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/map/zone_geometry.dart' show commonArea;
+import 'package:qth_dashboard/models/ham_ref.dart';
+import 'package:qth_dashboard/models/poi_hit.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_user_data.dart';
@@ -25,9 +28,11 @@ import 'package:qth_dashboard/refdata/summit_zones.dart';
 import 'package:qth_dashboard/screens/map_screen.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/activation_zone_service.dart';
+import 'package:qth_dashboard/services/pinned_zones_service.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
 import 'package:qth_dashboard/utils/formatting.dart';
+import 'package:qth_dashboard/widgets/pinned_zones_ui.dart';
 import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
 
 import 'zone_fixtures.dart';
@@ -161,6 +166,7 @@ void main() {
       BasemapStore? store,
       Future<bool> Function(Uri url)? openLink,
       ActivationZoneService? zoneService,
+      PinnedZones? pinnedZones,
       bool dayMode = true}) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
@@ -187,6 +193,7 @@ void main() {
                               loadTiles: loadTiles ?? () async => null,
                               openLink: openLink,
                               zoneService: zoneService,
+                              pinnedZones: pinnedZones ?? PinnedZones(store: MemoryPinStore()),
                             )));
               },
               child: const Text('open'),
@@ -350,6 +357,70 @@ void main() {
     expect(find.text('Navigate here'), findsNothing);
     expect(map(tester).zone, isNull);
     expect(find.byType(ActivationZoneLayer), findsNothing);
+  });
+
+  testWidgets('pinned zone stays after the sheet closes; 2 pins → common area drawn (night: pure red)',
+      (tester) async {
+    final files = summitFixtureFiles();
+    final service = ActivationZoneService(summits: SummitZones((n) async => files[n]));
+    final store = MemoryPinStore();
+    final pins = PinnedZones(store: store, service: service, runner: (z, _) async => commonArea(z));
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data,
+        position: _pos(summit.latitude, summit.longitude), dayMode: false, zoneService: service, pinnedZones: pins);
+    expect(find.byType(ZonesBar), findsNothing, reason: 'no bar without pins');
+
+    await tapMapCentre(tester);
+    expect(find.text('Navigate here'), findsOneWidget);
+    final sheetList = find.descendant(of: find.byType(RefDetailSheet), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('zonePinButton')), 150, scrollable: sheetList);
+    expect(map(tester).zone, isNotNull);
+    await tester.tap(find.byKey(const ValueKey('zonePinButton')));
+    await tester.pump();
+    expect(find.text('Unpin zone'), findsOneWidget);
+    expect(map(tester).zone, isNull, reason: 'the pinned zone is not drawn twice');
+    expect(map(tester).pinnedZones.single.source, ZoneSource.summit);
+
+    await tester.tapAt(const Offset(200, 40)); // close the sheet
+    await tester.pumpAndSettle();
+    expect(find.text('Navigate here'), findsNothing);
+    expect(map(tester).zone, isNull);
+    expect(map(tester).pinnedZones.single.source, ZoneSource.summit, reason: 'still drawn after closing');
+    expect(map(tester).pinnedPoints.single.latitude, closeTo(summit.latitude, 1e-9));
+    expect(find.byType(PinnedZonesLayer), findsOneWidget);
+    expect(find.byType(PinnedMarkersLayer), findsOneWidget);
+    expect(find.byType(ZonesBar), findsOneWidget);
+    expect(find.textContaining('1 zone pinned'), findsOneWidget);
+    expect((store.values[PinnedZones.storageKey] as List).single['r'], 'SP/TA-001');
+
+    // A second pin overlapping the summit zone → the common area on top.
+    pins.pin(PoiHit.ref(PoiCategory.bota, const HamRef(ref: 'B/SP-0001', name: 'B', lat: 49.2, lon: 19.9), 49.2, 19.9));
+    await tester.pumpAndSettle();
+    expect(map(tester).pinnedZones.length, 2);
+    expect(map(tester).commonArea, isNotEmpty);
+    expect(find.byType(PinnedZonesLayer), findsNWidgets(2), reason: 'zones + common area on top');
+    expect(find.textContaining('Common area ≈'), findsOneWidget);
+    expect(find.textContaining('from you'), findsOneWidget, reason: 'distance from the GPS position');
+    final c = PinnedZonesLayer.commonColors(false);
+    expect(c.fill.g + c.fill.b + c.border.g + c.border.b, 0);
+
+    // Hide all → nothing drawn, the bar stays.
+    await tester.tap(find.byKey(const ValueKey('zonesBarVisibility')));
+    await tester.pump();
+    expect(map(tester).pinnedZones, isEmpty);
+    expect(map(tester).commonArea, isEmpty);
+    expect(find.text('Zones hidden'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('zonesBarVisibility')));
+    await tester.pump();
+
+    // List → Navigate to the common area → the target is inside it.
+    await tester.tap(find.byKey(const ValueKey('zonesBarOpen')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('zonesNavigateCommon')));
+    await tester.pumpAndSettle();
+    final active = WaypointService.instance.active!;
+    expect(active.name, startsWith('Common area'));
+    expect(active.lat, closeTo(49.2, 0.002));
   });
 
   testWidgets('a summit without bundled zone draws nothing extra', (tester) async {
@@ -692,6 +763,17 @@ void main() {
     // Scrolled to the end, the sheet's last button sits above the floating one.
     await tester.drag(find.byType(ListView).last, const Offset(0, -2000));
     await tester.pumpAndSettle();
+    // The drag may only expand the sheet (the sheet grew with the zone
+    // actions): make sure the list really is at its end.
+    final pos = tester
+        .state<ScrollableState>(
+            find.descendant(of: find.byType(RefDetailSheet), matching: find.byType(Scrollable)).first)
+        .position;
+    // A lazy list: the extent grows as its end is built.
+    for (var i = 0; i < 5 && pos.pixels < pos.maxScrollExtent; i++) {
+      pos.jumpTo(pos.maxScrollExtent);
+      await tester.pumpAndSettle();
+    }
     final lastButton = tester.getRect(find.byType(OutlinedButton).last);
     expect(lastButton.bottom, lessThanOrEqualTo(go.top), reason: 'floating action covers no content');
   });

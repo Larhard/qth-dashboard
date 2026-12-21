@@ -416,4 +416,34 @@ abstract final class ZoneTuning {
 
   /// Chunk files of the summit-zone data kept parsed (LRU).
   static const int summitChunkCache = 6;
+
+  // ── Pinned zones and their common area (S17) ─────────────────────────────
+
+  /// Most zones that can be pinned at once (the list and the intersection
+  /// stay small; the bar says so when the cap is reached).
+  static const int maxPinned = 12;
+
+  /// Common area of the pinned zones: stronger fill and outline than a zone.
+  static const double commonFillAlpha = 0.42;
+  static const double commonStrokeWidth = 3;
+
+  /// Ring around a pinned POI's marker: radius and width (logical px).
+  static const double pinRingRadiusPx = 11;
+  static const double pinRingStrokePx = 2;
+
+  /// Shapes with more points than this are intersected in a background
+  /// isolate on the phone (a 3000-point park ∩ a circle takes ~5 ms on a
+  /// PC, several times that on a slow phone).
+  static const int backgroundPoints = 800;
+
+  /// "Find overlapping": references whose point is within this distance (m)
+  /// of the zone's bounding box are checked.
+  static const int overlapSearchM = 5000;
+
+  /// At most this many nearby references are checked (nearest first).
+  static const int overlapMaxCandidates = 60;
+
+  /// Park boundaries looked up online per "Find overlapping" tap (nearest
+  /// parks first; one Overpass request each unless cached).
+  static const int overlapMaxParks = 3;
 }

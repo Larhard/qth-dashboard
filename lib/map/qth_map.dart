@@ -87,6 +87,15 @@ class QthMap extends StatefulWidget {
   /// the POI markers); null = none.
   final ActivationZoneShape? zone;
 
+  /// Pinned zones (drawn like [zone]) and their common area (stronger, on
+  /// top). Keep the same list instances while nothing changes — the layer
+  /// rebuilds its polygons on a new instance.
+  final List<ActivationZoneShape> pinnedZones;
+  final List<ZonePolygon> commonArea;
+
+  /// Positions of pinned POIs: a ring around their markers.
+  final List<LatLng> pinnedPoints;
+
   /// A single POI was tapped. Distance / bearing are from [NavOverlay.position]
   /// (or from the POI itself — 0 km — when there is no position).
   final ValueChanged<PoiHit>? onTapPoi;
@@ -127,6 +136,9 @@ class QthMap extends StatefulWidget {
     this.clusterCellPx = MapTuning.clusterCellPx,
     this.nav = const NavOverlay(),
     this.zone,
+    this.pinnedZones = const [],
+    this.commonArea = const [],
+    this.pinnedPoints = const [],
     this.onTapPoi,
     this.onTapWaypoint,
     this.onLongPress,
@@ -246,7 +258,9 @@ class _QthMapState extends State<QthMap> {
     final p = Palette.of(widget.dayMode);
     final tiles = _tileLayer();
     final attribution = mapAttributionText(widget.tiles.attribution,
-        osmPoi: widget.poiSources.any((s) => s.category.isOsmDerived) || widget.zone?.source == ZoneSource.park);
+        osmPoi: widget.poiSources.any((s) => s.category.isOsmDerived) ||
+            widget.zone?.source == ZoneSource.park ||
+            widget.pinnedZones.any((z) => z.source == ZoneSource.park));
     // No categories shown → no stale scene may answer taps.
     if (widget.poiSources.isEmpty) _poiHolder.scene = null;
     return FlutterMap(
@@ -269,7 +283,11 @@ class _QthMapState extends State<QthMap> {
       children: [
         if (widget.showBasemap) BasemapVectorLayer(dayMode: widget.dayMode, store: widget.basemapStore),
         if (tiles != null) tiles,
+        if (widget.pinnedZones.isNotEmpty) PinnedZonesLayer(shapes: widget.pinnedZones, dayMode: widget.dayMode),
         if (widget.zone != null) ActivationZoneLayer(shape: widget.zone!, dayMode: widget.dayMode),
+        // The common area on top of every zone.
+        if (widget.commonArea.isNotEmpty)
+          PinnedZonesLayer(shapes: const [], common: widget.commonArea, dayMode: widget.dayMode),
         if (widget.poiSources.isNotEmpty)
           PoiLayer(
               sources: widget.poiSources,
@@ -278,6 +296,7 @@ class _QthMapState extends State<QthMap> {
               activation: widget.activation,
               clusterCellPx: widget.clusterCellPx,
               labelHalo: widget.tiles is! NoTiles),
+        if (widget.pinnedPoints.isNotEmpty) PinnedMarkersLayer(points: widget.pinnedPoints, dayMode: widget.dayMode),
         NavLayer(nav: widget.nav, dayMode: widget.dayMode),
         ...widget.children,
         if (attribution.isNotEmpty)

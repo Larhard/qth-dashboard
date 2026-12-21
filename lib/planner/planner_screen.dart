@@ -5,11 +5,12 @@ library;
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart' show MapController;
+import 'package:flutter_map/flutter_map.dart' show CameraFit, LatLngBounds, MapController;
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
+import '../map/activation_zone.dart' show ActivationZoneShape, ZoneSource;
 import '../map/basemap_layer.dart';
 import '../map/map_projection.dart' show zoomToShowRadius;
 import '../map/map_tiles.dart' show attributionLinkFor, mapAttributionText;
@@ -20,14 +21,19 @@ import '../map/qth_map.dart';
 import '../models/activation_log.dart';
 import '../models/city.dart';
 import '../models/poi_category.dart';
+import '../models/pinned_zone.dart';
 import '../models/poi_hit.dart';
 import '../models/poi_user_data.dart';
 import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
 import '../services/activation_zone_service.dart';
+import '../services/pinned_zones_service.dart';
+import '../services/zone_overlap_finder.dart';
 import '../theme/palette.dart';
+import '../utils/formatting.dart' show loadSpeedUnit;
 import '../widgets/activation_filter_chip.dart'
     show RatingFilterChip, ratingFilterIcon, ratingFilterMenuItems, ratingFilterTooltip;
+import '../widgets/pinned_zones_ui.dart';
 import 'planner_activations.dart';
 import 'planner_controller.dart';
 import 'planner_gpx.dart';
@@ -52,10 +58,17 @@ class PlannerScreen extends StatefulWidget {
       this.basemapStore,
       this.activationIo = const PlannerActivationIo(),
       this.openLink,
-      this.zoneService});
+      this.zoneService,
+      this.pinnedZones,
+      this.overlapFinder});
 
   /// Loads the selected POI's activation zone (default: the app's service).
   final ActivationZoneService? zoneService;
+
+  /// Pinned zones (default: [PinnedZones.instance]) and the "Find
+  /// overlapping" search (default: a [ZoneOverlapFinder] over [zoneService]).
+  final PinnedZones? pinnedZones;
+  final ZoneOverlapFinder? overlapFinder;
 
   @override
   State<PlannerScreen> createState() => _PlannerScreenState();
@@ -82,11 +95,22 @@ class _PlannerScreenState extends State<PlannerScreen> {
   /// [PlannerController.selectedPoi] (set while its details sheet is open).
   late final ZoneSelection _zone = ZoneSelection(service: widget.zoneService);
 
+  /// Pinned zones (kept after the details close) and their common area.
+  late final PinnedZones _pins = widget.pinnedZones ?? PinnedZones.instance;
+  late final ZoneOverlapFinder _finder = widget.overlapFinder ?? ZoneOverlapFinder(service: widget.zoneService);
+  bool _finding = false;
+
   @override
   void initState() {
     super.initState();
     _lifecycle; // create the listener
     c.addListener(_syncZone);
+    _pins.addListener(_onPins);
+    _pins.ensureLoaded(); // the planner may look park boundaries up online
+  }
+
+  void _onPins() {
+    if (mounted) setState(() {});
   }
 
   void _syncZone() {
@@ -97,6 +121,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
   @override
   void dispose() {
     c.removeListener(_syncZone);
+    _pins.removeListener(_onPins);
     _zone.dispose();
     _lifecycle.dispose();
     c.flushView();
@@ -152,7 +177,18 @@ class _PlannerScreenState extends State<PlannerScreen> {
   /// The phone's detail sheet (rules, points, reference link) + "Add as waypoint".
   void _showPoi(PoiHit hit) {
     c.selectPoi(hit);
-    showPlannerPoiDetails(context, hit: hit, dayMode: c.dayMode, zone: _zone, onAddWaypoint: () {
+    showPlannerPoiDetails(context,
+        hit: hit,
+        dayMode: c.dayMode,
+        zone: _zone,
+        zoneActions: hit.isRef
+            ? ZonePinActions(
+                hit: hit,
+                dayMode: c.dayMode,
+                pins: _pins,
+                zone: _zone,
+                onFindOverlapping: (shape) => _findOverlapping(hit, shape))
+            : null, onAddWaypoint: () {
       c.addPoi(hit);
       _openPanel();
     }, onShowPlaygrounds: (_, r) {
@@ -166,6 +202,53 @@ class _PlannerScreenState extends State<PlannerScreen> {
     }).whenComplete(() {
       if (c.selectedPoi == hit) c.selectPoi(null);
     });
+  }
+
+  /// "Find overlapping" from a POI's details (categories shown on the map).
+  Future<void> _findOverlapping(PoiHit h, ActivationZoneShape shape) async {
+    if (_finding) return;
+    _finding = true;
+    try {
+      final tables = {
+        for (final s in c.sources)
+          if (s case RefPoiSource(:final table)) s.category: table,
+      };
+      final r = await _finder.find(h, shape, tables);
+      if (!mounted) return;
+      await showOverlapResults(context, base: h, search: r, pins: _pins, dayMode: c.dayMode, unit: loadSpeedUnit());
+    } finally {
+      _finding = false;
+    }
+  }
+
+  void _showBounds(({double south, double west, double north, double east}) b) {
+    try {
+      _map.fitCamera(CameraFit.bounds(
+        bounds: LatLngBounds(LatLng(b.south, b.west), LatLng(b.north, b.east)),
+        padding: const EdgeInsets.all(60),
+        maxZoom: 17,
+      ));
+    } catch (_) {}
+  }
+
+  /// The selected POI's zone unless it is pinned and drawn already.
+  ActivationZoneShape? _drawnSelection(ZoneState z) {
+    final h = z.hit;
+    if (h == null || !h.isRef || !_pins.visible) return z.shape;
+    final key = PinnedZoneRef.keyOfHit(h);
+    return _pins.isPinnedKey(key) && _pins.stateOf(key).shape != null ? null : z.shape;
+  }
+
+  // Pinned POI positions for the marker rings, rebuilt when the pins change.
+  (int, List<LatLng>)? _pinPoints;
+
+  List<LatLng> get _pinnedPoints {
+    final rev = _pins.revision;
+    final memo = _pinPoints;
+    if (memo != null && memo.$1 == rev) return memo.$2;
+    final pts = [for (final p in _pins.pins) LatLng(p.lat, p.lon)];
+    _pinPoints = (rev, pts);
+    return pts;
   }
 
   void _addAt(LatLng p) {
@@ -303,7 +386,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
   /// OSM-derived POIs (playgrounds) shown.
   VoidCallback? _attributionTap() {
     final url = attributionLinkFor(
-        mapAttributionText(c.tiles.tiles.attribution, osmPoi: c.sources.any((s) => s.category.isOsmDerived)));
+        mapAttributionText(c.tiles.tiles.attribution,
+            osmPoi: c.sources.any((s) => s.category.isOsmDerived) ||
+                _zone.value.shape?.source == ZoneSource.park ||
+                (_pins.visible && _pins.shapes.any((z) => z.source == ZoneSource.park))));
     if (url == null) return null;
     return () => (widget.openLink ?? launcher.launchUrl)(url);
   }
@@ -429,13 +515,33 @@ class _PlannerScreenState extends State<PlannerScreen> {
                     _openPanel();
                   },
                   onLongPress: _addAt,
-                  zone: zone.shape,
+                  zone: _drawnSelection(zone),
+                  pinnedZones: _pins.visible ? _pins.shapes : const [],
+                  commonArea: _pins.visible ? _pins.common.polygons : const [],
+                  pinnedPoints: _pinnedPoints,
                 ),
                 ),
               ),
             ),
           ),
         ),
+        if (!_pins.isEmpty)
+          Positioned(
+            top: 66,
+            left: 10,
+            width: 360,
+            child: ZonesBar(
+              pins: _pins,
+              dayMode: c.dayMode,
+              unit: loadSpeedUnit(),
+              onOpen: () => showPinnedZonesSheet(context,
+                  pins: _pins, dayMode: c.dayMode, unit: loadSpeedUnit(), onShow: _showBounds),
+              onCentre: () {
+                final b = pinnedFocusBounds(_pins);
+                if (b != null) _showBounds(b);
+              },
+            ),
+          ),
         if (c.anyLoading)
           const Positioned(top: 0, left: 0, right: 0, child: LinearProgressIndicator(minHeight: 3)),
         Positioned(

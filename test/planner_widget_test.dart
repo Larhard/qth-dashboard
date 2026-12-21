@@ -9,6 +9,7 @@ import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/activation_zone.dart';
 import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/map/zone_geometry.dart' show commonArea;
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/ham_ref.dart';
@@ -20,6 +21,8 @@ import 'package:qth_dashboard/planner/planner_controller.dart';
 import 'package:qth_dashboard/planner/poi_details.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/activation_zone_service.dart';
+import 'package:qth_dashboard/services/pinned_zones_service.dart';
+import 'package:qth_dashboard/widgets/pinned_zones_ui.dart';
 import 'package:qth_dashboard/refdata/summit_zones.dart';
 import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
@@ -62,7 +65,8 @@ void main() {
   late PlannerController controller;
   late FakePlannerData data;
 
-  Future<void> pumpPlanner(WidgetTester tester, {ActivationZoneService? zoneService}) async {
+  Future<void> pumpPlanner(WidgetTester tester,
+      {ActivationZoneService? zoneService, PinnedZones? pinnedZones, List<(String, String, double, double)> extraSota = const []}) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -77,6 +81,7 @@ void main() {
         PoiCategory.sota: fakeTable([
           ('SP/BZ-005', 'Turbacz', 49.54278, 20.11139),
           ('SP/BZ-001', 'Babia Góra', 49.57306, 19.52944),
+          ...extraSota,
         ]),
         PoiCategory.gma: fakeTable([('GMA/1', 'Hill', 48.0, 18.0)]),
       },
@@ -89,7 +94,8 @@ void main() {
     await tester.pumpWidget(PlannerApp(
         controller: controller,
         basemapStore: _basemap(),
-        zoneService: zoneService ?? ActivationZoneService(summits: SummitZones((_) async => null))));
+        zoneService: zoneService ?? ActivationZoneService(summits: SummitZones((_) async => null)),
+        pinnedZones: pinnedZones ?? PinnedZones(store: MemoryPinStore())));
     for (var i = 0; i < 6; i++) {
       await tester.pump(const Duration(milliseconds: 20));
     }
@@ -163,6 +169,55 @@ void main() {
     await settle(tester);
     expect(map().zone, isNull);
     expect(find.byType(ActivationZoneLayer), findsNothing);
+  });
+
+  testWidgets('pin a zone in the details → stays after closing; 2 pins → common area; night pure red', (tester) async {
+    final files = summitFixtureFiles();
+    final service = ActivationZoneService(
+        summits: SummitZones((n) async => files[n]),
+        parks: ParkBoundaryOnline(isOnline: () async => false, cache: MemoryParkCache()));
+    final pins = PinnedZones(store: MemoryPinStore(), service: service, runner: (z, _) async => commonArea(z));
+    await pumpPlanner(tester,
+        zoneService: service, pinnedZones: pins, extraSota: [('SP/TA-001', 'Tatra test', 49.2, 19.9)]);
+    QthMap map() => tester.widget<QthMap>(find.byType(QthMap));
+    await tester.enterText(find.byKey(const ValueKey('planner_search')), 'sp/ta-001');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await settle(tester);
+    expect(find.byType(PlannerPoiDetails), findsOneWidget);
+    expect(map().zone?.source, ZoneSource.summit);
+    final sheetList = find.descendant(of: find.byType(RefDetailSheet), matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('zonePinButton')), 150, scrollable: sheetList);
+    await tester.tap(find.byKey(const ValueKey('zonePinButton')));
+    await settle(tester);
+    expect(pins.pins.single.ref, 'SP/TA-001');
+    Navigator.of(tester.element(find.byType(PlannerPoiDetails))).pop();
+    await settle(tester);
+    expect(controller.selectedPoi, isNull);
+    expect(map().zone, isNull);
+    expect(map().pinnedZones.single.source, ZoneSource.summit, reason: 'kept after the details close');
+    expect(find.byType(ZonesBar), findsOneWidget);
+
+    pins.pin(PoiHit.ref(PoiCategory.bota, const HamRef(ref: 'B/SP-0001', name: 'B', lat: 49.2, lon: 19.9), 49.2, 19.9));
+    await settle(tester);
+    expect(map().commonArea, isNotEmpty);
+    expect(find.textContaining('Common area ≈'), findsOneWidget);
+    expect(find.textContaining('from you'), findsNothing, reason: 'no own position on the PC');
+
+    controller.toggleDayMode(); // night
+    await settle(tester);
+    final c = PinnedZonesLayer.commonColors(false);
+    expect(c.fill.g + c.fill.b + c.border.g + c.border.b, 0);
+    expect(map().dayMode, isFalse);
+
+    // The list: "Show on map", no Navigate on the PC.
+    await tester.tap(find.byKey(const ValueKey('zonesBarOpen')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('zonesNavigateCommon')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('zonesShowCommon')));
+    await settle(tester);
+    expect(find.text('Pinned zones (2 of ${ZoneTuning.maxPinned})'), findsNothing);
+    controller.toggleDayMode();
+    await settle(tester);
   });
 
   testWidgets('search by name opens the details; no match shows a message', (tester) async {

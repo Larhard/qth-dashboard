@@ -23,6 +23,7 @@ Future<void> showPlannerPoiDetails(
   required VoidCallback onAddWaypoint,
   void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds,
   ValueListenable<ZoneState>? zone,
+  Widget? zoneActions,
   double maxWidth = 600,
 }) {
   final p = Palette.of(dayMode);
@@ -36,6 +37,7 @@ Future<void> showPlannerPoiDetails(
       hit: hit,
       dayMode: dayMode,
       zone: zone,
+      zoneActions: zoneActions,
       onAddWaypoint: () {
         Navigator.pop(ctx);
         onAddWaypoint();
@@ -62,13 +64,17 @@ class PlannerPoiDetails extends StatelessWidget {
 
   /// The map's zone of the selected POI (shown as "On the map: …").
   final ValueListenable<ZoneState>? zone;
+
+  /// "Pin zone" / "Find overlapping" (ZonePinActions); null: none.
+  final Widget? zoneActions;
   const PlannerPoiDetails(
       {super.key,
       required this.hit,
       required this.dayMode,
       required this.onAddWaypoint,
       this.onShowPlaygrounds,
-      this.zone});
+      this.zone,
+      this.zoneActions});
 
   @override
   Widget build(BuildContext context) {
@@ -83,7 +89,8 @@ class PlannerPoiDetails extends StatelessWidget {
             locatorType: loadLocatorType(),
             bottomInset: RefDetailSheet.floatingActionInset,
             onShowPlaygrounds: onShowPlaygrounds,
-            zone: zone)
+            zone: zone,
+            zoneActions: zoneActions)
         : CityDetailSheet(
             nc: (city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg),
             dayMode: dayMode,

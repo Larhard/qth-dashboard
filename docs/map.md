@@ -49,3 +49,67 @@ simplification) + `lib/services/activation_zone_service.dart`
   "© OpenStreetMap contributors" while a park boundary is drawn.
 
 Tunables: `ZoneTuning` in `lib/config/tuning.dart`.
+
+## Pinned zones and their common area (phone map and web planner)
+
+A reference's detail sheet (phone map) / details (planner) has **Pin zone**
+and **Find overlapping** under the zone rule (`lib/widgets/pinned_zones_ui.dart`).
+
+- **Pin zone** keeps the zone on the map after the sheet closes. Only for
+  references whose rule gives a drawable zone (see the table above); otherwise
+  the button is replaced by the reason ("No zone shape — measured from the
+  water's edge", "… the zone is the island", …). A summit without bundled zone
+  data cannot be pinned. At most **12** zones (`ZoneTuning.maxPinned`); at the
+  cap the button is disabled with a note. A pinned POI gets a ring around its
+  marker; the selected POI's zone is not drawn a second time when it is pinned.
+- **Persistence:** GetStorage key `pinned_zones` (phone: app storage; web:
+  localStorage) — category, code, name, position per pin, so a zone reloads
+  without a table scan; `pinned_zones_visible` for hide / show all. Zones load
+  when a map opens: circles at once, summits from the bundled chunks, parks
+  from the saved boundaries. **The phone makes no request by itself:** a pinned
+  park without a saved boundary is listed as "Boundary unavailable — not saved
+  on this device" (not drawn) with a **Retry** (a tap: may go online). The web
+  planner looks boundaries up online on reload.
+- **Zones bar** (over the map, top left; one line, the text ellipsizes):
+  pin count, the common area or state, hide / show all, centre. Tap → the list:
+  the common area (phone: **Navigate to common area** — the same flow as
+  "Navigate here", to a point inside its largest part; both: **Show on map**),
+  each pin (tap: show it; unpin; Retry), Hide / Show all, **Clear all**
+  (confirmed).
+- **Common area:** with two or more zones shown, their intersection is drawn
+  on top of the zones (stronger fill and outline, `Palette.mapZoneCommon`;
+  night: pure red) and the bar says "Common area ≈ 0.42 km² (estimated) ·
+  1.2 km from you" (phone: distance from the GPS fix, 0 → "you are inside";
+  the planner has no own position and omits it). "(estimated)" whenever a
+  summit or park zone is involved. No overlap: "These zones don't overlap ·
+  gap ≈ 120 m" (gap only for exactly two zones). Pins whose zone is
+  unavailable are left out and the list says so.
+- **Find overlapping** (on the tap only): the references of the categories
+  loaded on the map whose point lies within 5 km of the zone's bounding box
+  (grid lookup, no table scan; nearest 60), checked against the zone —
+  circles and bundled summit zones offline; parks from saved boundaries, and
+  only when online up to 3 nearest parks are looked up (one Overpass request
+  each, cached). Results: program, code, name, "Overlaps" / "Overlaps
+  (estimated)", distance, one-tap pin; parks that could not be checked are
+  listed as "not checked".
+
+### Geometry (`lib/map/zone_geometry.dart`)
+
+Pure Dart (web-safe, runs in an isolate). Own implementation — the pub.dev
+packages were a heavy full JTS port (dart_jts), unmaintained polybool ports,
+or FFI (Clipper, not web-safe), and only intersection is needed. Zones are
+projected into a local metric plane (equirectangular around the zones' common
+box, longitudes unwrapped — the ±180° meridian works), snapped to 1 mm, all
+edges noded against the other operand (crossings, T-junctions, collinear
+overlaps), and an edge is kept iff the point just left of it is inside both
+zones (non-zero winding) and the point just right is not. That one rule
+handles holes, multipart parks (overlapping parts are merged first),
+identical and touching zones; the kept edges are linked into rings, slivers
+under 1 m² dropped. N zones are intersected one after another.
+
+Performance (PC, JIT; `test/zone_geometry_test.dart`): 3000-point park ∩
+circle ≈ 4 ms, park ∩ summit ∩ 2 circles ≈ 8 ms, park(3000) ∩ park(3000) ≈
+18 ms; a pathological zig-zag 3000 ∩ 3000 ≈ 220 ms. On the phone shapes over
+800 points are intersected in a background isolate (`ZoneTuning.backgroundPoints`);
+the common area is recomputed only when the set of shown zones changes (once
+after a reload, not per zone).

@@ -56,6 +56,10 @@ class RefDetailSheet extends StatelessWidget {
   /// activation zone — <source>" next to the zone rule. Null: no map.
   final ValueListenable<ZoneState>? zone;
 
+  /// Zone actions under the zone rows ("Pin zone", "Find overlapping" —
+  /// `pinned_zones_ui.dart`'s ZonePinActions); null: none.
+  final Widget? zoneActions;
+
   const RefDetailSheet({
     super.key,
     required this.hit,
@@ -67,6 +71,7 @@ class RefDetailSheet extends StatelessWidget {
     this.bottomInset = 0,
     this.onShowPlaygrounds,
     this.zone,
+    this.zoneActions,
   });
 
   /// The "On the map" line for [s], or null when there is nothing to say
@@ -93,6 +98,7 @@ class RefDetailSheet extends StatelessWidget {
         return switch (s.reason) {
           ZoneUnavailable.offline => 'Boundary unavailable — offline',
           ZoneUnavailable.busy => 'Boundary unavailable — lookup service busy',
+          ZoneUnavailable.notSaved => 'Boundary unavailable — not saved on this device',
           _ => 'Boundary unavailable — not found in OpenStreetMap',
         };
     }
@@ -264,6 +270,7 @@ class RefDetailSheet extends StatelessWidget {
                         : KeyedSubtree(key: const ValueKey('zoneMapText'), child: row('On the map', t));
                   },
                 ),
+              if (zoneActions != null) zoneActions!,
               row('QSOs needed', rule.minQsos == null
                   ? (rule.verified ? 'No fixed minimum' : 'Check the rules')
                   : '${rule.minQsos}${rule.cumulative ? ' (may be accumulated)' : ''}'),

@@ -40,6 +40,11 @@ enum ZoneUnavailable {
 
   /// No matching boundary (or an ambiguous one); summits: no bundled zone.
   notFound,
+
+  /// A pinned park reloaded on the phone without a saved boundary: no
+  /// request is made by itself (network only on a tap); the user can look
+  /// it up again from the park's details.
+  notSaved,
 }
 
 enum ZoneStatus { none, loading, shown, unavailable }
@@ -156,21 +161,30 @@ class ParkBoundaryOnline {
 
   static String cacheKey(PoiCategory c, String ref) => '${c.id}:${ref.trim().toUpperCase()}';
 
-  Future<ParkLookup> lookup(PoiHit hit, {String? refKey}) {
+  /// The boundary of [hit]'s park. With [cacheOnly] no request is made:
+  /// only this session's answers and the saved boundaries are used (even an
+  /// old one); nothing saved → [ZoneUnavailable.notSaved].
+  Future<ParkLookup> lookup(PoiHit hit, {String? refKey, bool cacheOnly = false}) {
     final r = hit.ref!;
     final key = cacheKey(hit.category, r.ref);
     final mem = _memory[key];
     if (mem != null) return Future.value(mem);
-    return _inFlight[key] ??= _lookup(key, hit, refKey).whenComplete(() {
-      _inFlight.remove(key); // a block: `=> remove()` would await this very future
+    final flightKey = cacheOnly ? '$key|cache' : key;
+    return _inFlight[flightKey] ??= _lookup(key, hit, refKey, cacheOnly).whenComplete(() {
+      _inFlight.remove(flightKey); // a block: `=> remove()` would await this very future
     });
   }
 
-  Future<ParkLookup> _lookup(String key, PoiHit hit, String? refKey) async {
+  Future<ParkLookup> _lookup(String key, PoiHit hit, String? refKey, bool cacheOnly) async {
     final stored = await _cache.read();
     final cached = _decode(stored[key]);
     if (cached != null && _now().difference(cached.at) <= ZoneTuning.parkCacheMaxAge) {
       return _memory[key] = ParkLookup(cached.match, fromCache: true);
+    }
+    if (cacheOnly) {
+      return cached != null
+          ? ParkLookup(cached.match, fromCache: true)
+          : const ParkLookup(null, failure: ZoneUnavailable.notSaved);
     }
     final online = await _isOnline();
     if (online == false) {
@@ -317,7 +331,9 @@ class ActivationZoneService {
     return null;
   }
 
-  Future<ZoneState> load(PoiHit hit, ZonePlan plan) async {
+  /// Loads [hit]'s zone. [parkCacheOnly]: park boundaries only from the
+  /// caches, no request (reloading pinned zones on the phone).
+  Future<ZoneState> load(PoiHit hit, ZonePlan plan, {bool parkCacheOnly = false}) async {
     final now = immediate(hit, plan);
     if (now != null) return now;
     switch (plan.source) {
@@ -340,7 +356,7 @@ class ActivationZoneService {
               uncertainSummit: z.summitAtSearchEdge,
             ));
       case ZoneSource.park:
-        final r = await parks.lookup(hit, refKey: plan.osmRefKey);
+        final r = await parks.lookup(hit, refKey: plan.osmRefKey, cacheOnly: parkCacheOnly);
         final m = r.match;
         if (m == null) {
           return ZoneState(hit, plan, ZoneStatus.unavailable, reason: r.failure ?? ZoneUnavailable.notFound);

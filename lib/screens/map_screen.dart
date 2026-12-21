@@ -3,14 +3,14 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart' show MapCamera, MapController;
+import 'package:flutter_map/flutter_map.dart' show CameraFit, LatLngBounds, MapCamera, MapController;
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
-import '../map/activation_zone.dart' show ZoneSource;
+import '../map/activation_zone.dart' show ActivationZoneShape, ZoneSource;
 import '../map/basemap_layer.dart' show BasemapStore;
 import '../map/map_projection.dart' show zoomToShowRadius;
 import '../map/map_tiles.dart';
@@ -18,6 +18,8 @@ import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
+import '../map/zone_geometry.dart' show distanceToRegionM;
+import '../models/pinned_zone.dart';
 import '../models/poi_category.dart';
 import '../models/poi_hit.dart';
 import '../models/waypoint.dart';
@@ -28,9 +30,11 @@ import '../services/city_service.dart';
 import '../services/gugik_tiles.dart';
 import '../services/live_position.dart';
 import '../services/offline_map_service.dart';
+import '../services/pinned_zones_service.dart';
 import '../services/poi_service.dart';
 import '../services/reference_service.dart';
 import '../services/waypoint_service.dart';
+import '../services/zone_overlap_finder.dart';
 import '../settings/display_settings.dart';
 import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart' show formatLatF, formatLonF;
@@ -38,6 +42,7 @@ import '../utils/formatting.dart';
 import '../utils/geo_utils.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/city_detail_sheet.dart';
+import '../widgets/pinned_zones_ui.dart';
 import '../widgets/ref_detail_sheet.dart';
 import 'offline_maps_screen.dart';
 
@@ -221,6 +226,11 @@ class MapScreen extends StatefulWidget {
   /// Loads the selected POI's activation zone (default: the app's service).
   final ActivationZoneService? zoneService;
 
+  /// Pinned zones (default: [PinnedZones.instance]) and the "Find
+  /// overlapping" search (default: a [ZoneOverlapFinder] over [zoneService]).
+  final PinnedZones? pinnedZones;
+  final ZoneOverlapFinder? overlapFinder;
+
   const MapScreen({
     super.key,
     required this.position,
@@ -234,6 +244,8 @@ class MapScreen extends StatefulWidget {
     this.loadTiles,
     this.openLink,
     this.zoneService,
+    this.pinnedZones,
+    this.overlapFinder,
   });
 
   @override
@@ -260,6 +272,11 @@ class _MapScreenState extends State<MapScreen> {
 
   /// The selected POI's estimated activation zone (while its sheet is open).
   late final ZoneSelection _zone = ZoneSelection(service: widget.zoneService);
+
+  /// Pinned zones (kept after the sheet closes) and their common area.
+  late final PinnedZones _pins = widget.pinnedZones ?? PinnedZones.instance;
+  late final ZoneOverlapFinder _finder = widget.overlapFinder ?? ZoneOverlapFinder(service: widget.zoneService);
+  bool _finding = false;
 
   late final LatLng _initialCenter;
   late final double _initialZoom;
@@ -288,6 +305,12 @@ class _MapScreenState extends State<MapScreen> {
     _selected = widget.poiData.initialSelection.where(_available.contains).toSet();
     _syncSources();
     _loadTiles();
+    _pins.addListener(_onPins);
+    _pins.ensureLoaded(); // pinned zones: circles / bundled summits / saved parks, no request
+  }
+
+  void _onPins() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -301,6 +324,7 @@ class _MapScreenState extends State<MapScreen> {
     widget.poiData.release();
     // P11: free the detailed basemap levels (the overview level stays for the dashboard).
     (widget.basemapStore ?? BasemapStore.instance).trim();
+    _pins.removeListener(_onPins);
     _controller.dispose();
     _zone.dispose();
     super.dispose();
@@ -618,6 +642,13 @@ class _MapScreenState extends State<MapScreen> {
                   coordFormat: widget.coordFormat, locatorType: widget.locatorType,
                   bottomInset: RefDetailSheet.floatingActionInset,
                   zone: _zone,
+                  zoneActions: ZonePinActions(
+                    hit: h,
+                    dayMode: widget.dayMode,
+                    pins: _pins,
+                    zone: _zone,
+                    onFindOverlapping: (shape) => _findOverlapping(h, shape),
+                  ),
                   onShowPlaygrounds: (hits, r) {
                     Navigator.pop(sheetCtx, false);
                     _showPlaygroundsAround(h.lat, h.lon, r);
@@ -644,6 +675,74 @@ class _MapScreenState extends State<MapScreen> {
     if (!mounted) return;
     if (identical(_zone.hit, h)) _zone.select(null);
     if (go == true) _navigate(h.label, h.lat, h.lon);
+  }
+
+  /// "Find overlapping" from a POI's sheet: nearby references of the
+  /// categories loaded on the map whose zones overlap [h]'s (one search per
+  /// tap; parks online only now, and only when connected).
+  Future<void> _findOverlapping(PoiHit h, ActivationZoneShape shape) async {
+    if (_finding) return;
+    _finding = true;
+    _snack('Looking for overlapping zones…');
+    try {
+      final tables = {
+        for (final e in _sources.entries)
+          if (e.value case RefPoiSource(:final table)) e.key: table,
+      };
+      final r = await _finder.find(h, shape, tables);
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).clearSnackBars();
+      await showOverlapResults(context,
+          base: h, search: r, pins: _pins, dayMode: widget.dayMode, unit: widget.speedUnit);
+    } finally {
+      _finding = false;
+    }
+  }
+
+  /// Fits the camera to [b] (follow-me off).
+  void _showBounds(({double south, double west, double north, double east}) b) {
+    setState(() => _follow = false);
+    try {
+      _controller.fitCamera(CameraFit.bounds(
+        bounds: LatLngBounds(LatLng(b.south, b.west), LatLng(b.north, b.east)),
+        padding: const EdgeInsets.all(48),
+        maxZoom: 17,
+      ));
+    } catch (_) {}
+  }
+
+  // Distance from the user to the common area, memoised per result and fix.
+  (Object?, double, double, double?)? _distMemo;
+
+  double? _commonDistanceM() {
+    final p = _pos;
+    final c = _pins.common;
+    if (p == null || c.status != CommonStatus.ready || c.area.isEmpty) return null;
+    final m = _distMemo;
+    if (m != null && identical(m.$1, c.area) && m.$2 == p.latitude && m.$3 == p.longitude) return m.$4;
+    final d = distanceToRegionM(p.latitude, p.longitude, c.area.polygons);
+    _distMemo = (c.area, p.latitude, p.longitude, d);
+    return d;
+  }
+
+  Future<void> _openPinnedZones() => showPinnedZonesSheet(context,
+      pins: _pins,
+      dayMode: widget.dayMode,
+      unit: widget.speedUnit,
+      distanceM: _commonDistanceM,
+      onShow: _showBounds,
+      onNavigate: (lat, lon) => _navigate('Common area (${_pins.common.zones} zones)', lat, lon));
+
+  // Pinned POI positions for the marker rings, rebuilt when the pins change.
+  (int, List<LatLng>)? _pinPoints;
+
+  List<LatLng> get _pinnedPoints {
+    final rev = _pins.revision;
+    final memo = _pinPoints;
+    if (memo != null && memo.$1 == rev) return memo.$2;
+    final pts = [for (final p in _pins.pins) LatLng(p.lat, p.lon)];
+    _pinPoints = (rev, pts);
+    return pts;
   }
 
   void _navigate(String name, double lat, double lon) {
@@ -775,6 +874,15 @@ class _MapScreenState extends State<MapScreen> {
 
   // ── UI ─────────────────────────────────────────────────────────────────────
 
+  /// The selected POI's zone, unless it is pinned and drawn already (a zone
+  /// is never drawn twice).
+  ActivationZoneShape? _drawnSelection(ZoneState z) {
+    final h = z.hit;
+    if (h == null || !h.isRef || !_pins.visible) return z.shape;
+    final key = PinnedZoneRef.keyOfHit(h);
+    return _pins.isPinnedKey(key) && _pins.stateOf(key).shape != null ? null : z.shape;
+  }
+
   /// "Show: …" activation filter, the rating filter (All / Default /
   /// Favourites) and, with
   /// playgrounds available, the "Private" playgrounds toggle (persisted;
@@ -793,7 +901,8 @@ class _MapScreenState extends State<MapScreen> {
   VoidCallback? _attributionTap() {
     final url = attributionLinkFor(mapAttributionText(_tiles.attribution,
         osmPoi: _selected.any((c) => c.isOsmDerived && _sources[c] != null) ||
-            _zone.value.shape?.source == ZoneSource.park));
+            _zone.value.shape?.source == ZoneSource.park ||
+            (_pins.visible && _pins.shapes.any((z) => z.source == ZoneSource.park))));
     if (url == null) return null;
     return () => (widget.openLink ?? _openExternal)(url);
   }
@@ -897,10 +1006,36 @@ class _MapScreenState extends State<MapScreen> {
                   logRevision: ActivationService.instance.logRevision,
                   favouritesRevision: ActivationService.instance.favouritesRevision,
                 ),
-                zone: zone.shape,
+                zone: _drawnSelection(zone),
+                pinnedZones: _pins.visible ? _pins.shapes : const [],
+                commonArea: _pins.visible ? _pins.common.polygons : const [],
+                pinnedPoints: _pinnedPoints,
               ),
               ),
             ),
+            if (!_pins.isEmpty)
+              Positioned(
+                top: 8,
+                left: 8 + MediaQuery.paddingOf(context).left,
+                right: 8 + MediaQuery.paddingOf(context).right,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 520),
+                    child: ZonesBar(
+                      pins: _pins,
+                      dayMode: widget.dayMode,
+                      unit: widget.speedUnit,
+                      distanceM: _commonDistanceM(),
+                      onOpen: _openPinnedZones,
+                      onCentre: () {
+                        final b = pinnedFocusBounds(_pins);
+                        if (b != null) _showBounds(b);
+                      },
+                    ),
+                  ),
+                ),
+              ),
             Positioned(
               // Edge-to-edge: stay clear of the system navigation bar (bottom in
               // portrait, side in landscape).

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../map/basemap_layer.dart';
 import '../services/activation_zone_service.dart' show ActivationZoneService;
+import '../services/pinned_zones_service.dart' show PinnedZones;
 import '../theme/material_theme.dart';
 import '../theme/palette.dart';
 import 'planner_activations.dart';
@@ -24,12 +25,16 @@ class PlannerApp extends StatelessWidget {
   /// Loads the selected POI's activation zone (tests inject one).
   final ActivationZoneService? zoneService;
 
+  /// Pinned zones (tests inject one; default [PinnedZones.instance]).
+  final PinnedZones? pinnedZones;
+
   const PlannerApp(
       {super.key,
       required this.controller,
       this.basemapStore,
       this.activationIo = const PlannerActivationIo(),
-      this.zoneService});
+      this.zoneService,
+      this.pinnedZones});
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +45,11 @@ class PlannerApp extends StatelessWidget {
         debugShowCheckedModeBanner: false,
         theme: plannerTheme(controller.dayMode),
         home: PlannerScreen(
-            controller: controller, basemapStore: basemapStore, activationIo: activationIo, zoneService: zoneService),
+            controller: controller,
+            basemapStore: basemapStore,
+            activationIo: activationIo,
+            zoneService: zoneService,
+            pinnedZones: pinnedZones),
       ),
     );
   }

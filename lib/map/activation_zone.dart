@@ -19,6 +19,7 @@ import '../config/tuning.dart';
 import '../models/poi_category.dart';
 import '../refdata/activation_rules.dart';
 import '../theme/palette.dart';
+import 'zone_geometry.dart';
 
 /// Where a zone shape comes from (also the label in the detail sheet).
 enum ZoneSource {
@@ -194,4 +195,125 @@ class _ActivationZoneLayerState extends State<ActivationZoneLayer> {
 
   @override
   Widget build(BuildContext context) => IgnorePointer(child: PolygonLayer(polygons: _polygons));
+}
+
+// ── Pinned zones and their common area (S17) ────────────────────────────────
+
+final _regionMemo = Expando<GeoRegion>('zoneRegion');
+
+/// [shape] as interleaved lat/lon rings for `zone_geometry.dart` (built once
+/// per shape instance).
+GeoRegion regionOfShape(ActivationZoneShape shape) => _regionMemo[shape] ??= [
+      for (final p in shape.polygons)
+        if (p.outer.length >= 3)
+          [
+            _flat(p.outer),
+            for (final h in p.holes)
+              if (h.length >= 3) _flat(h),
+          ],
+    ];
+
+Float64List _flat(List<LatLng> ring) {
+  final out = Float64List(ring.length * 2);
+  for (var i = 0; i < ring.length; i++) {
+    out[2 * i] = ring[i].latitude;
+    out[2 * i + 1] = ring[i].longitude;
+  }
+  return out;
+}
+
+/// The geometry result as drawable polygons.
+List<ZonePolygon> zonePolygonsOfRegion(GeoRegion r) => [
+      for (final p in r)
+        if (p.isNotEmpty) ActivationZoneShape.polygonFromFlat(p.first, p.skip(1).toList()),
+    ];
+
+/// Pinned zones (each like [ActivationZoneLayer]) and, on top, their common
+/// area with a stronger fill and outline ([Palette.mapZoneCommon]; night:
+/// pure red). flutter_map polygons are rebuilt only when the shape list, the
+/// common area or day/night change (the caller keeps the same instances).
+class PinnedZonesLayer extends StatefulWidget {
+  final List<ActivationZoneShape> shapes;
+  final List<ZonePolygon> common;
+  final bool dayMode;
+  const PinnedZonesLayer({super.key, required this.shapes, this.common = const [], required this.dayMode});
+
+  /// Fill and outline of the common area (exposed for tests).
+  static ({Color fill, Color border}) commonColors(bool dayMode) {
+    final base = Palette.of(dayMode).mapZoneCommon;
+    return (fill: base.withValues(alpha: ZoneTuning.commonFillAlpha), border: base);
+  }
+
+  @override
+  State<PinnedZonesLayer> createState() => _PinnedZonesLayerState();
+}
+
+class _PinnedZonesLayerState extends State<PinnedZonesLayer> {
+  late List<Polygon> _polygons = _build();
+
+  @override
+  void didUpdateWidget(PinnedZonesLayer old) {
+    super.didUpdateWidget(old);
+    if (!identical(old.shapes, widget.shapes) ||
+        !identical(old.common, widget.common) ||
+        old.dayMode != widget.dayMode) {
+      _polygons = _build();
+    }
+  }
+
+  List<Polygon> _build() {
+    final cc = PinnedZonesLayer.commonColors(widget.dayMode);
+    return [
+      for (final shape in widget.shapes)
+        for (final p in shape.polygons)
+          if (p.outer.length >= 3)
+            () {
+              final c = ActivationZoneLayer.colors(shape.category, widget.dayMode);
+              return Polygon(
+                points: p.outer,
+                holePointsList: p.holes.isEmpty ? null : p.holes,
+                color: c.fill,
+                borderColor: c.border,
+                borderStrokeWidth: ZoneTuning.strokeWidth,
+              );
+            }(),
+      for (final p in widget.common)
+        if (p.outer.length >= 3)
+          Polygon(
+            points: p.outer,
+            holePointsList: p.holes.isEmpty ? null : p.holes,
+            color: cc.fill,
+            borderColor: cc.border,
+            borderStrokeWidth: ZoneTuning.commonStrokeWidth,
+          ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) => IgnorePointer(child: PolygonLayer(polygons: _polygons));
+}
+
+/// A ring around each pinned POI's position ([Palette.mapZonePin]), above
+/// the POI markers, so a pinned reference stands out even inside a cluster.
+class PinnedMarkersLayer extends StatelessWidget {
+  final List<LatLng> points;
+  final bool dayMode;
+  const PinnedMarkersLayer({super.key, required this.points, required this.dayMode});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = Palette.of(dayMode).mapZonePin;
+    return IgnorePointer(
+      child: CircleLayer(circles: [
+        for (final p in points)
+          CircleMarker(
+            point: p,
+            radius: ZoneTuning.pinRingRadiusPx,
+            color: c.withValues(alpha: 0),
+            borderColor: c,
+            borderStrokeWidth: ZoneTuning.pinRingStrokePx,
+          ),
+      ]),
+    );
+  }
 }
