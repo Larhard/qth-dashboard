@@ -278,6 +278,15 @@ class _MapScreenState extends State<MapScreen> {
   static const _cameraKey = 'map_camera';
   MapSource _source = MapSource.basemap;
   bool _fileAvailable = false;
+
+  /// Why the last attempt to open the offline map file failed (shown when the
+  /// user picks "Offline map file"); null when it opened or none is installed.
+  String? _fileError;
+
+  /// An offline map is installed — "Offline map file" stays in the layer menu
+  /// even when it can't be opened, so the user learns why instead of the
+  /// entry silently missing.
+  bool get _fileListed => _fileAvailable || (widget.loadTiles == null && OfflineMapService.instance.maps.isNotEmpty);
   MapTiles _tiles = const NoTiles();
 
   /// The selected POI's estimated activation zone (while its sheet is open).
@@ -354,10 +363,14 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   Future<MapTiles?> _buildFileTiles() async {
+    _fileError = null;
     try {
       return await (widget.loadTiles ?? _offlineTiles)();
-    } catch (_) {
-      return null; // a broken map file must not break the map
+    } catch (e) {
+      _fileError = '$e';
+      // A broken map file must not break the map; the reason is shown when
+      // the user picks the file layer.
+      return null;
     }
   }
 
@@ -396,7 +409,9 @@ class _MapScreenState extends State<MapScreen> {
       }
       if (t == null) {
         setState(() => _fileAvailable = false);
-        _snack('The offline map file could not be opened.');
+        _snack(_fileError == null
+            ? 'The offline map file could not be opened.'
+            : 'The offline map file could not be opened: $_fileError');
         return;
       }
       setState(() {
@@ -463,7 +478,7 @@ class _MapScreenState extends State<MapScreen> {
         onSelected: (v) => v is MapSource ? _selectSource(v) : _openOfflineMaps(),
         itemBuilder: (_) => [
           for (final m in MapSource.values)
-            if (m != MapSource.file || _fileAvailable)
+            if (m != MapSource.file || _fileListed)
               PopupMenuItem<Object>(
                 value: m,
                 child: Row(children: [

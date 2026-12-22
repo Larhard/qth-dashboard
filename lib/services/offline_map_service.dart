@@ -116,6 +116,13 @@ class OfflineMapService {
     _maps
       ..clear()
       ..addAll(list);
+    // Maps installed before the metadata repair existed (e.g. our region maps
+    // with a date `version`) could not be opened by the map layer.
+    for (final m in list) {
+      try {
+        await compute(repairMbtilesMetadata, ['${_dir!.path}/${m.fileName}', m.format]);
+      } catch (_) {}
+    }
     _active = _store.read<String>(_activeKey) ?? (legacy == null ? null : list.lastOrNull?.fileName);
     if (dirty || legacy != null || list.length != before) await _persist();
     if (legacy != null) await _store.remove(_legacyKey);
@@ -194,6 +201,11 @@ class OfflineMapService {
     } catch (e) {
       drop();
       throw const OfflineMapException('This file is not a readable MBTiles (SQLite) map.');
+    }
+    try {
+      await compute(repairMbtilesMetadata, [path, info.format]);
+    } catch (_) {
+      // Best effort: an unrepairable file still installs; the map reports it.
     }
     if (info.attribution == kOfflineMapDefaultAttribution &&
         fallbackAttribution != null && fallbackAttribution.trim().isNotEmpty) {
@@ -382,6 +394,71 @@ Map<String, String> readMbtilesMetadata(String path) {
       }
     }
     return out;
+  } finally {
+    db.close();
+  }
+}
+
+/// Makes an MBTiles file's metadata readable by `package:mbtiles` (used by
+/// the map layer), which throws on values it can't parse — and the map then
+/// can't show the file at all. Our own region maps (before 2026-12-22) stored
+/// `version` as a date ("2026.12.20"); other tools write odd `type`, `bounds`
+/// or zoom values. Fixes in place (the file lives in app storage): a dotted
+/// date version becomes its digits ("20261220"), any other unparsable
+/// numeric / bounds / center / type value is removed (all optional), a
+/// missing `name` / `format` is filled in ([format] = the validated format).
+/// Returns how many rows changed (0 = file untouched). Idempotent; runs in a
+/// background isolate via [compute] with `[path, format]`.
+int repairMbtilesMetadata(List<String> args) {
+  final path = args[0], format = args.length > 1 ? args[1] : null;
+  final db = sqlite3.open(path);
+  try {
+    if (db.select("SELECT 1 FROM sqlite_master WHERE name = 'metadata'").isEmpty) return 0;
+    final meta = <String, String>{};
+    for (final row in db.select('SELECT name, value FROM metadata')) {
+      final k = row['name'], v = row['value'];
+      if (k is String && v != null) meta[k] = '$v';
+    }
+    bool isNum(String v) => double.tryParse(v.trim()) != null;
+    bool nums(String v, int n) {
+      final parts = v.split(',');
+      return parts.length == n && parts.every(isNum);
+    }
+
+    final set = <String, String>{}, drop = <String>[];
+    meta.forEach((k, v) {
+      switch (k) {
+        case 'version':
+          if (!isNum(v)) {
+            final digits = v.replaceAll(RegExp(r'[^0-9]'), '');
+            if (digits.isNotEmpty && digits.length <= 15) {
+              set[k] = digits;
+            } else {
+              drop.add(k);
+            }
+          }
+        case 'minzoom' || 'maxzoom':
+          if (!isNum(v)) drop.add(k);
+        case 'bounds':
+          if (!nums(v, 4)) drop.add(k);
+        case 'center':
+          if (!nums(v, 3)) drop.add(k);
+        case 'type':
+          if (v != 'baselayer' && v != 'overlay') drop.add(k);
+      }
+    });
+    if (!meta.containsKey('name')) set['name'] = 'Offline map';
+    if (!meta.containsKey('format') && format != null) set['format'] = format;
+    if (set.isEmpty && drop.isEmpty) return 0;
+    db.execute('BEGIN');
+    for (final k in drop) {
+      db.execute('DELETE FROM metadata WHERE name = ?', [k]);
+    }
+    for (final e in set.entries) {
+      db.execute('INSERT OR REPLACE INTO metadata (name, value) VALUES (?, ?)', [e.key, e.value]);
+    }
+    db.execute('COMMIT');
+    return set.length + drop.length;
   } finally {
     db.close();
   }

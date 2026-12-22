@@ -150,7 +150,9 @@ class _PlaygroundDataTileState extends State<PlaygroundDataTile> {
   @override
   Widget build(BuildContext context) {
     final busy = _checking || _installing;
-    final fraction = _installing ? _dl.status.value.fraction : null;
+    final s = _dl.status.value;
+    // Only the playground pack's own progress (other queued downloads may run first).
+    final fraction = _installing && s.job?.kind == JobKind.poi ? s.fraction : null;
     return ListTile(
       key: const ValueKey('playgroundDataTile'),
       leading: Container(

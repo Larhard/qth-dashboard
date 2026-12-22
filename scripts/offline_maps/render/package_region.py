@@ -20,6 +20,15 @@ GIB = 1 << 30
 DEFAULT_PART = int(1.9 * GIB)
 
 
+def _updated(version):
+    """Catalogue date from the MBTiles version: YYYYMMDD (current) or the
+    older YYYY.MM.DD form → YYYY-MM-DD."""
+    v = version.strip()
+    if len(v) == 8 and v.isdigit():
+        return f'{v[:4]}-{v[4:6]}-{v[6:]}'
+    return v.replace('.', '-')
+
+
 def read_meta(path):
     db = sqlite3.connect(f'file:{path}?mode=ro', uri=True)
     try:
@@ -93,7 +102,7 @@ def main():
         'bounds': [float(v) for v in meta['bounds'].split(',')],
         'minZoom': int(meta['minzoom']),
         'maxZoom': int(meta['maxzoom']),
-        'updated': meta.get('version', '').replace('.', '-'),
+        'updated': _updated(meta.get('version', '')),
         'tiles': meta['_tiles'],
         'bytes': size,
         'sha256': whole.hexdigest(),

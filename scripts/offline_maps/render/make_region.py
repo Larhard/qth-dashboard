@@ -515,7 +515,9 @@ def write_metadata(path, cfg, today):
         'attribution': cfg['attribution'],
         'description': cfg.get('description', ''),
         'type': 'baselayer',
-        'version': today.replace('-', '.'),
+        # MBTiles `version` must be a plain number (package:mbtiles parses it
+        # as a double; '2026.12.20' made our maps unopenable): YYYYMMDD.
+        'version': today.replace('-', ''),
         'scheme': 'tms',
         'id': cfg['id'],
     }
