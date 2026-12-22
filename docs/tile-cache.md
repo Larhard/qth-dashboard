@@ -88,6 +88,7 @@ at once.
 | stale | 304 | cached; metadata refreshed (`Cache-Control`/`Expires`, `ETag`, `Last-Modified`) |
 | stale | 200 | new tile (stored) |
 | stale | offline / error / no answer in `revalidateTimeout` (4 s) | **stale cached tile**, quietly; it is retried the next time it is needed |
+| stale for longer than the host's `staleDisplayLimit` | any | treated as **not cached** (plain fetch; offline → fallback drawing, which also skips such tiles). Only `tile.openstreetmap.org` has a limit: 365 days (OSM's tile policy does not permit offline use; a year covers trips planned long ahead — user decision 2026-12-23) |
 | none | 200 + image bytes | new tile (stored) |
 | none | 200 + non-image (e.g. GUGiK's XML exception outside Poland) | not stored → fallback |
 | none | offline / error | fallback drawing |

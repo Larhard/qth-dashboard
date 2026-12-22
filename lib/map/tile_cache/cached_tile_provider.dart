@@ -109,6 +109,8 @@ Future<({Uint8List bytes, TileOrigin origin})?> resolveTileBytes({
       cached = await backend.get(key);
     } catch (_) {}
     if (cached != null && !cached.isStaleAt(nowMs)) return (bytes: cached.bytes, origin: TileOrigin.cache);
+    // Stale beyond the host's limit: never shown again; fetched as if missing.
+    if (cached != null && !staleTileUsable(key.source, cached.staleAtMs, nowMs)) cached = null;
   }
 
   // A stale copy waits at most revalidateTimeout for the server.
@@ -445,7 +447,8 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
       _evict();
       if (r?.origin == TileOrigin.aborted) return ImageInfo(image: await _decode(TileProvider.transparentImage));
       // Missing: draw it from cached ancestors / children.
-      final fb = await backend.fallback(key, TileCacheTuning.ancestorLevels);
+      final fb = (await backend.fallback(key, TileCacheTuning.ancestorLevels))
+          .usableAt(key.source, DateTime.now().millisecondsSinceEpoch);
       final img = p._disposed ? null : await renderFallbackImage(key, fb, decoded: p._decodedForFallback, tileSize: tileSize);
       if (img != null) return ImageInfo(image: img, debugLabel: '$url (fallback)');
       throw NetworkImageLoadException(statusCode: 0, uri: Uri.parse(url));

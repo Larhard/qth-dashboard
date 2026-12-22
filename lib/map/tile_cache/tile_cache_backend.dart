@@ -8,6 +8,8 @@ library;
 
 import 'dart:typed_data';
 
+import '../../config/tuning.dart';
+
 /// Tile address within one source (the tile server's host).
 typedef TileKey = ({String source, int z, int x, int y});
 
@@ -36,6 +38,23 @@ class TileFallback {
   const TileFallback({this.dz = 0, this.ancestor, this.children = const {}});
 
   bool get isEmpty => ancestor == null && children.isEmpty;
+
+  /// Only the tiles of [source] that [staleTileUsable] still allows at [nowMs].
+  TileFallback usableAt(String source, int nowMs) {
+    bool ok(StoredTile t) => staleTileUsable(source, t.staleAtMs, nowMs);
+    final a = ancestor != null && ok(ancestor!) ? ancestor : null;
+    final kids = {for (final e in children.entries) if (ok(e.value)) e.key: e.value};
+    if (identical(a, ancestor) && kids.length == children.length) return this;
+    return TileFallback(dz: a == null ? 0 : dz, ancestor: a, children: kids);
+  }
+}
+
+/// Whether a cached tile of [source] that went stale at [staleAtMs] may still
+/// be shown at [nowMs] when the server can't give a fresh one
+/// ([TileCacheTuning.staleDisplayLimit]; unlisted hosts: always).
+bool staleTileUsable(String source, int staleAtMs, int nowMs) {
+  final limit = TileCacheTuning.staleDisplayLimit[source];
+  return limit == null || nowMs < staleAtMs + limit.inMilliseconds;
 }
 
 /// Bytes and tile count of one source (e.g. `tile.openstreetmap.org`).

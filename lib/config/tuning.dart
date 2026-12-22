@@ -477,6 +477,18 @@ abstract final class TileCacheTuning {
   /// within this time the cached tile is shown instead (offline / weak signal).
   static const Duration revalidateTimeout = Duration(seconds: 4);
 
+  /// How long after going stale a cached tile of these hosts may still be
+  /// shown when the server can't be reached (offline, error, timeout); past
+  /// that it counts as missing (offline packs / basemap / nothing). Staleness
+  /// starts a few days after the fetch (the server's max-age), so this is
+  /// ≈ "fetched within the last year". OpenStreetMap's tile policy does not
+  /// permit offline use of tile.openstreetmap.org; re-showing tiles the user
+  /// viewed is kept bounded (user decision 2026-12-23: a year, as trips are
+  /// sometimes planned that far ahead). Hosts not listed: no limit.
+  static const Map<String, Duration> staleDisplayLimit = {
+    'tile.openstreetmap.org': Duration(days: 365),
+  };
+
   /// Levels of ancestors (lower zooms) that a viewed tile keeps "in use"
   /// (LRU) and that the missing-tile fallback looks at (a missing tile is
   /// drawn from the nearest cached ancestor, scaled up).

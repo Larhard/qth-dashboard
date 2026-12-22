@@ -194,6 +194,54 @@ void main() {
     expect(t.etag, isNull);
   });
 
+  group('staleDisplayLimit (OSM: a year)', () {
+    const osm = (source: 'tile.openstreetmap.org', z: 5, x: 3, y: 4);
+    const day = 86400000;
+    Future<({Uint8List bytes, TileOrigin origin})?> resolveOsm(FakeBackend b, Client c) => resolveTileBytes(
+        url: 'https://tile.openstreetmap.org/5/3/4.png',
+        key: osm,
+        headers: const {},
+        client: c,
+        backend: b,
+        now: () => nowMs);
+    final offline = MockClient((_) async => throw ClientException('offline'));
+
+    test('OSM tile stale for < a year: shown offline', () async {
+      final b = FakeBackend()..tiles[osm] = StoredTile(bytes: png, staleAtMs: nowMs - 364 * day);
+      expect((await resolveOsm(b, offline))!.origin, TileOrigin.stale);
+    });
+
+    test('OSM tile stale for > a year: not shown offline; refetched plainly online', () async {
+      final b = FakeBackend()
+        ..tiles[osm] = StoredTile(bytes: png, staleAtMs: nowMs - 366 * day, etag: '"v1"');
+      expect(await resolveOsm(b, offline), isNull);
+      final r = await resolveOsm(
+          b,
+          MockClient((req) async {
+            expect(req.headers.containsKey('If-None-Match'), isFalse);
+            return Response.bytes(png2, 200, headers: fresh);
+          }));
+      expect(r!.origin, TileOrigin.network);
+    });
+
+    test('other hosts: no limit', () async {
+      final b = FakeBackend()..tiles[key] = StoredTile(bytes: png, staleAtMs: nowMs - 3650 * day);
+      expect((await resolve(b, offline))!.origin, TileOrigin.stale);
+    });
+
+    test('fallback drops OSM tiles past the limit, keeps others', () {
+      final old = StoredTile(bytes: png, staleAtMs: nowMs - 400 * day);
+      final ok = StoredTile(bytes: png2, staleAtMs: nowMs - 10 * day);
+      final fb = TileFallback(dz: 2, ancestor: old, children: {(0, 0): ok, (1, 1): old});
+      final u = fb.usableAt('tile.openstreetmap.org', nowMs);
+      expect(u.ancestor, isNull);
+      expect(u.children.keys, [(0, 0)]);
+      expect(identical(fb.usableAt('t.example', nowMs), fb), isTrue);
+      final none = TileFallback(dz: 1, ancestor: old).usableAt('tile.openstreetmap.org', nowMs);
+      expect(none.isEmpty, isTrue);
+    });
+  });
+
   test('not cached and offline → null (fallback drawing takes over)', () async {
     final r = await resolve(FakeBackend(), MockClient((_) async => throw ClientException('offline')));
     expect(r, isNull);
