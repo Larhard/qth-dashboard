@@ -8,7 +8,9 @@
 #                  itself instead of Google's CDN (www.gstatic.com); used by
 #                  deploy\deploy.ps1 and matches deploy/nginx/qth.conf's CSP.
 #
-# The output is a static site: copy build\web to any static host.
+# The output is a static site: copy build\web to any static host. It includes
+# offline_manifest.json + qth_sw.js (tool/web_offline_manifest.dart) for the
+# planner's "Make available offline..." (https only).
 param(
     [string]$BaseHref = '/',
     [switch]$LocalCanvasKit
@@ -26,6 +28,10 @@ try {
     $cdnArgs = @()
     if ($LocalCanvasKit) { $cdnArgs = @('--no-web-resources-cdn') }
     flutter build web --release -t lib/main_planner.dart --base-href $BaseHref @cdnArgs
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    # Offline mode (docs/hosting.md §3.2): list the build's files and stamp the
+    # service worker's version. Fails when the build is not usable offline.
+    dart tool/web_offline_manifest.dart build/web
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 } finally {
     Pop-Location

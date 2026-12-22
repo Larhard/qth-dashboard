@@ -210,6 +210,20 @@ try {
                 }
             }
         }
+        # Offline mode (docs/hosting.md section 3.2): offline_manifest.json + the
+        # stamped qth_sw.js must describe exactly this build (also after
+        # -SkipBuild or a hand-edited build\web). Idempotent; refuses a build
+        # that is unusable offline.
+        Write-Host "+ dart tool/web_offline_manifest.dart $webDir"
+        if (-not $DryRun) {
+            Push-Location $repo
+            try {
+                dart tool/web_offline_manifest.dart $webDir
+                if ($LASTEXITCODE -ne 0) { Stop-Deploy 'Offline manifest failed (see above): nothing deployed.' }
+            } finally {
+                Pop-Location
+            }
+        }
         $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMdd-HHmmss')
         $tgz = Join-Path $tmp '.qth-deploy\web.tgz'
         Write-Host "Packing $webDir ..."

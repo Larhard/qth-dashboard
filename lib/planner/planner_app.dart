@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 
 import '../map/basemap_layer.dart';
 import '../services/activation_zone_service.dart' show ActivationZoneService;
+import '../services/offline_bridge.dart' show OfflineBridge;
 import '../services/pinned_zones_service.dart' show PinnedZones;
 import '../theme/material_theme.dart';
 import '../theme/palette.dart';
@@ -28,13 +29,17 @@ class PlannerApp extends StatelessWidget {
   /// Pinned zones (tests inject one; default [PinnedZones.instance]).
   final PinnedZones? pinnedZones;
 
+  /// Offline mode bridge (tests inject a fake; default: the browser's).
+  final OfflineBridge? offline;
+
   const PlannerApp(
       {super.key,
       required this.controller,
       this.basemapStore,
       this.activationIo = const PlannerActivationIo(),
       this.zoneService,
-      this.pinnedZones});
+      this.pinnedZones,
+      this.offline});
 
   @override
   Widget build(BuildContext context) {
@@ -49,7 +54,8 @@ class PlannerApp extends StatelessWidget {
             basemapStore: basemapStore,
             activationIo: activationIo,
             zoneService: zoneService,
-            pinnedZones: pinnedZones),
+            pinnedZones: pinnedZones,
+            offline: offline),
       ),
     );
   }

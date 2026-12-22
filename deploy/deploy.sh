@@ -162,6 +162,14 @@ if [[ $do_web -eq 1 ]]; then
         fi
       done
   fi
+  # Offline mode (docs/hosting.md §3.2): offline_manifest.json + the stamped
+  # qth_sw.js must describe exactly this build (also after --skip-build or a
+  # hand-edited build/web). Idempotent; refuses a build unusable offline.
+  echo "+ dart tool/web_offline_manifest.dart $web"
+  if [[ $dry -eq 0 ]]; then
+    (cd "$root_dir" && dart tool/web_offline_manifest.dart "$web") ||
+      { echo "Offline manifest failed (see above): nothing deployed." >&2; exit 1; }
+  fi
   stamp="$(date -u +%Y%m%d-%H%M%S)"
   echo "Packing $web ..."
   if [[ $dry -eq 0 ]]; then

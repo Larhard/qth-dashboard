@@ -6,6 +6,7 @@ import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart' show CameraFit, LatLngBounds, MapController;
+import 'package:get_storage/get_storage.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:url_launcher/url_launcher.dart' as launcher;
 
@@ -27,7 +28,9 @@ import '../models/poi_user_data.dart';
 import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
 import '../services/activation_zone_service.dart';
+import '../services/offline_bridge.dart';
 import '../services/pinned_zones_service.dart';
+import '../services/web_offline.dart';
 import '../services/zone_overlap_finder.dart';
 import '../theme/palette.dart';
 import '../utils/formatting.dart' show loadSpeedUnit;
@@ -39,6 +42,7 @@ import '../widgets/program_guide_screen.dart' show openProgramList;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
 import 'planner_gpx.dart';
+import 'planner_offline.dart';
 import 'planner_search.dart';
 import 'planner_widgets.dart';
 import 'poi_details.dart';
@@ -62,7 +66,12 @@ class PlannerScreen extends StatefulWidget {
       this.openLink,
       this.zoneService,
       this.pinnedZones,
-      this.overlapFinder});
+      this.overlapFinder,
+      this.offline});
+
+  /// Offline mode ("Make available offline…"); default: the browser's
+  /// ([webOfflineBridge]; none off the web, so no menu entry).
+  final OfflineBridge? offline;
 
   /// Loads the selected POI's activation zone (default: the app's service).
   final ActivationZoneService? zoneService;
@@ -102,10 +111,39 @@ class _PlannerScreenState extends State<PlannerScreen> {
   late final ZoneOverlapFinder _finder = widget.overlapFinder ?? ZoneOverlapFinder(service: widget.zoneService);
   bool _finding = false;
 
+  /// Offline mode (web only; null elsewhere).
+  late final OfflineController? _offline = _makeOffline();
+
+  OfflineController? _makeOffline() {
+    final b = widget.offline ?? webOfflineBridge();
+    if (b == null) return null;
+    return OfflineController(
+      bridge: b,
+      readSelection: () => GetStorage().read<List<dynamic>>(offlineSelectionKey)?.map((e) => '$e').toList(),
+      saveSelection: (g) => GetStorage().write(offlineSelectionKey, g),
+    );
+  }
+
+  void _onOfflineUpdate() {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content: const Text('A new version of the planner is ready.'),
+      duration: const Duration(seconds: 10),
+      action: SnackBarAction(label: 'Reload', onPressed: () => _offline?.applyUpdate()),
+    ));
+  }
+
+  void _openOffline() {
+    final o = _offline;
+    if (o != null) showOfflineDialog(context, controller: o, dayMode: c.dayMode);
+  }
+
   @override
   void initState() {
     super.initState();
     _lifecycle; // create the listener
+    _offline?.updates.addListener(_onOfflineUpdate);
+    _offline?.refreshStatus();
     c.addListener(_syncZone);
     _pins.addListener(_onPins);
     _pins.ensureLoaded(); // the planner may look park boundaries up online
@@ -125,6 +163,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
     c.removeListener(_syncZone);
     _pins.removeListener(_onPins);
     _zone.dispose();
+    _offline?.updates.removeListener(_onOfflineUpdate);
+    _offline?.dispose();
     _lifecycle.dispose();
     c.flushView();
     _map.dispose();
@@ -342,6 +382,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
         _More.importActivations =>
           importActivations(context, dayMode: c.dayMode, io: widget.activationIo, snack: _safeSnack),
         _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
+        _More.offline => _openOffline(),
         _More.licences => showLicensePage(
             context: context,
             applicationName: 'QTH Planner',
@@ -434,7 +475,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
                 icon: const Icon(Icons.download_outlined),
                 onPressed: _saveGpx,
               ),
-              _MoreMenu(dayMode: c.dayMode, onSelected: _onMore),
+              if (_offline case final OfflineController o)
+                OfflineIndicator(controller: o, dayMode: c.dayMode, onOpen: _openOffline),
+              _MoreMenu(dayMode: c.dayMode, onSelected: _onMore, offline: _offline != null),
               IconButton(
                 tooltip: c.dayMode ? 'Night mode (red)' : 'Day mode',
                 icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
@@ -619,6 +662,7 @@ enum _More {
   bandplan('Bandplan', Icons.settings_input_antenna),
   importActivations('Import activations (ADIF / backup)…', Icons.upload_file_outlined),
   exportActivations('Export activations…', Icons.save_alt_outlined),
+  offline('Make available offline…', Icons.offline_pin_outlined),
   licences('Licences & data credits', Icons.info_outline);
 
   final String label;
@@ -631,7 +675,10 @@ enum _More {
 class _MoreMenu extends StatelessWidget {
   final bool dayMode;
   final ValueChanged<_More> onSelected;
-  const _MoreMenu({required this.dayMode, required this.onSelected});
+
+  /// Offers "Make available offline…" (web planner only).
+  final bool offline;
+  const _MoreMenu({required this.dayMode, required this.onSelected, this.offline = false});
 
   @override
   Widget build(BuildContext context) {
@@ -643,14 +690,15 @@ class _MoreMenu extends StatelessWidget {
       onSelected: onSelected,
       itemBuilder: (_) => [
         for (final m in _More.values)
-          PopupMenuItem(
-            value: m,
-            child: Row(children: [
-              Icon(m.icon, color: p.textSecondary, size: 20),
-              const SizedBox(width: 12),
-              Flexible(child: Text(m.label, style: TextStyle(color: p.textPrimary))),
-            ]),
-          ),
+          if (m != _More.offline || offline)
+            PopupMenuItem(
+              value: m,
+              child: Row(children: [
+                Icon(m.icon, color: p.textSecondary, size: 20),
+                const SizedBox(width: 12),
+                Flexible(child: Text(m.label, style: TextStyle(color: p.textPrimary))),
+              ]),
+            ),
       ],
     );
   }

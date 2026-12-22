@@ -220,6 +220,9 @@ What it does:
 2. Checks the build against the CSP in `deploy/nginx/qth.conf` (CanvasKit
    location, hash of the inline script in `index.html`) and warns if the
    server would block something.
+   Then (re)writes `offline_manifest.json` and stamps the service worker
+   `qth_sw.js` for exactly this build (`tool/web_offline_manifest.dart`,
+   §3.2); a build that could not work offline is refused.
 3. Sends the build as one `.tgz` over a single ssh connection. The server
    first checks it keeps at least 1 GB free afterwards (`-MinFreeMB` /
    `--min-free-mb`) and otherwise refuses before anything is sent; then
@@ -283,6 +286,93 @@ nginx serves the planner with `Cache-Control: no-cache`: browsers keep their
 copy and revalidate it with the ETag on each visit. Unchanged files cost a
 tiny `304 Not Modified`, a new deploy is picked up immediately, and an old
 CanvasKit is never mixed with a new app. Icons are cached for a day.
+
+### 3.2 Offline mode ("Make available offline…")
+
+The planner can keep itself and the reference data in the browser, so it
+opens **without a network** (a laptop in the field, a train). It is off until
+the user opts in: menu ⋮ → **Make available offline…**.
+
+**For the user.** The dialog lists download groups with their sizes; the app
+and the POI lists are ticked by default:
+
+| group | what | size (Dec 2026) |
+|---|---|---|
+| App | `index.html`, `main.dart.js`, CanvasKit (only the variant this browser loads), icons, fonts | ~11 MB (17.7 MB both variants) |
+| POI lists | `assets/refs/*.tsv` except playgrounds | ~37 MB |
+| Playgrounds | `assets/refs/playground.tsv` (world) | ~33 MB |
+| Cities and ports | `cities*.tsv`, `ports.tsv` | ~16 MB |
+| Activation zones | `assets/zones/` (1 059 small files) | ~16 MB |
+| Offline basemap | `assets/basemap/` | ~5 MB |
+| Bandplan and program guides | the rest of `assets/` | < 1 MB |
+
+It shows the space the browser grants the site (`navigator.storage.estimate()`)
+and asks for **persistent storage** (`navigator.storage.persist()`), then
+downloads with a progress bar and **Cancel** (a cancelled first download leaves
+nothing behind). **Remove offline data** deletes it all again; waypoints,
+activations and settings (localStorage) are not touched. A small pin in the
+toolbar means "offline ready". **Map tiles are never stored** (OpenStreetMap's
+tile usage policy forbids bulk downloads): offline, pick *Tiles → Basemap only*.
+Groups that are not kept still load from the network when online.
+
+**Limits per browser.**
+
+| browser | notes |
+|---|---|
+| Chrome / Edge (Windows, Linux, macOS) | works; a site may use up to ~60 % of the disk; `persist()` is granted on its own for sites you use (bookmarked / installed / visited often), otherwise data can be evicted under disk pressure |
+| Firefox | works; `persist()` shows a permission prompt; without it data can be evicted when the disk is full. **private windows**: service workers are off in most versions — the dialog then says offline mode is unavailable |
+| Safari (macOS) | works, but Safari can delete a site's storage after **7 days without a visit** (unless added to the Dock as a web app); `persist()` is mostly refused |
+| any browser, private / incognito window | data is gone when the window closes |
+| plain `http://` (not localhost) | unavailable: service workers need https |
+
+**How it works.**
+- `tool/web_offline_manifest.dart` runs after every `flutter build web`
+  (`scripts/build_web.*`, `deploy/deploy.*`). It writes
+  `build/web/offline_manifest.json` (every file the browser may keep: path,
+  size, SHA-256, group; `version` = hash of all of them) and stamps that
+  version into `build/web/qth_sw.js`. Same build → same version; any changed
+  file → new version → new worker bytes.
+- `web/qth_offline.js` (loaded by `index.html`) does the download in the page:
+  each file is checked against its size and SHA-256 before it is stored in the
+  Cache Storage cache `qth-offline-v-<version>`, so a file from another deploy
+  is never kept. Only then is the service worker `web/qth_sw.js` registered.
+- The worker serves that build's files from its own version's cache
+  (cache-first), and everything else is left alone: map tiles, Overpass,
+  `/maps/`, `qth_sw.js`, `offline_manifest.json`. Google Fonts files the page
+  used are kept too (`qth-offline-ext`). Part A's table cache
+  (`qth-ref-tables-*`) is separate and keeps working offline (its keys are the
+  files' SHA-256).
+- `web/flutter_bootstrap.js` is the planner's own Flutter loader: Flutter's
+  service worker (deprecated) is not used. Once the user opted in it
+  re-registers the worker on each visit, which is the update check.
+
+**Updates.** On a visit after a deploy the browser fetches the new
+`qth_sw.js` (`no-cache`), and the new worker prepares the new version next to
+the old one: files with an unchanged SHA-256 are copied from the old cache,
+only changed ones are downloaded (a typical code-only deploy: a few MB; a POI
+refresh: the changed lists). It then **waits**: the planner shows a snack and a
+toolbar button **New version — reload**; only that click switches (all open
+planner tabs reload), and the old version's cache is deleted. Until then the
+page keeps using the build it started with — never a mix of two builds. (Data
+groups that are not kept offline come from the server, i.e. the newest
+build.) A rollback on the server (§3) is just another version for browsers.
+Opening the dialog while an update waits asks to reload first.
+
+**Server.** Nothing to configure beyond `deploy/nginx/qth.conf`: `qth_sw.js`
+and `offline_manifest.json` must be served `no-cache` (the default there; on
+other hosts make sure they are not cached for long), and the worker lives at
+the site root, so no `Service-Worker-Allowed` header is needed. Load: only
+users who opt in download anything extra (once), and a deploy costs each of
+them the changed files only. A sub-path install (`--base-href /qth/`) works:
+the worker's scope is its directory.
+
+**Developing.** `flutter run -d chrome` and other `localhost` pages never
+register the worker unless the address has `?offline-dev=1` (kept in
+localStorage; `?offline-dev=0` clears it). To test offline: build with
+`scripts/build_web.*`, serve `build/web` on `http://127.0.0.1:PORT/?offline-dev=1`,
+make it available offline, stop the server and reload. DevTools →
+Application → Service workers / Cache storage shows the state; "Clear site
+data" or the dialog's **Remove offline data** resets it.
 
 ## 4. Publish map and POI packs
 

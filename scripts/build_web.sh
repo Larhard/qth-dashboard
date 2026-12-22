@@ -9,7 +9,9 @@
 #                    itself instead of Google's CDN (www.gstatic.com); used by
 #                    deploy/deploy.sh and matches deploy/nginx/qth.conf's CSP.
 #
-# The output is a static site: copy build/web to any static host.
+# The output is a static site: copy build/web to any static host. It includes
+# offline_manifest.json + qth_sw.js (tool/web_offline_manifest.dart) for the
+# planner's "Make available offline…" (https only).
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,7 +21,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --base-href) base_href="${2:?--base-href needs a value like /qth/}"; shift 2 ;;
     --local-canvaskit) cdn_args=(--no-web-resources-cdn); shift ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
     *) echo "Unknown option: $1" >&2; exit 1 ;;
   esac
 done
@@ -30,6 +32,9 @@ cd "$root"
 # (otherwise MSYS turns "/" into "C:/Program Files/Git/").
 MSYS2_ARG_CONV_EXCL='--base-href=' \
   flutter build web --release -t lib/main_planner.dart "--base-href=$base_href" ${cdn_args[@]+"${cdn_args[@]}"}
+# Offline mode (docs/hosting.md §3.2): list the build's files and stamp the
+# service worker's version. Fails (exit 1) when the build is not usable offline.
+dart tool/web_offline_manifest.dart build/web
 
 cat <<MSG
 

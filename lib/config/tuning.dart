@@ -568,3 +568,11 @@ abstract final class TableCacheTuning {
   /// that follows it (one-shot timer per parsed table, web only).
   static const Duration writeDelay = Duration(seconds: 3);
 }
+
+/// Web planner offline mode (S22 part B: web/qth_sw.js, web/qth_offline.js,
+/// `lib/planner/planner_offline.dart`). Phone: not used.
+abstract final class WebOfflineTuning {
+  /// The download dialog redraws its progress at most this often (the
+  /// browser reports every finished file: ~1 100 for the zone group).
+  static const Duration progressRepaintInterval = Duration(milliseconds: 100);
+}
