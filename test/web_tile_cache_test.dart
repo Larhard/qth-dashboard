@@ -1,0 +1,287 @@
+import 'dart:async';
+import 'dart:typed_data';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart';
+import 'package:http/testing.dart';
+import 'package:qth_dashboard/config/tuning.dart';
+import 'package:qth_dashboard/map/tile_cache/cached_tile_provider.dart';
+import 'package:qth_dashboard/map/tile_cache/tile_cache_settings_tile.dart';
+import 'package:qth_dashboard/map/tile_cache/web_tile_cache.dart';
+
+import 'tile_cache_contract_support.dart';
+
+/// S27: the web planner's tile cache logic ([WebTileCache]) over an in-memory
+/// [TileRecordStore]; the IndexedDB store itself runs the same contract in
+/// Chrome (test/tile_cache_web_idb_test.dart).
+void main() {
+  late FakeTileRecordStore store;
+  tileCacheContract('web (fake store)', fresh: () async => store = FakeTileRecordStore(), open: () async {
+    final c = WebTileCache(openStore: () async => store, flushDelay: const Duration(hours: 1));
+    return CacheUnderTest(c, c, c.idle);
+  });
+
+  TileKey k(int z, int x, int y, [String s = 'tile.openstreetmap.org']) => (source: s, z: z, x: x, y: y);
+  Uint8List blob(int n) => Uint8List(n);
+
+  group('web cache:', () {
+    late int now;
+    setUp(() {
+      store = FakeTileRecordStore();
+      now = 1000;
+    });
+    WebTileCache make({Future<StorageEstimate?> Function()? estimate, Duration flush = const Duration(hours: 1)}) =>
+        WebTileCache(openStore: () async => store, estimate: estimate, clock: () => now, flushDelay: flush);
+
+    test('hosts: the CORS-checked tile servers and their subdomains only; never conditional requests', () {
+      final c = make();
+      expect(c.cachesHost('tile.openstreetmap.org'), isTrue);
+      expect(c.cachesHost('a.tile.opentopomap.org'), isTrue);
+      expect(c.cachesHost('tile.opentopomap.org'), isTrue);
+      expect(c.cachesHost('mapy.geoportal.gov.pl'), isTrue);
+      expect(c.cachesHost('evil-tile.openstreetmap.org.example'), isFalse);
+      expect(c.cachesHost('tiles.example.com'), isFalse);
+      expect(c.conditionalRequests, isFalse);
+    });
+
+    test('reads are batched: one touch transaction after the delay (ancestors included), and on release', () async {
+      final c = make(flush: const Duration(milliseconds: 30));
+      c.acquire();
+      c.put(k(10, 8, 8), staleAtMs: 1, bytes: blob(10));
+      c.put(k(9, 4, 4), staleAtMs: 1, bytes: blob(10));
+      await c.idle();
+      now = 5000;
+      for (var i = 0; i < 20; i++) {
+        await c.get(k(10, 8, 8));
+      }
+      expect(store.touchTransactions, 0, reason: 'nothing written per read');
+      expect(c.pendingAccessCount, 1 + TileCacheTuning.ancestorLevels);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      expect(store.touchTransactions, 1);
+      expect(store.debugAccess('tile.openstreetmap.org/9/4/4'), 5000, reason: 'ancestor marked with its child');
+      now = 6000;
+      await c.get(k(10, 8, 8));
+      c.release();
+      await c.idle();
+      expect(store.touchTransactions, 2, reason: 'last user gone: pending reads written');
+      expect(store.debugAccess('tile.openstreetmap.org/10/8/8'), 6000);
+    });
+
+    test('the store is opened once; an open failure means no cache (no throw)', () async {
+      final c = make();
+      c.acquire();
+      await c.get(k(1, 0, 0));
+      await c.staleAt(k(1, 0, 0));
+      await c.stats();
+      expect(c.openCount, 1);
+
+      final broken = WebTileCache(openStore: () async => throw StateError('no IndexedDB'));
+      broken.acquire();
+      broken.put(k(1, 0, 0), staleAtMs: 1, bytes: blob(1));
+      await broken.idle();
+      expect(await broken.get(k(1, 0, 0)), isNull);
+      expect((await broken.fallback(k(1, 0, 0), 4)).isEmpty, isTrue);
+      expect(await broken.stats(), isNull);
+      final none = WebTileCache(openStore: () async => null);
+      none.acquire();
+      expect(await none.get(k(1, 0, 0)), isNull);
+    });
+
+    test('quota: the cache stays below half of the free storage, whatever the cap', () async {
+      // 1 MB quota, 400 kB used by other data: free 600 kB → limit 300 kB.
+      var est = (quota: 1000000, usage: 400000);
+      final c = make(estimate: () async => est);
+      c.acquire();
+      for (var i = 0; i < 40; i++) {
+        c.put(k(12, i, 0), staleAtMs: 1, bytes: blob(10000));
+        now++;
+      }
+      await c.idle();
+      expect(c.effectiveCapBytes, lessThanOrEqualTo(300000));
+      expect(store.debugScanBytes, lessThanOrEqualTo(300000));
+      final s = (await c.stats())!;
+      expect(s.capBytes, TileCacheTuning.defaultCapBytes, reason: 'the chosen cap is unchanged');
+      expect(s.quotaLimitBytes, isNotNull);
+      expect(s.totalBytes, store.debugScanBytes);
+
+      // Plenty of space again: no limit shown.
+      est = (quota: 10000000000, usage: 400000);
+      expect((await c.stats())!.quotaLimitBytes, isNull);
+    });
+
+    test('quota re-read only every webQuotaRecheckBytes written (not per tile)', () async {
+      var calls = 0;
+      final c = make(estimate: () async {
+        calls++;
+        return (quota: 100000000000, usage: 0);
+      });
+      c.acquire();
+      const n = 50;
+      for (var i = 0; i < n; i++) {
+        c.put(k(12, i, 0), staleAtMs: 1, bytes: blob(TileCacheTuning.webQuotaRecheckBytes ~/ 10));
+      }
+      await c.idle();
+      expect(calls, 1 + n ~/ 10, reason: 'on open, then once per recheck volume');
+    });
+
+    test('a refused write (QuotaExceededError) shrinks the cache instead of failing', () async {
+      final c = make();
+      c.acquire();
+      for (var i = 0; i < 10; i++) {
+        c.put(k(12, i, 0), staleAtMs: 1, bytes: blob(1000));
+        now++;
+      }
+      await c.idle();
+      expect(store.debugScanBytes, 10000);
+      store.failNextPut = true;
+      c.put(k(12, 99, 0), staleAtMs: 1, bytes: blob(1000));
+      await c.idle();
+      expect(store.has('tile.openstreetmap.org/12/99/0'), isFalse);
+      expect(store.debugScanBytes, lessThanOrEqualTo(8100), reason: 'trimmed below 90 % of what it held');
+      expect(c.effectiveCapBytes, lessThanOrEqualTo(9000));
+    });
+
+    test('eviction runs in chunks of trimChunk tiles and the counters stay exact', () async {
+      final c = make();
+      c.acquire();
+      const n = TileCacheTuning.trimChunk * 2 + 10;
+      for (var i = 0; i < n; i++) {
+        c.put(k(14, i, 0), staleAtMs: 1, bytes: blob(100));
+        now++;
+      }
+      await c.idle();
+      final before = store.transactions;
+      final s = (await c.setCap(100 * 10))!; // keep ~9 tiles
+      expect(s.totalBytes, lessThanOrEqualTo(900));
+      expect(s.totalBytes, store.debugScanBytes);
+      expect(store.transactions - before, greaterThanOrEqualTo(3), reason: 'several eviction transactions');
+      expect(store.has('tile.openstreetmap.org/14/${n - 1}/0'), isTrue, reason: 'newest kept');
+      expect(store.has('tile.openstreetmap.org/14/0/0'), isFalse);
+    });
+
+    test('two tabs share one store: counters stay exact (kept by the store, not the page)', () async {
+      final tab1 = make(), tab2 = make();
+      tab1.acquire();
+      tab2.acquire();
+      tab1.put(k(5, 0, 0), staleAtMs: 1, bytes: blob(100));
+      tab2.put(k(5, 0, 0), staleAtMs: 1, bytes: blob(40)); // same tile, replaced
+      tab2.put(k(5, 1, 0), staleAtMs: 1, bytes: blob(10));
+      await tab1.idle();
+      await tab2.idle();
+      expect((await tab1.stats())!.totalBytes, 50);
+      expect((await tab2.stats())!.sources['tile.openstreetmap.org'], const SourceUsage(50, 2));
+    });
+  });
+
+  group('through CachedTileProvider (offline):', () {
+    Future<Uint8List> solidPng(ui.Color color) async {
+      final rec = ui.PictureRecorder();
+      ui.Canvas(rec).drawRect(const ui.Rect.fromLTWH(0, 0, 256, 256), ui.Paint()..color = color);
+      final img = await rec.endRecording().toImage(256, 256);
+      return (await img.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+    }
+
+    Future<ImageInfo> load(CachedTileProvider p, TileCoordinates c, String template) {
+      final ip = p.getImageWithCancelLoadingSupport(c, TileLayer(urlTemplate: template), Completer<void>().future);
+      final done = Completer<ImageInfo>();
+      ip.resolve(ImageConfiguration.empty).addListener(ImageStreamListener((info, _) => done.complete(info),
+          onError: (e, _) => done.isCompleted ? null : done.completeError(e)));
+      return done.future;
+    }
+
+    const osm = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+    const headers = {'cache-control': 'max-age=60'};
+
+    testWidgets('viewed online, then offline: the tile and a zoomed-in view of it come from the cache',
+        (tester) async {
+      await tester.runAsync(() async {
+        store = FakeTileRecordStore();
+        final cache = WebTileCache(openStore: () async => store, flushDelay: const Duration(hours: 1));
+        final tile = await solidPng(const ui.Color(0xFF00FF00));
+        var online = true;
+        final requests = <String>[];
+        final client = MockClient((req) async {
+          requests.add(req.url.path);
+          if (!online) throw ClientException('Failed to fetch');
+          expect(req.headers.containsKey('If-None-Match'), isFalse);
+          return Response.bytes(tile, 200, headers: headers);
+        });
+        var p = CachedTileProvider(backend: cache, httpClient: client);
+        await load(p, const TileCoordinates(70, 40, 7), osm);
+        await cache.idle();
+        expect(store.has('tile.openstreetmap.org/7/70/40'), isTrue);
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+
+        online = false; // a reload with the network gone
+        p = CachedTileProvider(backend: cache, httpClient: client);
+        final same = await load(p, const TileCoordinates(70, 40, 7), osm);
+        expect(same.image.width, 256);
+        final zoomed = await load(p, const TileCoordinates(141, 81, 8), osm); // never viewed: from its parent
+        expect(zoomed.debugLabel, endsWith('(fallback)'));
+        expect(requests.where((r) => r.startsWith('/8/')).length, 1, reason: 'tried the network once');
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+        expect(cache.refs, 0);
+      });
+    });
+
+    testWidgets('a host the cache does not take loads from the network only (nothing read or stored)',
+        (tester) async {
+      await tester.runAsync(() async {
+        store = FakeTileRecordStore();
+        final cache = WebTileCache(openStore: () async => store);
+        final tile = await solidPng(const ui.Color(0xFFFF0000));
+        final p = CachedTileProvider(
+            backend: cache, httpClient: MockClient((_) async => Response.bytes(tile, 200, headers: headers)));
+        final info = await load(p, const TileCoordinates(1, 1, 3), 'https://tiles.example.com/{z}/{x}/{y}.png');
+        expect(info.image.width, 256);
+        await cache.idle();
+        expect(store.transactions, 0, reason: 'store never touched');
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+      });
+    });
+  });
+
+  testWidgets('dialog (browser wording): usage, quota note, Clear', (tester) async {
+    store = FakeTileRecordStore();
+    final cache = WebTileCache(
+        openStore: () async => store, estimate: () async => (quota: 1000000, usage: 0), flushDelay: const Duration(hours: 1));
+    await tester.runAsync(() async {
+      cache.acquire();
+      cache.put((source: 'tile.openstreetmap.org', z: 3, x: 0, y: 0), staleAtMs: 1, bytes: Uint8List(200000));
+      await cache.idle();
+      cache.release();
+    });
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (ctx) => TextButton(
+              onPressed: () => showTileCacheDialog(ctx, dayMode: true, cache: cache, inBrowser: true),
+              child: const Text('open')),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(find.textContaining('in this browser'), findsOneWidget);
+    expect(find.text('OpenStreetMap: 0.2 MB · 1 tiles'), findsOneWidget);
+    expect(find.byKey(const ValueKey('tileCacheQuota')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('tileCacheClear')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Clear'));
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump();
+    }
+    expect(find.text('Used: 0 MB'), findsOneWidget);
+    expect(store.debugScanBytes, 0);
+  });
+}

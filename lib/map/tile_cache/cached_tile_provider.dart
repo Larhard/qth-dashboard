@@ -1,7 +1,7 @@
 /// Online tile provider over a persistent tile cache ([TileCacheBackend]).
 ///
 /// Web-safe (flutter, flutter_map, http only); the phone passes its SQLite
-/// cache, the web uses flutter_map's plain [NetworkTileProvider] instead.
+/// cache, the web planner its IndexedDB cache (`platformTileCache()`).
 ///
 /// Serving a tile ([resolveTileBytes]):
 /// • fresh cached tile → shown, no request;
@@ -14,6 +14,12 @@
 /// [TileCacheTuning.ancestorLevels] up) cropped and scaled, with any cached
 /// children at z+1 drawn over it — so zooming in or out of a viewed area
 /// offline shows the map, not blanks.
+///
+/// Web differences (the backend says so): stale tiles are re-fetched with a
+/// plain GET (no conditional headers, which would need a CORS preflight; the
+/// browser's HTTP cache revalidates), and only hosts the backend
+/// [TileCacheBackend.cachesHost] go through the cache — others load straight
+/// from the network, as without a cache.
 ///
 /// Ancestor fetch ([TileCacheTuning.ancestorFetchHosts] only): after a viewed
 /// tile is downloaded, its missing ancestors are fetched at low priority (only
@@ -51,9 +57,17 @@ bool looksLikeImage(Uint8List b) {
 }
 
 /// Freshness metadata of a response, via flutter_map's header parser.
+///
+/// A missing `Date` counts as "now": in a browser, a cross-origin response
+/// exposes only CORS-safelisted headers (Cache-Control, Expires,
+/// Last-Modified, …; not Date or ETag), and the parser needs Date with
+/// max-age.
 ({int staleAtMs, int? lastModifiedMs, String? etag})? _meta(Map<String, String> headers) {
   try {
-    final m = CachedMapTileMetadata.fromHttpHeaders(headers);
+    final h = headers.containsKey('date')
+        ? headers
+        : {...headers, 'date': _httpDate(DateTime.now().millisecondsSinceEpoch)};
+    final m = CachedMapTileMetadata.fromHttpHeaders(h);
     return (
       staleAtMs: m.staleAt.millisecondsSinceEpoch,
       lastModifiedMs: m.lastModified?.millisecondsSinceEpoch,
@@ -112,7 +126,7 @@ Future<({Uint8List bytes, TileOrigin origin})?> resolveTileBytes({
   }
   try {
     final req = AbortableRequest('GET', Uri.parse(url), abortTrigger: abort.future)..headers.addAll(headers);
-    if (cached != null) {
+    if (cached != null && backend.conditionalRequests) {
       if (cached.etag case final etag?) req.headers['If-None-Match'] = etag;
       if (cached.lastModifiedMs case final lm?) req.headers['If-Modified-Since'] = _httpDate(lm);
     }
@@ -205,6 +219,28 @@ Future<ui.Image> _decode(Uint8List bytes) async {
   }
 }
 
+/// A host the cache does not take ([TileCacheBackend.cachesHost] false):
+/// network only — nothing read, stored or drawn from the cache.
+class _NoCache implements TileCacheBackend {
+  const _NoCache();
+  @override
+  bool get conditionalRequests => false;
+  @override
+  bool cachesHost(String host) => false;
+  @override
+  void acquire() {}
+  @override
+  void release() {}
+  @override
+  Future<StoredTile?> get(TileKey key) async => null;
+  @override
+  Future<int?> staleAt(TileKey key) async => null;
+  @override
+  Future<TileFallback> fallback(TileKey key, int levels) async => const TileFallback();
+  @override
+  void put(TileKey key, {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes}) {}
+}
+
 /// Network tiles through a persistent cache; one per online source per map
 /// (QthMap keeps it; the [TileLayer] disposes it).
 class CachedTileProvider extends TileProvider {
@@ -257,7 +293,10 @@ class CachedTileProvider extends TileProvider {
   }
 
   bool _fetchAncestorsFor(String host) =>
-      ancestorFetch ?? TileCacheTuning.ancestorFetchHosts.contains(host);
+      backend.cachesHost(host) && (ancestorFetch ?? TileCacheTuning.ancestorFetchHosts.contains(host));
+
+  /// The cache for tiles of [host], or a network-only stand-in.
+  TileCacheBackend _backendFor(String host) => backend.cachesHost(host) ? backend : const _NoCache();
 
   void _queueAncestors(TileKey k, String Function(TileKey) urlFor) {
     if (_disposed || !_fetchAncestorsFor(k.source)) return;
@@ -373,10 +412,11 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
 
   Future<ImageInfo> _load() async {
     final p = provider;
+    final backend = p._backendFor(key.source);
     p._visibleLoading++;
     try {
       var r = await resolveTileBytes(
-          url: url, key: key, headers: p.headers, client: p._client, backend: p.backend, abortTrigger: abortTrigger);
+          url: url, key: key, headers: p.headers, client: p._client, backend: backend, abortTrigger: abortTrigger);
       if (r != null && r.origin != TileOrigin.aborted) {
         try {
           final img = await _decode(r.bytes);
@@ -391,7 +431,7 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
                 key: key,
                 headers: p.headers,
                 client: p._client,
-                backend: p.backend,
+                backend: backend,
                 abortTrigger: abortTrigger,
                 ignoreCache: true);
             if (r != null && r.origin == TileOrigin.network) {
@@ -405,7 +445,7 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
       _evict();
       if (r?.origin == TileOrigin.aborted) return ImageInfo(image: await _decode(TileProvider.transparentImage));
       // Missing: draw it from cached ancestors / children.
-      final fb = await p.backend.fallback(key, TileCacheTuning.ancestorLevels);
+      final fb = await backend.fallback(key, TileCacheTuning.ancestorLevels);
       final img = p._disposed ? null : await renderFallbackImage(key, fb, decoded: p._decodedForFallback, tileSize: tileSize);
       if (img != null) return ImageInfo(image: img, debugLabel: '$url (fallback)');
       throw NetworkImageLoadException(statusCode: 0, uri: Uri.parse(url));

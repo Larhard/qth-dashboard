@@ -1,24 +1,27 @@
-# Online map tile cache (phone)
+# Online map tile cache (phone and web planner)
 
-Online map layers on the phone (OpenStreetMap, OpenTopoMap, GUGiK aerial
-photo) go through a persistent least-recently-used (LRU) cache. Tiles you have
-viewed are still shown later when there is no connection. The web planner does
-not use it; it relies on the browser's HTTP cache.
+Online map layers (OpenStreetMap, OpenTopoMap, GUGiK aerial photo) go through a
+persistent least-recently-used (LRU) cache, on the phone (S25, SQLite) and in
+the web planner (S27, IndexedDB; see [Web planner](#web-planner)). Tiles you
+have viewed are still shown later when there is no connection.
 
 Code: `lib/map/tile_cache/`. Tunables: `TileCacheTuning` in
 `lib/config/tuning.dart`.
 
 | File | Role | Web-safe |
 |---|---|---|
-| `tile_cache_backend.dart` | interface + `TileKey`, `StoredTile`, `TileFallback` | yes |
+| `tile_cache_backend.dart` | interfaces `TileCacheBackend` (map) and `TileCacheAdmin` (dialog) + `TileKey`, `StoredTile`, `TileFallback`, `TileCacheStats` | yes |
 | `cached_tile_provider.dart` | `CachedTileProvider` (flutter_map `TileProvider`), `resolveTileBytes`, `renderFallbackImage` | yes |
-| `platform_tile_cache.dart` | conditional export: `platformTileCache()` gives the phone cache, or `null` on the web (stub) | yes |
+| `platform_tile_cache.dart` | conditional export: `platformTileCache()` / `platformTileCacheAdmin()` give the phone cache (`dart.library.io`) or the web one (default branch) | yes |
 | `tile_cache_store.dart` | SQLite store (synchronous; runs only in the worker isolate) | no (sqlite3) |
 | `tile_cache_io.dart` | `TileCache`: worker isolate, lifecycle, migration | no |
-| `tile_cache_settings_tile.dart` | Settings tile + dialog | no |
+| `web_tile_cache.dart` | `WebTileCache`: the web cache's logic (LRU, cap, quota, batching) over an async `TileRecordStore`; pure Dart | yes |
+| `tile_cache_web.dart` | `IdbTileStore` (IndexedDB) + the web `platformTileCache()` | web only (package:web) |
+| `tile_cache_settings_tile.dart` | Settings tile + the cache dialog (`showTileCacheDialog`; the planner's menu uses it too) | yes |
 
 `test/tile_cache_web_graph_test.dart` checks that `lib/main_planner.dart`
-never reaches the phone-only files.
+never reaches the phone-only files and `lib/main.dart` never reaches the web
+one.
 
 ## Storage
 
@@ -156,7 +159,8 @@ feature. Real offline maps in this app come from MBTiles files (see
 
 ## Settings
 
-Settings → Offline maps → **Online map cache…** opens a dialog with:
+Settings → Offline maps → **Online map cache…** (phone) or the planner's menu
+⋮ → **Map tile cache…** (web) opens a dialog with:
 
 - the size cap: Off / 50 / 100 (default) / 250 / 500 / 1000 / 2000 MB;
 - the space used, per source;
@@ -170,8 +174,92 @@ all ask for confirmation first.
 Up to 1.11 the app used flutter_map's built-in cache in
 `<app cache dir>/fm_cache`. The worker deletes that directory when it opens,
 if it exists. The check is a single `exists`, so the space is not used twice.
-Nothing in the app creates `BuiltInMapCachingProvider` any more: on the web,
-`onlineTileProvider()` passes `DisabledMapCachingProvider`.
+Nothing in the app creates `BuiltInMapCachingProvider` any more (both
+platforms use `CachedTileProvider`; without a cache, `onlineTileProvider()`
+passes `DisabledMapCachingProvider`).
+
+## Web planner
+
+The planner (`lib/main_planner.dart`) uses the same `CachedTileProvider`, so
+the rules above (fresh / stale / fallback drawing / ancestor fetch for GUGiK
+only / no bulk download) are the same. What differs:
+
+**Storage: IndexedDB**, database `qth_tile_cache`, in `tile_cache_web.dart`:
+
+| object store | key | value |
+|---|---|---|
+| `tiles` | `source/z/x/y` | `{s: source, n: size, a: last access, t: stale at, m: Last-Modified, e: ETag}`, index `a` (the LRU order) |
+| `bytes` | same | the image bytes (read only when the tile is shown) |
+| `sources` | host | `{b: bytes, n: tiles}`, exact counters kept in the same transaction as every write and delete |
+| `state` | `'cap'` | the chosen cap |
+
+Why IndexedDB, not Cache Storage: measured in headless Chrome (Windows, 2000
+tiles of 20 kB):
+
+| | IndexedDB | Cache Storage |
+|---|---|---|
+| put | 2.2 ms | 4.7 ms |
+| get (bytes) | 0.9 ms | 24.7 ms (match + read) |
+| delete | ~2 ms (1000 in one transaction: 2.0 s) | 21 ms each |
+| LRU order | index on `a` | none: a separate index would be needed |
+
+IndexedDB also keeps the bytes, the LRU index and the counters in one
+transaction and needs no secure context. Each `TileRecordStore` method is one
+transaction; the logic in `WebTileCache` is the phone's: reads only mark
+access times in memory (the tile and 4 ancestor levels), written in one
+transaction 5 s after the first unwritten read, before every write and when
+the last map closes; over the cap the least recently used tiles are deleted
+down to 90 %, in transactions of 512. Two planner tabs share the database; the
+counters stay exact because the database keeps them.
+
+**Size: the same choices** (Off / 50 / 100 (default) / … / 2000 MB), in the
+planner's menu ⋮ → **Map tile cache…** (usage per source, Clear). The cache
+also stays below **half of the free storage** the browser grants the site
+(`navigator.storage.estimate()`: (quota − usage + what the cache holds) × 0.5,
+`TileCacheTuning.webQuotaFraction`), read on open, after every 10 MB written
+and when the dialog opens; the dialog says so when this limit is the smaller
+one. A write the browser refuses (`QuotaExceededError`) lowers that limit and
+evicts instead of failing the tile. Offline mode's files (S22B) share the same
+quota.
+
+**Which hosts.** Tiles are loaded with `fetch()` (CanvasKit decodes the bytes;
+there is no `<img>`), which needs CORS. Checked (Dec 2026, `curl -H Origin:`
+and in Chrome): `tile.openstreetmap.org`, `tile.opentopomap.org` (and
+`a.`/`b.`/`c.`) and `mapy.geoportal.gov.pl` all send
+`Access-Control-Allow-Origin: *`. Only these hosts (and their subdomains) go
+through the cache (`TileCacheTuning.webCacheHosts`); any other host loads from
+the network only, as before. A new host must be added there and to the CSP's
+`connect-src` (`deploy/nginx/qth.conf`, which already lists the three).
+
+**No conditional requests.** `If-None-Match` / `If-Modified-Since` are not
+CORS-safelisted request headers: they would cost a preflight, and
+tile.openstreetmap.org's preflight allows only `X-Requested-With`. So on the
+web a stale tile is fetched with a plain GET, and the browser's own HTTP cache
+revalidates it with the server (it may send the validators; the page may
+not). For the same reason a response shows the page only the CORS-safelisted
+headers (`Cache-Control`, `Expires`, `Last-Modified`, …; not `Date` or
+`ETag`): freshness is `max-age` counted from now.
+
+**Offline.** With the network gone (the browser offline, the server down, or
+offline mode's service worker serving the app), a tile fetch fails at once and
+the cached tile, or the fallback drawing, is shown. The offline-mode service
+worker leaves tile requests alone (`web/qth_offline.js`), so the two caches
+never hold the same tile.
+
+**Measured (S27, headless Chrome on Windows, release build).**
+
+| | |
+|---|---|
+| `WebTileCache` over real IndexedDB, 20 kB tiles | put ~3.6 ms, get ~1.2 ms per tile |
+| 1100 puts of 1 kB, then a cap that keeps 9 | puts 4.6 s in all; eviction of 1090 tiles (3 transactions) 1.8 s |
+| Planner, OSM view of 1400×900 px at z12 | 40 tiles requested and stored (fake tile server via CDP, ~140 kB noise tiles: 5.6 MB) |
+| Same view reloaded offline (server down, network off, offline mode on) | the whole map area drawn from the cache 6.3 s after navigation (app start from the service worker included); the same tile coverage of the screen as online |
+| Cap set to 1 MB, a new area viewed | 48 requested, 7 kept, 985 kB ≤ cap |
+
+**Thread.** Everything runs on the page's main thread, but the work there is
+small: IndexedDB reads and writes run in the browser's storage process; per
+tile the page does one transaction's callbacks and takes the bytes without a
+copy (dart2js). Eviction of 512 tiles is one transaction.
 
 ## Measured costs
 

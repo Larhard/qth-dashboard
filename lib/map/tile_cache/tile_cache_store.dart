@@ -33,21 +33,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../../config/tuning.dart';
 import 'tile_cache_backend.dart';
 
-export 'tile_cache_backend.dart' show StoredTile, TileFallback, TileKey;
-
-/// Bytes and tile count of one source (e.g. `tile.openstreetmap.org`).
-class SourceUsage {
-  final int bytes;
-  final int tiles;
-  const SourceUsage(this.bytes, this.tiles);
-
-  @override
-  bool operator ==(Object other) => other is SourceUsage && other.bytes == bytes && other.tiles == tiles;
-  @override
-  int get hashCode => Object.hash(bytes, tiles);
-  @override
-  String toString() => 'SourceUsage($bytes B, $tiles tiles)';
-}
+export 'tile_cache_backend.dart' show SourceUsage, StoredTile, TileFallback, TileKey;
 
 class TileCacheStore {
   final Database _db;

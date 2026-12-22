@@ -19,6 +19,9 @@ import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
+import '../map/tile_cache/platform_tile_cache.dart';
+import '../map/tile_cache/tile_cache_backend.dart' show TileCacheAdmin;
+import '../map/tile_cache/tile_cache_settings_tile.dart' show showTileCacheDialog;
 import '../models/activation_log.dart';
 import '../models/city.dart';
 import '../models/poi_category.dart';
@@ -67,7 +70,12 @@ class PlannerScreen extends StatefulWidget {
       this.zoneService,
       this.pinnedZones,
       this.overlapFinder,
-      this.offline});
+      this.offline,
+      this.tileCache});
+
+  /// The online-tile cache behind "Map tile cache…" (default: the platform's,
+  /// IndexedDB in the browser; none → no menu entry).
+  final TileCacheAdmin? tileCache;
 
   /// Offline mode ("Make available offline…"); default: the browser's
   /// ([webOfflineBridge]; none off the web, so no menu entry).
@@ -131,6 +139,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
       duration: const Duration(seconds: 10),
       action: SnackBarAction(label: 'Reload', onPressed: () => _offline?.applyUpdate()),
     ));
+  }
+
+  late final TileCacheAdmin? _tileCache = widget.tileCache ?? platformTileCacheAdmin();
+
+  void _openTileCache() {
+    final t = _tileCache;
+    if (t != null) showTileCacheDialog(context, dayMode: c.dayMode, cache: t, inBrowser: true);
   }
 
   void _openOffline() {
@@ -383,6 +398,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
           importActivations(context, dayMode: c.dayMode, io: widget.activationIo, snack: _safeSnack),
         _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
         _More.offline => _openOffline(),
+        _More.tileCache => _openTileCache(),
         _More.licences => showLicensePage(
             context: context,
             applicationName: 'QTH Planner',
@@ -477,7 +493,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
               ),
               if (_offline case final OfflineController o)
                 OfflineIndicator(controller: o, dayMode: c.dayMode, onOpen: _openOffline),
-              _MoreMenu(dayMode: c.dayMode, onSelected: _onMore, offline: _offline != null),
+              _MoreMenu(
+                  dayMode: c.dayMode, onSelected: _onMore, offline: _offline != null, tileCache: _tileCache != null),
               IconButton(
                 tooltip: c.dayMode ? 'Night mode (red)' : 'Day mode',
                 icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
@@ -663,6 +680,7 @@ enum _More {
   importActivations('Import activations (ADIF / backup)…', Icons.upload_file_outlined),
   exportActivations('Export activations…', Icons.save_alt_outlined),
   offline('Make available offline…', Icons.offline_pin_outlined),
+  tileCache('Map tile cache…', Icons.cached),
   licences('Licences & data credits', Icons.info_outline);
 
   final String label;
@@ -678,7 +696,9 @@ class _MoreMenu extends StatelessWidget {
 
   /// Offers "Make available offline…" (web planner only).
   final bool offline;
-  const _MoreMenu({required this.dayMode, required this.onSelected, this.offline = false});
+  /// Offers "Map tile cache…".
+  final bool tileCache;
+  const _MoreMenu({required this.dayMode, required this.onSelected, this.offline = false, this.tileCache = false});
 
   @override
   Widget build(BuildContext context) {
@@ -690,7 +710,7 @@ class _MoreMenu extends StatelessWidget {
       onSelected: onSelected,
       itemBuilder: (_) => [
         for (final m in _More.values)
-          if (m != _More.offline || offline)
+          if ((m != _More.offline || offline) && (m != _More.tileCache || tileCache))
             PopupMenuItem(
               value: m,
               child: Row(children: [

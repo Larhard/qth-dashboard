@@ -164,9 +164,9 @@ abstract final class MapTuning {
   /// negative. Dark ground stays dark, roofs / roads become dim red.
   static const double nightPhotoBrightness = 0.35;
 
-  /// Default size cap of the phone's persistent online-tile cache (LRU,
-  /// SQLite in the app-support directory; user-adjustable in Settings — see
-  /// [TileCacheTuning]). Web: not used (the browser's HTTP cache applies).
+  /// Default size cap of the persistent online-tile cache (LRU; phone: SQLite
+  /// in the app-support directory, web planner: IndexedDB; user-adjustable in
+  /// Settings / the planner's menu — see [TileCacheTuning]).
   static const int onlineTileCacheBytes = 100 * 1000 * 1000;
 
   /// A filtered POI view (activation filter, rating filter, restricted
@@ -450,8 +450,8 @@ abstract final class ZoneTuning {
   static const int overlapMaxParks = 3;
 }
 
-/// Persistent LRU cache of online map tiles on the phone (S25,
-/// `lib/map/tile_cache/`, docs/tile-cache.md). Web: not used (browser cache).
+/// Persistent LRU cache of online map tiles (S25 phone, S27 web planner;
+/// `lib/map/tile_cache/`, docs/tile-cache.md).
 abstract final class TileCacheTuning {
   /// Default size cap (bytes of tile data). Same as
   /// [MapTuning.onlineTileCacheBytes].
@@ -498,6 +498,29 @@ abstract final class TileCacheTuning {
   /// Decoded ancestor images kept for the missing-tile fallback (neighbouring
   /// missing tiles usually share an ancestor).
   static const int fallbackImageCacheSize = 8;
+
+  /// Web planner: tile hosts whose tiles go through the IndexedDB cache (and
+  /// their subdomains, e.g. a.tile.opentopomap.org). Each was checked to send
+  /// `Access-Control-Allow-Origin: *` (fetch() needs it; docs/tile-cache.md).
+  /// Any other host loads from the network only, as without a cache.
+  static const Set<String> webCacheHosts = {
+    'tile.openstreetmap.org',
+    'tile.opentopomap.org',
+    'mapy.geoportal.gov.pl',
+  };
+
+  /// Web planner: the cache stays below this fraction of the browser's free
+  /// storage for the site (navigator.storage.estimate: quota − usage, plus
+  /// what the cache itself holds), whatever the chosen cap — the offline
+  /// planner files share the same quota.
+  static const double webQuotaFraction = 0.5;
+
+  /// Web planner: the storage estimate is read again after this many bytes
+  /// of tiles were written (and on open / when the dialog opens).
+  static const int webQuotaRecheckBytes = 10 * 1000 * 1000;
+
+  /// Web planner: IndexedDB database name.
+  static const String webDbName = 'qth_tile_cache';
 }
 
 /// "You are in the activation zone" (S24): dashboard badge, map highlight,

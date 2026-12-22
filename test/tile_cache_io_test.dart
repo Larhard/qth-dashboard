@@ -5,6 +5,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/map/tile_cache/tile_cache_io.dart';
 import 'package:qth_dashboard/map/tile_cache/tile_cache_store.dart';
 
+import 'tile_cache_contract_support.dart';
+
 const k1 = (source: 'a.example', z: 5, x: 1, y: 2);
 const k2 = (source: 'b.example', z: 6, x: 2, y: 4);
 
@@ -24,6 +26,18 @@ void main() {
   });
 
   String db() => '${dir.path}/tile_cache.sqlite';
+
+  // The behaviour shared with the web planner's cache (S27).
+  final opened = <TileCache>[];
+  tileCacheContract('io (SQLite worker)', fresh: () async {}, open: () async {
+    final c = TileCache.forPaths(dbPath: db(), flushDelay: const Duration(hours: 1));
+    if (opened.isNotEmpty) await Future<void>.delayed(const Duration(milliseconds: 100)); // previous worker closing
+    opened.add(c);
+    // A round trip to the worker after fire-and-forget puts: they are done.
+    return CacheUnderTest(c, c, () async {
+      if (c.refs > 0) await c.flush();
+    });
+  });
 
   test('worker: put / get / fallback; deletes the old flutter_map cache dir; survives a restart', () async {
     final legacy = Directory('${dir.path}/$legacyCacheDirName')..createSync();

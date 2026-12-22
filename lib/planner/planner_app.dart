@@ -5,6 +5,7 @@ library;
 import 'package:flutter/material.dart';
 
 import '../map/basemap_layer.dart';
+import '../map/tile_cache/tile_cache_backend.dart' show TileCacheAdmin;
 import '../services/activation_zone_service.dart' show ActivationZoneService;
 import '../services/offline_bridge.dart' show OfflineBridge;
 import '../services/pinned_zones_service.dart' show PinnedZones;
@@ -32,6 +33,10 @@ class PlannerApp extends StatelessWidget {
   /// Offline mode bridge (tests inject a fake; default: the browser's).
   final OfflineBridge? offline;
 
+  /// Online-tile cache behind "Map tile cache…" (tests inject one; default:
+  /// the platform's, IndexedDB in the browser).
+  final TileCacheAdmin? tileCache;
+
   const PlannerApp(
       {super.key,
       required this.controller,
@@ -39,7 +44,8 @@ class PlannerApp extends StatelessWidget {
       this.activationIo = const PlannerActivationIo(),
       this.zoneService,
       this.pinnedZones,
-      this.offline});
+      this.offline,
+      this.tileCache});
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +61,8 @@ class PlannerApp extends StatelessWidget {
             activationIo: activationIo,
             zoneService: zoneService,
             pinnedZones: pinnedZones,
-            offline: offline),
+            offline: offline,
+            tileCache: tileCache),
       ),
     );
   }

@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/map/tile_cache/web_tile_cache.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/web_offline_manifest.dart';
 import 'package:qth_dashboard/planner/planner_app.dart';
@@ -14,6 +16,7 @@ import 'package:qth_dashboard/services/pinned_zones_service.dart';
 import 'package:qth_dashboard/refdata/summit_zones.dart';
 
 import 'planner_test_support.dart';
+import 'tile_cache_contract_support.dart' show FakeTileRecordStore;
 
 const _mb = 1048576;
 
@@ -433,6 +436,42 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Make available offline…'), findsNothing);
       expect(find.text('Bandplan'), findsOneWidget);
+    });
+
+    testWidgets('planner menu → Map tile cache…: the browser cache dialog (usage, cap choices)', (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final store = FakeTileRecordStore();
+      final cache = WebTileCache(openStore: () async => store, flushDelay: const Duration(hours: 1));
+      await tester.runAsync(() async {
+        cache.acquire();
+        cache.put((source: 'tile.opentopomap.org', z: 5, x: 1, y: 1), staleAtMs: 1, bytes: Uint8List(1500000));
+        await cache.idle();
+        cache.release();
+      });
+      final controller = PlannerController(data: FakePlannerData());
+      await tester.pumpWidget(PlannerApp(
+        controller: controller,
+        basemapStore: fakeBasemapStore(),
+        zoneService: ActivationZoneService(summits: SummitZones((_) async => null)),
+        pinnedZones: PinnedZones(store: MemoryPinStore()),
+        tileCache: cache,
+      ));
+      await tester.pump(const Duration(milliseconds: 50));
+      await tester.tap(find.byKey(const ValueKey('planner_more_menu')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Map tile cache…'));
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      expect(find.text('Online map cache'), findsOneWidget);
+      expect(find.textContaining('in this browser'), findsOneWidget);
+      expect(find.text('OpenTopoMap: 1.5 MB · 1 tiles'), findsOneWidget);
+      expect(find.byKey(const ValueKey('tileCacheCap100')), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
     });
   });
 }

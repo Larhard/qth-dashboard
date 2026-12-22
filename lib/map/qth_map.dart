@@ -11,8 +11,9 @@
 /// rebuild only on camera change (gesture / controller move) or new data.
 ///
 /// Online tiles: one [TileProvider] (one HTTP client) per online source for
-/// the life of the map ([onlineTileProvider]); on the phone tiles go through
-/// the persistent LRU tile cache (`tile_cache/`, docs/tile-cache.md).
+/// the life of the map ([onlineTileProvider]); tiles go through the
+/// persistent LRU tile cache (`tile_cache/`, docs/tile-cache.md: SQLite on the
+/// phone, IndexedDB in the web planner).
 library;
 
 import 'dart:math' as math;
@@ -311,12 +312,13 @@ class _QthMapState extends State<QthMap> {
   }
 }
 
-/// A tile provider for online sources. Phone: through the persistent LRU tile
-/// cache ([CachedTileProvider] over `platformTileCache()`; stale tiles shown
-/// offline, missing tiles drawn from cached ancestors / children — see
-/// docs/tile-cache.md). Web: flutter_map's [NetworkTileProvider] without its
-/// own cache (the browser's HTTP cache applies). Create one per source and
-/// keep it (QthMap does; the [TileLayer] disposes it).
+/// A tile provider for online sources, through the persistent LRU tile cache
+/// ([CachedTileProvider] over `platformTileCache()`: the phone's SQLite cache
+/// or the web planner's IndexedDB cache; stale tiles shown offline, missing
+/// tiles drawn from cached ancestors / children — see docs/tile-cache.md).
+/// Without a cache: flutter_map's [NetworkTileProvider], without its own
+/// cache. Create one per source and keep it (QthMap does; the [TileLayer]
+/// disposes it).
 TileProvider onlineTileProvider() {
   final cache = platformTileCache();
   return cache == null

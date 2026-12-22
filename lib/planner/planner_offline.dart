@@ -252,8 +252,8 @@ class OfflineDialog extends StatelessWidget {
         } else {
           body.add(Text(
               'Keeps the planner and the data you choose in this browser, so it opens without a network. '
-              'Map tiles (OpenStreetMap, OpenTopoMap, aerial) are never stored: offline, choose '
-              'Tiles → Basemap only.',
+              'Map tiles are not downloaded here: the online maps show offline only the areas you '
+              'viewed (menu → Map tile cache…); elsewhere choose Tiles → Basemap only.',
               style: small(p.textSecondary)));
           if (c.status.updateReady) {
             body.add(Padding(

@@ -1,16 +1,19 @@
-/// Settings → Offline maps → "Online map cache…": the persistent tile cache's
-/// size cap (Off / 50 … 2000 MB), usage per source and "Clear cache".
+/// Settings → Offline maps → "Online map cache…" (phone) and the planner's
+/// menu → "Map tile cache…" (web): the persistent tile cache's size cap
+/// (Off / 50 … 2000 MB), usage per source and "Clear cache".
 ///
-/// PHONE-ONLY (imports `tile_cache_io.dart`); used by the Settings screen.
-/// Reading the usage opens the cache worker only for the call (a few rows of
-/// the `sources` table, no scan); changing the cap trims in the worker.
+/// Web-safe: talks to the cache through [TileCacheAdmin] only
+/// (`platformTileCacheAdmin()`). Phone: reading the usage opens the cache
+/// worker only for the call (a few rows of the `sources` table, no scan);
+/// changing the cap trims in the worker. Web: a few IndexedDB records.
 library;
 
 import 'package:flutter/material.dart';
 
 import '../../config/tuning.dart';
 import '../../theme/palette.dart';
-import 'tile_cache_io.dart';
+import 'platform_tile_cache.dart';
+import 'tile_cache_backend.dart';
 
 /// Friendly name of a tile server host.
 String tileSourceLabel(String host) {
@@ -39,7 +42,7 @@ class OnlineTileCacheTile extends StatefulWidget {
   final bool dayMode;
 
   /// The cache (tests inject one in a temp directory).
-  final TileCache? cache;
+  final TileCacheAdmin? cache;
   const OnlineTileCacheTile({super.key, required this.dayMode, this.cache});
 
   @override
@@ -48,22 +51,21 @@ class OnlineTileCacheTile extends StatefulWidget {
 
 class _OnlineTileCacheTileState extends State<OnlineTileCacheTile> {
   TileCacheStats? _stats;
-  TileCache get _cache => widget.cache ?? TileCache.instance;
+  TileCacheAdmin? get _cache => widget.cache ?? platformTileCacheAdmin();
   Palette get _pal => Palette.of(widget.dayMode);
 
   @override
   void initState() {
     super.initState();
-    _cache.stats().then((s) {
+    _cache?.stats().then((s) {
       if (mounted) setState(() => _stats = s);
     });
   }
 
   Future<void> _open() async {
-    final s = await showDialog<TileCacheStats>(
-      context: context,
-      builder: (_) => _TileCacheDialog(dayMode: widget.dayMode, cache: _cache, initial: _stats),
-    );
+    final c = _cache;
+    if (c == null) return;
+    final s = await showTileCacheDialog(context, dayMode: widget.dayMode, cache: c, initial: _stats);
     if (s != null && mounted) setState(() => _stats = s);
   }
 
@@ -78,11 +80,21 @@ class _OnlineTileCacheTileState extends State<OnlineTileCacheTile> {
       );
 }
 
+/// Opens the cache dialog; returns the last stats (null when closed early).
+/// [inBrowser]: the web planner's wording ("in this browser").
+Future<TileCacheStats?> showTileCacheDialog(BuildContext context,
+        {required bool dayMode, required TileCacheAdmin cache, TileCacheStats? initial, bool inBrowser = false}) =>
+    showDialog<TileCacheStats>(
+      context: context,
+      builder: (_) => _TileCacheDialog(dayMode: dayMode, cache: cache, initial: initial, inBrowser: inBrowser),
+    );
+
 class _TileCacheDialog extends StatefulWidget {
   final bool dayMode;
-  final TileCache cache;
+  final TileCacheAdmin cache;
   final TileCacheStats? initial;
-  const _TileCacheDialog({required this.dayMode, required this.cache, this.initial});
+  final bool inBrowser;
+  const _TileCacheDialog({required this.dayMode, required this.cache, this.initial, this.inBrowser = false});
 
   @override
   State<_TileCacheDialog> createState() => _TileCacheDialogState();
@@ -166,9 +178,9 @@ class _TileCacheDialogState extends State<_TileCacheDialog> {
       title: Text('Online map cache', style: TextStyle(color: _pal.textPrimary)),
       content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(
-            'Tiles of the online maps you view are kept on the phone and shown when there is no '
-            'connection. When full, the tiles unused for the longest time are removed. '
-            'Nothing is downloaded in advance.',
+            'Tiles of the online maps you view are kept ${widget.inBrowser ? 'in this browser' : 'on the phone'} '
+            'and shown when there is no connection. When full, the tiles unused for the longest time are '
+            'removed. Nothing is downloaded in advance.',
             style: small),
         const SizedBox(height: 8),
         for (final mb in TileCacheTuning.capChoicesMb)
@@ -191,6 +203,9 @@ class _TileCacheDialogState extends State<_TileCacheDialog> {
           Text('Usage unavailable.', style: small)
         else ...[
           Text('Used: ${_mb(s.totalBytes)}', style: TextStyle(color: _pal.textSecondary)),
+          if (s.quotaLimitBytes case final int q)
+            Text('Kept below ${_mb(q)}: half of the space the browser still allows this site.',
+                key: const ValueKey('tileCacheQuota'), style: small),
           for (final e in s.sources.entries)
             Text('${tileSourceLabel(e.key)}: ${_mb(e.value.bytes)} · ${e.value.tiles} tiles', style: small),
         ],

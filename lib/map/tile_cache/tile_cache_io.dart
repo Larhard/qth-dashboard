@@ -30,23 +30,18 @@ import '../../config/tuning.dart';
 import 'tile_cache_backend.dart';
 import 'tile_cache_store.dart';
 
-export 'tile_cache_store.dart' show SourceUsage;
+export 'tile_cache_backend.dart' show SourceUsage, TileCacheStats;
 
 /// The platform cache (see `platform_tile_cache.dart`).
 TileCacheBackend? platformTileCache() => TileCache.instance;
 
+/// The same cache for the Settings dialog.
+TileCacheAdmin? platformTileCacheAdmin() => TileCache.instance;
+
 /// Name of flutter_map's built-in cache directory in the app cache directory.
 const legacyCacheDirName = 'fm_cache';
 
-/// Cap, total and per-source usage.
-class TileCacheStats {
-  final int capBytes;
-  final int totalBytes;
-  final Map<String, SourceUsage> sources;
-  const TileCacheStats(this.capBytes, this.totalBytes, this.sources);
-}
-
-class TileCache implements TileCacheBackend {
+class TileCache implements TileCacheBackend, TileCacheAdmin {
   /// The app's cache (paths from path_provider on first use).
   static final TileCache instance = TileCache._(null, null, TileCacheTuning.accessFlushDelay);
 
@@ -70,6 +65,12 @@ class TileCache implements TileCacheBackend {
 
   /// Users holding the cache open.
   int get refs => _refs;
+
+  @override
+  bool get conditionalRequests => true;
+
+  @override
+  bool cachesHost(String host) => true;
 
   @override
   void acquire() => _refs++;
@@ -152,13 +153,13 @@ class TileCache implements TileCacheBackend {
   /// Writes pending read times now.
   Future<void> flush() => _call<void>('flush');
 
-  /// Cap and usage; null when the cache cannot be opened.
+  @override
   Future<TileCacheStats?> stats() => _held(() => _call<TileCacheStats>('stats'));
 
-  /// Sets the cap (0 = off: empties the cache) and trims at once.
+  @override
   Future<TileCacheStats?> setCap(int bytes) => _held(() => _call<TileCacheStats>('setCap', bytes));
 
-  /// Deletes every cached tile.
+  @override
   Future<TileCacheStats?> clear() => _held(() => _call<TileCacheStats>('clear'));
 }
 

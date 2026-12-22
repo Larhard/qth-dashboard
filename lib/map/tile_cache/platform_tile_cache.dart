@@ -1,6 +1,11 @@
-/// The platform's persistent online-tile cache: the phone's SQLite LRU cache
-/// (`tile_cache_io.dart`) or none on the web (the browser's HTTP cache).
-/// Exposes `TileCacheBackend? platformTileCache()`.
+/// The platform's persistent online-tile cache, chosen at compile time:
+///   • `tile_cache_web.dart` — the web planner: IndexedDB (dart:js_interop /
+///     package:web; the web build's default branch);
+///   • `tile_cache_io.dart`  — phone / desktop / tests: SQLite in a worker
+///     isolate.
+/// Exposes `TileCacheBackend? platformTileCache()` (the map's tile providers)
+/// and `TileCacheAdmin? platformTileCacheAdmin()` (Settings / the planner's
+/// "Map tile cache" dialog).
 library;
 
-export 'platform_tile_cache_stub.dart' if (dart.library.io) 'tile_cache_io.dart' show platformTileCache;
+export 'tile_cache_web.dart' if (dart.library.io) 'tile_cache_io.dart' show platformTileCache, platformTileCacheAdmin;

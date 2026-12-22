@@ -16,6 +16,16 @@ class FakeBackend implements TileCacheBackend {
   final puts = <(TileKey, StoredTile?, int)>[]; // key, tile (null = 304), staleAt
   int refs = 0;
 
+  /// Web-like backends: no conditional headers; only some hosts cached.
+  bool conditional = true;
+  bool Function(String host) hosts = _all;
+  static bool _all(String _) => true;
+
+  @override
+  bool get conditionalRequests => conditional;
+  @override
+  bool cachesHost(String host) => hosts(host);
+
   @override
   void acquire() => refs++;
   @override
@@ -156,6 +166,32 @@ void main() {
     final r = await resolve(b, c, timeout: const Duration(milliseconds: 20));
     expect(r!.origin, TileOrigin.stale);
     expect(aborted, isTrue);
+  });
+
+  test('web backend (no conditional requests): a stale tile is re-fetched with a plain GET (no CORS preflight)',
+      () async {
+    final b = FakeBackend()
+      ..conditional = false
+      ..tiles[key] = StoredTile(bytes: png, staleAtMs: nowMs - 1, etag: '"v1"', lastModifiedMs: 0);
+    Map<String, String>? sent;
+    final r = await resolve(b, MockClient((req) async {
+      sent = req.headers;
+      return Response.bytes(png2, 200, headers: fresh);
+    }));
+    expect(sent!.containsKey('If-None-Match'), isFalse);
+    expect(sent!.containsKey('If-Modified-Since'), isFalse);
+    expect(r!.origin, TileOrigin.network);
+    expect(b.tiles[key]!.bytes, png2);
+  });
+
+  test('browser CORS response (Cache-Control only: no Date, no ETag) is still cached, fresh for max-age', () async {
+    final b = FakeBackend();
+    final r = await resolve(b, MockClient((_) async => Response.bytes(png, 200, headers: {'cache-control': 'max-age=86400'})));
+    expect(r!.origin, TileOrigin.network);
+    final t = b.tiles[key]!;
+    final expected = DateTime.now().add(const Duration(seconds: 86400)).millisecondsSinceEpoch;
+    expect((t.staleAtMs - expected).abs(), lessThan(60000));
+    expect(t.etag, isNull);
   });
 
   test('not cached and offline → null (fallback drawing takes over)', () async {

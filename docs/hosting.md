@@ -311,8 +311,12 @@ and asks for **persistent storage** (`navigator.storage.persist()`), then
 downloads with a progress bar and **Cancel** (a cancelled first download leaves
 nothing behind). **Remove offline data** deletes it all again; waypoints,
 activations and settings (localStorage) are not touched. A small pin in the
-toolbar means "offline ready". **Map tiles are never stored** (OpenStreetMap's
-tile usage policy forbids bulk downloads): offline, pick *Tiles → Basemap only*.
+toolbar means "offline ready". **Map tiles are not downloaded** here
+(OpenStreetMap's tile usage policy forbids bulk downloads). The online maps'
+tiles you have *viewed* are kept by the separate map tile cache (menu ⋮ →
+**Map tile cache…**, default 100 MB, least recently used tiles removed first;
+`docs/tile-cache.md`), so a viewed area still shows offline; elsewhere pick
+*Tiles → Basemap only*.
 Groups that are not kept still load from the network when online.
 
 **Limits per browser.**
@@ -337,7 +341,8 @@ Groups that are not kept still load from the network when online.
   Cache Storage cache `qth-offline-v-<version>`, so a file from another deploy
   is never kept. Only then is the service worker `web/qth_sw.js` registered.
 - The worker serves that build's files from its own version's cache
-  (cache-first), and everything else is left alone: map tiles, Overpass,
+  (cache-first), and everything else is left alone: map tiles (the page's
+  own IndexedDB tile cache handles them, `docs/tile-cache.md`), Overpass,
   `/maps/`, `qth_sw.js`, `offline_manifest.json`. Google Fonts files the page
   used are kept too (`qth-offline-ext`). Part A's table cache
   (`qth-ref-tables-*`) is separate and keeps working offline (its keys are the
@@ -524,6 +529,7 @@ curl -sI https://qth.example.org/ | grep -i content-security-policy
 
 | symptom | cause / fix |
 |---|---|
+| Planner: online map tiles blank, console says "Refused to connect … violates … connect-src" | The tile cache loads tiles with `fetch()`, so every tile host must be in the CSP's `connect-src` (not only `img-src`). The shipped `qth.conf` lists OpenStreetMap, OpenTopoMap (`*.tile.opentopomap.org` too) and GUGiK; add any new tile host there and to `TileCacheTuning.webCacheHosts` (after checking it sends `Access-Control-Allow-Origin`). |
 | Planner stays on "Loading QTH Planner…" | Open the browser console. "Refused to … because it violates the Content Security Policy": a build that loads CanvasKit from `www.gstatic.com` (deploy with `--local-canvaskit`, the default of the deploy scripts), or an inline-script hash missing from `script-src` (the deploy script prints the hash to add; edit `web/index.html` → new hash). |
 | Browser console: *Failed to execute 'compile' on 'WebAssembly': Incorrect response MIME type* (`canvaskit.wasm` served as `application/octet-stream`) | The server runs an older `qth.conf`. Since 1.7 the file sets `application/wasm` itself (nginx 1.18 on Ubuntu 22.04 / Debian 11 lacks it in `mime.types`): install the current `qth.conf` (§2.4), `nginx -t`, reload, then hard-refresh the page. If another server (not this nginx) serves the planner, map `.wasm` to `application/wasm` there. |
 | Phone: "No catalogue published at this address yet (HTTP 404)" | Wrong address, or `catalog.json` not uploaded (`ls /home/qth/maps`). |
