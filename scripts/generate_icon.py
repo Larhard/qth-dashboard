@@ -62,8 +62,10 @@ draw.ellipse(ring_box(INNER_R), outline=INNER_RING, width=4)
 for i in range(8):
     if i == 0:
         continue  # North handled separately
-    angle_deg  = i * 45 - 90   # -90° so 0° = up
-    rad        = math.radians(angle_deg)
+    # Compass bearing: 0° = up (N), clockwise. Screen y grows downward, so
+    # the up/down component is -cos. (An earlier version used `i*45 - 90`
+    # with +cos, which put i=0 at West — skipping "North" dropped the W tick.)
+    rad        = math.radians(i * 45)
     sin_a      = math.sin(rad)
     cos_a      = math.cos(rad)
     is_card    = (i % 2 == 0)
@@ -71,9 +73,9 @@ for i in range(8):
     tick_w     = 9 if is_card else 5
     color      = TICK_CARD if is_card else TICK_INTER
     x1 = CX + sin_a * RING_R
-    y1 = CY + cos_a * RING_R
+    y1 = CY - cos_a * RING_R
     x2 = CX + sin_a * (RING_R - tick_len)
-    y2 = CY + cos_a * (RING_R - tick_len)
+    y2 = CY - cos_a * (RING_R - tick_len)
     draw.line([(x1, y1), (x2, y2)], fill=color, width=tick_w)
 
 # ── North indicator: thick red arc on ring + inward pointer ──────────────────
