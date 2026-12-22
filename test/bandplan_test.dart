@@ -400,6 +400,36 @@ void main() {
       expect(find.byKey(const ValueKey('bandplanShowAll')), findsNothing, reason: 'category 1: every band');
     });
 
+    testWidgets('every band row shows its numeric range', (t) async {
+      await pump(t);
+      expect(rowText(t, '20m'), contains('14000–14350 kHz'));
+      expect(rowText(t, '2m'), contains('144–146 MHz'));
+    });
+
+    test('bar boundary labels: numeric, edges always shown, no overlaps, at 360 dp', () {
+      double measure(String s) => s.length * 6.5; // ~11 px tabular figures
+      for (final b in r1.bands) {
+        expect(BandSegmentBarPainter.label(b, b.fromHz), isNot(contains(' ')));
+        final l = BandSegmentBarPainter.layoutLabels(b, 336, measure);
+        final hz = {for (final x in l) x.hz};
+        expect(hz, containsAll([b.fromHz, b.toHz]), reason: b.id);
+        for (final a in l) {
+          expect(a.x, greaterThanOrEqualTo(0));
+          expect(a.x + a.width, lessThanOrEqualTo(336 + 0.01));
+          for (final o in l) {
+            if (identical(a, o) || a.row != o.row) continue;
+            expect(a.x + a.width <= o.x || o.x + o.width <= a.x, isTrue, reason: '${b.id} ${a.hz}/${o.hz}');
+          }
+        }
+        if (b.segments.length >= 3) expect(l.length, greaterThan(3), reason: '${b.id}: inner boundaries labelled');
+      }
+      final m2 = r1.bands.firstWhere((b) => b.id == '2m');
+      expect(BandSegmentBarPainter.label(m2, 144150000), '144.15');
+      expect(BandSegmentBarPainter.label(m2, 144000000), '144');
+      final m20 = r1.bands.firstWhere((b) => b.id == '20m');
+      expect(BandSegmentBarPainter.label(m20, 14070000), '14070');
+    });
+
     testWidgets('category 3 hides other bands behind "Show all bands"', (t) async {
       await pump(t, config: BandplanConfig.defaults.withLicence('iaru_r1', 'pl_kat3'));
       expect(find.byKey(const ValueKey('bandRow_60m')), findsNothing);

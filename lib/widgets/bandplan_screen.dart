@@ -305,12 +305,16 @@ class _BandplanScreenState extends State<BandplanScreen> {
                     style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: dim ?? p.textPrimary)),
               ),
               Expanded(
-                child: Wrap(spacing: 12, runSpacing: 4, children: [
+                child: Wrap(spacing: 12, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
+                  Text('${BandSegmentBarPainter.label(b, b.fromHz)}–${BandSegmentBarPainter.label(b, b.toHz)} ${b.unit}',
+                      key: ValueKey('bandRange_${b.id}'),
+                      style: TextStyle(
+                          fontSize: 13,
+                          color: dim ?? p.textSecondary,
+                          fontFeatures: const [FontFeature.tabularFigures()])),
                   for (final c in quick) _centre(c, p, widget.dayMode, size: 14, color: dim),
                   for (final (i, c) in emg.indexed)
                     _EmcomTag(key: ValueKey('bandQuickEmcom_${b.id}_$i'), text: c.text, dayMode: widget.dayMode),
-                  if (quick.isEmpty && emg.isEmpty)
-                    Text('${_range(b, b.fromHz, b.toHz)} ${b.unit}', style: TextStyle(fontSize: 14, color: p.textDim)),
                   if (!available) Text('not in your licence', style: TextStyle(fontSize: 12, color: p.textFaint)),
                 ]),
               ),
@@ -461,11 +465,12 @@ class _BandDetail extends StatelessWidget {
         if (b.segments.isNotEmpty) ...[
           const SizedBox(height: 8),
           SizedBox(
-            height: 20,
+            height: BandSegmentBarPainter.height,
             width: double.infinity,
             child: CustomPaint(
                 key: ValueKey('bandBar_${b.id}'),
-                painter: BandSegmentBarPainter(band: b, view: view, dayMode: dayMode)),
+                painter: BandSegmentBarPainter(
+                    band: b, view: view, dayMode: dayMode, textStyle: DefaultTextStyle.of(context).style)),
           ),
           const SizedBox(height: 6),
           for (final (i, s) in b.segments.indexed) _segment(p, i, s),
@@ -517,9 +522,54 @@ class BandSegmentBarPainter extends CustomPainter {
   final Band band;
   final BandplanView view;
   final bool dayMode;
-  BandSegmentBarPainter({required this.band, required this.view, required this.dayMode});
+
+  /// The surrounding text style (font family); labels set size and colour.
+  final TextStyle? textStyle;
+  BandSegmentBarPainter({required this.band, required this.view, required this.dayMode, this.textStyle});
 
   static const hatched = {'rep', 'sat', 'bcn', 'x'};
+
+  /// Bar plus [rows] staggered rows of boundary labels underneath.
+  static const barHeight = 20.0;
+  static const labelRow = 15.0;
+  static const rows = 3;
+  static const height = barHeight + 4 + rows * labelRow;
+
+  /// Short boundary label: kHz bands as whole kHz ("14070"), MHz bands with
+  /// only the decimals needed ("144", "144.15", "145.5935").
+  static String label(Band b, int hz) {
+    if (b.unit == 'kHz') return _bare(b, hz);
+    var s = (hz / 1000000).toStringAsFixed(6);
+    s = s.replaceFirst(RegExp(r'0+$'), '');
+    return s.endsWith('.') ? s.substring(0, s.length - 1) : s;
+  }
+
+  /// Boundaries to label (band edges first so they always win) and where:
+  /// each label goes in the first of the [rows] rows where it doesn't overlap
+  /// a label already placed; skipped when neither fits (the segment list
+  /// below the bar has every range).
+  static List<({int hz, double x, int row, double width})> layoutLabels(
+      Band b, double width, double Function(String) measure) {
+    final span = (b.toHz - b.fromHz).toDouble();
+    double xOf(int hz) => (hz - b.fromHz) / span * width;
+    final inner = <int>{for (final s in b.segments) ...[s.fromHz, s.toHz]}..removeAll([b.fromHz, b.toHz]);
+    final order = [b.fromHz, b.toHz, ...inner.toList()..sort()];
+    final placed = <({int hz, double x, int row, double width})>[];
+    const gap = 6.0;
+    for (final hz in order) {
+      final w = measure(label(b, hz));
+      // Centred on the tick, clamped inside the bar.
+      final left = (xOf(hz) - w / 2).clamp(0.0, (width - w).clamp(0.0, double.infinity)).toDouble();
+      for (var row = 0; row < rows; row++) {
+        final clash = placed.any((o) => o.row == row && left < o.x + o.width + gap && o.x < left + w + gap);
+        if (!clash) {
+          placed.add((hz: hz, x: left, row: row, width: w));
+          break;
+        }
+      }
+    }
+    return placed;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -529,28 +579,42 @@ class BandSegmentBarPainter extends CustomPainter {
     final line = Paint()
       ..color = Colors.black
       ..strokeWidth = 1.5;
-    canvas.drawRect(Offset.zero & size, Paint()..color = p.tileBg);
+    final bar = Size(size.width, barHeight);
+    canvas.drawRect(Offset.zero & bar, Paint()..color = p.tileBg);
     for (final s in band.segments) {
       final x0 = (s.fromHz - band.fromHz) / span * size.width;
       final x1 = (s.toHz - band.fromHz) / span * size.width;
-      final r = Rect.fromLTRB(x0, 0, x1 < x0 + 1 ? x0 + 1 : x1, size.height);
+      final r = Rect.fromLTRB(x0, 0, x1 < x0 + 1 ? x0 + 1 : x1, barHeight);
       fill.color = p.bandSegment(s.type).withValues(alpha: view.usable(s) ? 1 : 0.3);
       canvas.drawRect(r, fill);
       if (hatched.contains(s.type) && r.width > 3) {
         canvas.save();
         canvas.clipRect(r);
-        for (var x = r.left - size.height; x < r.right; x += 6) {
-          canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), line);
+        for (var x = r.left - barHeight; x < r.right; x += 6) {
+          canvas.drawLine(Offset(x, barHeight), Offset(x + barHeight, 0), line);
         }
         canvas.restore();
       }
-      canvas.drawLine(Offset(x0, 0), Offset(x0, size.height), line);
+      canvas.drawLine(Offset(x0, 0), Offset(x0, barHeight), line);
     }
     canvas.drawRect(
-        Offset.zero & size,
+        Offset.zero & bar,
         Paint()
           ..color = p.border
           ..style = PaintingStyle.stroke);
+    // Boundary labels with a tick from the bar down to each.
+    final style = (textStyle ?? const TextStyle())
+        .copyWith(fontSize: 11, height: 1.2, color: p.textSecondary, fontFeatures: const [FontFeature.tabularFigures()]);
+    TextPainter tp(String t) => TextPainter(text: TextSpan(text: t, style: style), textDirection: TextDirection.ltr)..layout();
+    final tick = Paint()
+      ..color = p.textDim
+      ..strokeWidth = 1;
+    for (final l in layoutLabels(band, size.width, (t) => tp(t).width)) {
+      final tx = ((l.hz - band.fromHz) / span * size.width).clamp(0.5, size.width - 0.5).toDouble();
+      final top = barHeight + 4 + l.row * labelRow;
+      canvas.drawLine(Offset(tx, barHeight), Offset(tx, barHeight + 3), tick);
+      tp(label(band, l.hz)).paint(canvas, Offset(l.x, top));
+    }
   }
 
   @override
