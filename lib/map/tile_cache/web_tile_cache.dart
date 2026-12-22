@@ -9,9 +9,10 @@
 /// the IndexedDB store runs the same contract in Chrome.
 ///
 /// Threads: everything runs on the page's main thread, but the work there is
-/// small — IndexedDB does its reads / writes off the main thread; a tile costs
-/// one transaction plus handing over its bytes (no copy). Eviction runs in
-/// transactions of [TileCacheTuning.trimChunk] tiles.
+/// small — IndexedDB does its reads / writes off the main thread; the tiles a
+/// zoom / pan step asks for are read in one transaction ([get]), a download
+/// costs one write transaction, and the bytes are handed over without a copy.
+/// Eviction runs in transactions of [TileCacheTuning.trimChunk] tiles.
 ///
 /// Size limit: the user's cap (default 100 MB, same choices as the phone),
 /// and never more than [TileCacheTuning.webQuotaFraction] of the free storage
@@ -244,18 +245,45 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
     await f;
   }
 
+  /// Reads asked for since the last batch; read together in one transaction.
+  final List<(TileKey, Completer<StoredTile?>)> _reads = [];
+
+  /// Read transactions run so far (tests: batching).
+  int readBatches = 0;
+
+  /// The cached tile, or null. Reads asked for in the same event-loop turn
+  /// (flutter_map starts every new tile of a zoom step in one synchronous
+  /// pass) are read in ONE transaction: one transaction per tile queued ~50
+  /// of them in IndexedDB at each zoom step, each waiting ~100 ms (S29,
+  /// docs/tile-cache.md).
   @override
-  Future<StoredTile?> get(TileKey key) async {
-    if (_refs == 0) return null;
-    final s = await _open();
-    if (s == null) return null;
+  Future<StoredTile?> get(TileKey key) {
+    if (_refs == 0) return Future.value(null);
+    final c = Completer<StoredTile?>();
+    _reads.add((key, c));
+    if (_reads.length == 1) scheduleMicrotask(_readBatch);
+    return c.future;
+  }
+
+  Future<void> _readBatch() async {
+    final batch = List.of(_reads);
+    _reads.clear();
+    List<StoredTile?>? got;
     try {
-      final t = await s.get(tileRecordId(key));
-      if (t != null) _mark(key, _now());
-      return t;
+      final s = await _open();
+      if (s != null) {
+        readBatches++;
+        got = await s.getMany([for (final (k, _) in batch) tileRecordId(k)]);
+      }
     } catch (e) {
       _warn(e);
-      return null;
+    }
+    final now = _now();
+    for (var i = 0; i < batch.length; i++) {
+      final (k, c) = batch[i];
+      final t = got?[i];
+      if (t != null) _mark(k, now);
+      c.complete(t);
     }
   }
 

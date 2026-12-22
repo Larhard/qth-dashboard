@@ -205,7 +205,10 @@ tiles of 20 kB):
 
 IndexedDB also keeps the bytes, the LRU index and the counters in one
 transaction and needs no secure context. Each `TileRecordStore` method is one
-transaction; the logic in `WebTileCache` is the phone's: reads only mark
+transaction. Reads are batched (S29): every tile asked for in the same
+event-loop turn (flutter_map starts all new tiles of a zoom or pan step in one
+synchronous pass) is read in ONE `getMany` transaction. The logic in
+`WebTileCache` is otherwise the phone's: reads only mark
 access times in memory (the tile and 4 ancestor levels), written in one
 transaction 5 s after the first unwritten read, before every write and when
 the last map closes; over the cap the least recently used tiles are deleted
@@ -255,11 +258,15 @@ never hold the same tile.
 | Planner, OSM view of 1400×900 px at z12 | 40 tiles requested and stored (fake tile server via CDP, ~140 kB noise tiles: 5.6 MB) |
 | Same view reloaded offline (server down, network off, offline mode on) | the whole map area drawn from the cache 6.3 s after navigation (app start from the service worker included); the same tile coverage of the screen as online |
 | Cap set to 1 MB, a new area viewed | 48 requested, 7 kept, 985 kB ≤ cap |
+| S29: one zoom step from a warm cache (54 tiles of ~18 kB, page reloaded) | per-tile transactions: 54 queued, the last done after 96–138 ms; batched: 1 transaction, 18–20 ms |
+| S29: the same with ~120 kB tiles (OpenTopoMap-like) | 622 ms → 485 ms (Chrome stores values over 64 kB as blobs) |
+| S29: cold zoom step (all misses, before the downloads) | 159–170 ms → 68–82 ms until the downloads can start |
 
 **Thread.** Everything runs on the page's main thread, but the work there is
-small: IndexedDB reads and writes run in the browser's storage process; per
-tile the page does one transaction's callbacks and takes the bytes without a
-copy (dart2js). Eviction of 512 tiles is one transaction.
+small: IndexedDB reads and writes run in the browser's storage process; a
+zoom / pan step's reads are one transaction, a download one write transaction,
+and the page takes the bytes without a copy (dart2js). Eviction of 512 tiles is
+one transaction.
 
 ## Measured costs
 

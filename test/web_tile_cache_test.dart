@@ -70,6 +70,37 @@ void main() {
       expect(store.debugAccess('tile.openstreetmap.org/10/8/8'), 6000);
     });
 
+    test('S29: the tiles asked for in one pass are read in ONE transaction', () async {
+      final c = make();
+      c.acquire();
+      for (var x = 0; x < 4; x++) {
+        c.put(k(12, x, 7), staleAtMs: 99, bytes: blob(10 + x));
+      }
+      await c.idle();
+      final before = store.transactions;
+      // A zoom step: flutter_map starts every new tile synchronously.
+      final keys = [for (var x = 0; x < 6; x++) k(12, x, 7)];
+      final got = await Future.wait([for (final key in keys) c.get(key)]);
+      expect(store.transactions - before, 1, reason: 'one getMany, not one transaction per tile');
+      expect(c.readBatches, 1);
+      expect([for (final t in got) t?.bytes.length], [10, 11, 12, 13, null, null]);
+      expect(c.pendingAccessCount, greaterThan(0), reason: 'hits still mark the LRU order');
+
+      // Reads in separate turns still work, one transaction each.
+      expect((await c.get(k(12, 1, 7)))?.bytes.length, 11);
+      expect(await c.get(k(12, 9, 9)), isNull);
+      expect(c.readBatches, 3);
+    });
+
+    test('S29: a failed batch read answers null for every tile (network then), no throw', () async {
+      final failing = _FailingReads();
+      final c = WebTileCache(openStore: () async => failing, flushDelay: const Duration(hours: 1));
+      c.acquire();
+      final got = await Future.wait([c.get(k(1, 0, 0)), c.get(k(1, 1, 0))]);
+      expect(got, [null, null]);
+      expect(c.pendingAccessCount, 0);
+    });
+
     test('the store is opened once; an open failure means no cache (no throw)', () async {
       final c = make();
       c.acquire();
@@ -284,4 +315,10 @@ void main() {
     expect(find.text('Used: 0 MB'), findsOneWidget);
     expect(store.debugScanBytes, 0);
   });
+}
+
+/// A store whose batch reads fail (e.g. the database was closed by another tab).
+class _FailingReads extends FakeTileRecordStore {
+  @override
+  Future<List<StoredTile?>> getMany(List<String> ids) => Future.error(StateError('InvalidStateError: fake'));
 }
