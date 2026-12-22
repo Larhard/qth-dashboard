@@ -196,7 +196,9 @@ void main() {
       File('$cache/fetch_playgrounds.lock').deleteSync();
       expect((await Process.run('dart', ['tool/fetch_playgrounds.dart', '--nope'], runInShell: true)).exitCode, 2);
       expect((await run(['--min-free-disk', 'lots'])).exitCode, 2);
-    });
+      // Three tool processes (each compiles the script): like its neighbours,
+      // the default 30 s is too short on a loaded machine.
+    }, timeout: const Timeout(Duration(minutes: 3)));
 
     test('free-space probe (QTH_FAKE_FREE_BYTES): short → exit 2, catalogue untouched; unknown → proceeds', () async {
       final before = File('$pub/catalog.json').readAsBytesSync();
