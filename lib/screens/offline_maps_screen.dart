@@ -21,8 +21,11 @@ export '../services/poi_pack_updater.dart' show poiPackStateFor, poiPackCoveredB
 /// aerial photo of an area, and import from a file. Reached from Settings and from the map's layer menu
 /// (which passes the visible area as [viewBounds]).
 ///
-/// Network only on an explicit tap (Refresh catalogue / Download / Resume).
-/// Big downloads ask first ("Download 812 MB? Wi-Fi recommended").
+/// Network only on an explicit tap (Refresh catalogue / Download / Queue /
+/// Resume / Retry). Big downloads ask first ("Download 812 MB? Wi-Fi
+/// recommended"). While a download runs or is paused, the download buttons
+/// say "Queue": the job waits in the "Downloads" list and starts when the
+/// one before it is installed ([MapDownloadService.enqueue]).
 class OfflineMapsScreen extends StatefulWidget {
   final bool dayMode;
 
@@ -73,6 +76,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _dl.restore();
     _dl.status.addListener(_refresh);
+    _dl.queue.addListener(_refresh);
     _svc.revision.addListener(_refresh);
     _packs.revision.addListener(_refresh);
     _svc.ensureLoaded().then((_) => _refresh());
@@ -107,6 +111,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   @override
   void dispose() {
     _dl.status.removeListener(_refresh);
+    _dl.queue.removeListener(_refresh);
     _svc.revision.removeListener(_refresh);
     _packs.revision.removeListener(_refresh);
     _scroll.dispose();
@@ -174,6 +179,49 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     }
   }
 
+  /// Adds a download (starts it, or queues it while another runs / is
+  /// paused); says when it is already listed or installed; reports the
+  /// outcome when the job settles — on the messenger captured now, so it
+  /// still shows after the user left this screen.
+  Future<void> _enqueue(DownloadJob Function() make) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final job = make();
+      switch (_dl.duplicateOf(job)) {
+        case DownloadDuplicate.active:
+        case DownloadDuplicate.queued:
+          _snackTo(messenger, '"${job.name}" is already in the download list.');
+          return;
+        case DownloadDuplicate.installed:
+          if (!await _confirm('Already installed', '"${job.name}" is already installed. Download it again?',
+                  'Download') ||
+              !mounted) {
+            return;
+          }
+        case DownloadDuplicate.none:
+          break;
+      }
+      final r = await _dl.enqueue(job);
+      if (r.warning != null) {
+        _snackTo(messenger, r.warning!);
+      } else if (r.queued) {
+        _snackTo(messenger, 'Queued: ${job.name} (number ${r.position} in the list)');
+      }
+      _report(messenger, await r.result);
+    } on MapDownloadException catch (e) {
+      _snackTo(messenger, e.message);
+    } catch (e) {
+      _snackTo(messenger, 'Download failed — $e');
+    }
+  }
+
+  void _report(ScaffoldMessengerState m, DownloadOutcome o) {
+    final i = o.installed;
+    if (i is OfflineMapInfo) _snackTo(m, 'Offline map installed: ${i.name}');
+    if (i is InstalledPoiPack) _snackTo(m, 'POI pack installed: ${o.job?.name ?? i.id}');
+    if (o.error != null) _snackTo(m, '${o.job?.name ?? 'Download'}: ${o.error}');
+  }
+
   // ── Catalogue ───────────────────────────────────────────────────────────────
 
   Future<void> _fetchCatalog() async {
@@ -193,24 +241,26 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
 
   Future<void> _downloadRegion(MapCatalogRegion r) async {
     final size = formatMapBytes(r.downloadBytes);
+    final verb = _dl.queues ? 'Queue' : 'Download';
     if (r.downloadBytes > MapDownloadTuning.confirmAboveBytes &&
-        !await _confirm('Download $size?', '${r.name}\n\nWi-Fi recommended. The download can be paused '
-            'and resumed; keep the app open while it runs.', 'Download')) {
+        !await _confirm('$verb $size?', '${r.name}\n\nWi-Fi recommended. The download can be paused '
+            'and resumed; keep the app open while it runs.', verb)) {
       return;
     }
     if (!mounted) return;
-    await _run(() => _dl.startRegion(r));
+    await _enqueue(() => _dl.regionJob(r));
   }
 
   Future<void> _downloadPack(MapCatalogPoiPack p) async {
     final size = formatMapBytes(p.downloadBytes);
+    final verb = _dl.queues ? 'Queue' : 'Download';
     if (p.downloadBytes > MapDownloadTuning.confirmAboveBytes &&
-        !await _confirm('Download $size?', '${p.name}\n\nWi-Fi recommended.', 'Download')) {
+        !await _confirm('$verb $size?', '${p.name}\n\nWi-Fi recommended.', verb)) {
       return;
     }
     if (!mounted) return;
     // An update keeps the installed version in use until the new file is verified.
-    await _run(() => _dl.startPoiPack(p));
+    await _enqueue(() => _dl.poiPackJob(p));
   }
 
   Future<void> _removePack(PoiCategory cat, String id, String name, {required bool replacesBuiltIn}) async {
@@ -253,29 +303,30 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
       context: context,
       builder: (_) => _TextDialog(
         pal: _pal,
-        title: 'Download from link',
+        title: _dl.queues ? 'Queue from link' : 'Download from link',
         hint: 'A raster .mbtiles file (PNG / JPEG / WebP tiles). The size is known once the download '
             'starts. Wi-Fi recommended.',
         fields: const ['https://… .mbtiles', 'SHA-256 (optional)'],
         initial: const ['', ''],
-        action: 'Download',
+        action: _dl.queues ? 'Queue' : 'Download',
       ),
     );
     if (v == null || !mounted) return;
-    await _run(() => _dl.startLink(v[0], sha256: v[1]));
+    await _enqueue(() => _dl.linkJob(v[0], sha256: v[1]));
   }
 
   // ── Aerial photo ────────────────────────────────────────────────────────────
 
   Future<void> _downloadOrtho(OrthoPlan plan) async {
+    final verb = _dl.queues ? 'Queue' : 'Download';
     if (!await _confirm(
-        'Download ${_n(plan.tileCount)} tiles (~${formatMapBytes(plan.estimatedBytes)})?',
+        '$verb ${_n(plan.tileCount)} tiles (~${formatMapBytes(plan.estimatedBytes)})?',
         'Aerial photo of the shown area, zoom ${plan.minZoom}–${plan.maxZoom}, from Geoportal.gov.pl '
             '(GUGiK). Wi-Fi recommended; keep the app open while it runs.',
-        'Download') || !mounted) {
+        verb) || !mounted) {
       return;
     }
-    await _run(() => _dl.startOrtho(plan));
+    await _enqueue(() => _dl.orthoJob(plan));
   }
 
   // ── Installed ───────────────────────────────────────────────────────────────
@@ -374,24 +425,57 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     ];
   }
 
+  String _amount(DownloadJob job, int done, int total) {
+    if (job.kind == JobKind.ortho) return '${_n(done)} of ${_n(total)} tiles';
+    final t = total > 0 ? ' of ${formatMapBytes(total)}' : '';
+    return '${formatMapBytes(done)}$t';
+  }
+
+  static String _eta(int remaining, double bps) {
+    final s = (remaining / bps).round();
+    if (s < 60) return '${s}s left';
+    if (s < 3600) return '${(s / 60).round()} min left';
+    final h = s ~/ 3600;
+    return '$h h ${((s % 3600) / 60).round()} min left';
+  }
+
+  Widget _box(Widget child, {Key? key}) => Padding(
+        key: key,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+            color: _pal.tileBg,
+            border: Border.all(color: _pal.border),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Padding(padding: const EdgeInsets.fromLTRB(12, 10, 4, 6), child: child),
+        ),
+      );
+
+  Widget _textButton(String label, VoidCallback? onPressed, {bool primary = false}) => TextButton(
+      onPressed: onPressed,
+      style: TextButton.styleFrom(overlayColor: _pal.rippleMuted),
+      child: Text(label,
+          style: TextStyle(
+              color: onPressed == null ? _pal.textFaint : (primary ? _pal.textPrimary : _pal.textSecondary))));
+
+  /// The active (or paused / failed) download.
   Widget? _statusCard() {
     final s = _dl.status.value;
     final job = s.job;
     if (job == null) return null;
-    final ortho = job.kind == JobKind.ortho;
-    String amount() {
-      if (ortho) return '${_n(s.done)} of ${_n(s.total)} tiles';
-      final total = s.total > 0 ? ' of ${formatMapBytes(s.total)}' : '';
-      return '${formatMapBytes(s.done)}$total';
-    }
-
+    final waiting = _dl.queue.value.where((q) => q.state == QueueState.waiting).length;
+    final eta = job.kind != JobKind.ortho && s.bytesPerSec > 0 && s.total > s.done
+        ? ' · ${_eta(s.total - s.done, s.bytesPerSec)}'
+        : '';
     final line = switch (s.phase) {
       DownloadPhase.downloading =>
-        '${amount()}${s.bytesPerSec > 0 ? ' · ${formatMapBytes(s.bytesPerSec.round())}/s' : ''}',
+        '${_amount(job, s.done, s.total)}${s.bytesPerSec > 0 ? ' · ${formatMapBytes(s.bytesPerSec.round())}/s' : ''}$eta',
       DownloadPhase.verifying => 'Checking the file (SHA-256)…',
       DownloadPhase.installing => 'Installing…',
-      DownloadPhase.paused => 'Paused · ${amount()}',
-      DownloadPhase.failed => s.error ?? 'Failed',
+      DownloadPhase.paused => 'Paused · ${_amount(job, s.done, s.total)}'
+          '${waiting > 0 ? '\nResume to continue — $waiting more waiting' : ''}',
+      DownloadPhase.failed => 'Failed: ${s.error ?? 'unknown error'}',
       DownloadPhase.done => 'Installed',
       DownloadPhase.idle => '',
     };
@@ -399,60 +483,116 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     // Checking / installing can't be stopped half-way (the file is being
     // hashed or moved): Pause / Cancel are disabled, not silently ignored.
     final locked = s.phase == DownloadPhase.verifying || s.phase == DownloadPhase.installing;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: _pal.tileBg,
-          border: Border.all(color: _pal.border),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(12, 10, 4, 6),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(job.name, style: TextStyle(color: _pal.textPrimary, fontWeight: FontWeight.w600)),
-            if (s.phase != DownloadPhase.done && s.phase != DownloadPhase.failed)
-              _progressBar(s.phase == DownloadPhase.downloading || s.phase == DownloadPhase.paused ? s.fraction : null),
-            Text(line, style: _sub),
-            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
-              if (running)
-                TextButton(
-                    onPressed: locked ? null : _dl.pause,
-                    child: Text('Pause', style: TextStyle(color: locked ? _pal.textFaint : _pal.textSecondary)))
-              else if (s.resumable)
-                TextButton(
-                    onPressed: () => _run(_dl.resume),
-                    child: Text('Resume', style: TextStyle(color: _pal.textPrimary))),
-              if (s.phase != DownloadPhase.done)
-                TextButton(
-                  onPressed: locked
-                      ? null
-                      : () async {
-                          if (await _confirm(
-                              'Cancel the download?', 'The partly downloaded data is deleted.', 'Delete')) {
-                            await _dl.cancel();
-                          }
-                        },
-                  child: Text('Cancel', style: TextStyle(color: locked ? _pal.textFaint : _pal.textDim)),
-                )
-              else
-                TextButton(
-                    onPressed: () => _dl.cancel(), child: Text('OK', style: TextStyle(color: _pal.textDim))),
-            ]),
-          ]),
-        ),
-      ),
+    final finished = s.phase == DownloadPhase.done || (s.phase == DownloadPhase.failed && !s.retryable);
+    return _box(
+      key: const ValueKey('downloadActive'),
+      Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(job.name, style: TextStyle(color: _pal.textPrimary, fontWeight: FontWeight.w600)),
+        if (s.phase != DownloadPhase.done && s.phase != DownloadPhase.failed)
+          _progressBar(s.phase == DownloadPhase.downloading || s.phase == DownloadPhase.paused ? s.fraction : null),
+        Text(line, style: _sub),
+        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          if (running)
+            _textButton('Pause', locked ? null : _dl.pause)
+          else if (s.resumable)
+            _textButton(s.phase == DownloadPhase.failed ? 'Retry' : 'Resume', () => _run(_dl.resume), primary: true),
+          if (!finished)
+            _textButton(
+              'Cancel',
+              locked
+                  ? null
+                  : () async {
+                      if (await _confirm(
+                          'Cancel the download?', 'The partly downloaded data is deleted.', 'Delete')) {
+                        await _dl.cancel();
+                      }
+                    },
+            )
+          else
+            _textButton('OK', _dl.dismissFinished),
+        ]),
+      ]),
     );
   }
 
-  bool get _jobPending {
-    final s = _dl.status.value;
-    return s.job != null && s.phase != DownloadPhase.done;
+  /// Waiting and failed entries of the download list.
+  List<Widget> _queueRows() {
+    final q = _dl.queue.value;
+    var pos = 0;
+    return [
+      for (final e in q)
+        _box(
+          key: ValueKey('downloadQueued_${e.job.key}'),
+          Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(e.job.name, style: TextStyle(color: _pal.textPrimary, fontWeight: FontWeight.w600)),
+            Text(
+                e.state == QueueState.waiting
+                    ? 'Waiting (${++pos} in line)${_jobSize(e.job)}'
+                    : 'Failed: ${e.error ?? 'unknown error'}',
+                style: _sub),
+            Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+              if (e.state == QueueState.failed && e.retryable)
+                _textButton('Retry', () => _retry(e), primary: true),
+              _textButton('Remove', () => _removeQueued(e)),
+            ]),
+          ]),
+        ),
+    ];
+  }
+
+  String _jobSize(DownloadJob j) {
+    if (j.kind == JobKind.ortho) return ' · about ${formatMapBytes(j.bytes)}';
+    return j.bytes > 0 ? ' · ${formatMapBytes(j.bytes)}' : ' · size known once it starts';
+  }
+
+  Future<void> _retry(QueuedDownload e) async {
+    final messenger = ScaffoldMessenger.of(context);
+    final willQueue = _dl.queues;
+    final f = _dl.retry(e.job.key);
+    if (willQueue) _snackTo(messenger, 'Queued again: ${e.job.name}');
+    _report(messenger, await f);
+  }
+
+  Future<void> _removeQueued(QueuedDownload e) async {
+    if (e.started &&
+        !await _confirm('Remove the download?', '"${e.job.name}" — the partly downloaded data is deleted.',
+            'Remove')) {
+      return;
+    }
+    await _dl.remove(e.job.key);
+  }
+
+  List<Widget> _downloadsSection() {
+    final card = _statusCard();
+    final rows = _queueRows();
+    if (card == null && rows.isEmpty) return const [];
+    return [
+      _section('Downloads', 'One at a time, in the order queued; each installed map becomes the shown one. '
+          'Keep the app open while they run.'),
+      if (card != null) card,
+      ...rows,
+    ];
+  }
+
+  /// Whether [job] is active or in the download list (its button is then off).
+  bool _listed(DownloadJob job) => _dl.listedAs(job) != DownloadDuplicate.none;
+
+  /// Download icon button: "Download", "Queue" while another runs, or off
+  /// ("In the download list") when this job is already listed.
+  Widget _dlIcon(DownloadJob job, String tip, IconData icon, VoidCallback onPressed, {Key? key}) {
+    final listed = _listed(job);
+    final queue = _dl.queues;
+    return IconButton(
+      key: key,
+      tooltip: listed ? 'In the download list' : (queue ? 'Queue' : tip),
+      icon: Icon(listed ? Icons.downloading : (queue ? Icons.playlist_add : icon),
+          color: listed ? _pal.textFaint : _pal.textSecondary),
+      onPressed: listed ? null : onPressed,
+    );
   }
 
   List<Widget> _catalogSection() {
     final c = _catalog;
-    final busy = _jobPending;
     return [
       _section('Download — catalogue',
           'Region maps prepared for this app (OpenStreetMap-based). ${_dl.customCatalogUrl == null ? '' : 'Custom catalogue: ${_dl.catalogUrl}'}'),
@@ -475,11 +615,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
                 ].join('\n'),
                 style: _sub),
             isThreeLine: r.description.isNotEmpty,
-            trailing: IconButton(
-              tooltip: 'Download',
-              icon: Icon(Icons.download, color: busy ? _pal.textFaint : _pal.textSecondary),
-              onPressed: busy ? null : () => _downloadRegion(r),
-            ),
+            trailing: _dlIcon(_dl.regionJob(r), 'Download', Icons.download, () => _downloadRegion(r),
+                key: ValueKey('regionDownload_${r.id}')),
           ),
       Row(children: [
         Expanded(child: _button(c == null ? 'Load catalogue' : 'Refresh', Icons.sync, _catalogBusy ? null : _fetchCatalog)),
@@ -500,7 +637,6 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   /// remove. Checking for updates = refreshing the catalogue (explicit tap).
   List<Widget> _poiPackSection() {
     final c = _catalog;
-    final busy = _jobPending;
     final entries = c?.poiPacks ?? const <MapCatalogPoiPack>[];
     final listed = {for (final e in entries) e.id};
     final orphans = <(PoiCategory, InstalledPoiPack)>[
@@ -547,10 +683,11 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
         isThreeLine: true,
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           if (state == PoiPackState.notInstalled)
-            iconButton('poiPackDownload_${e.id}', 'Download', Icons.download, busy ? null : () => _downloadPack(e)),
+            _dlIcon(_dl.poiPackJob(e), 'Download', Icons.download, () => _downloadPack(e),
+                key: ValueKey('poiPackDownload_${e.id}')),
           if (state == PoiPackState.updateAvailable)
-            iconButton('poiPackUpdate_${e.id}', 'Update', Icons.system_update_alt,
-                busy ? null : () => _downloadPack(e)),
+            _dlIcon(_dl.poiPackJob(e), 'Update', Icons.system_update_alt, () => _downloadPack(e),
+                key: ValueKey('poiPackUpdate_${e.id}')),
           if (canRemove)
             // Disabled while this pack's own download / update runs (the job
             // would re-install it a moment later).
@@ -638,14 +775,14 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
             ),
           ]),
         ),
-      _button('Download aerial photo', Icons.satellite_alt_outlined,
-          plan == null || plan.overCap || _jobPending ? null : () => _downloadOrtho(plan)),
+      _button(_dl.queues ? 'Queue aerial photo' : 'Download aerial photo',
+          _dl.queues ? Icons.playlist_add : Icons.satellite_alt_outlined,
+          plan == null || plan.overCap ? null : () => _downloadOrtho(plan)),
     ];
   }
 
   @override
   Widget build(BuildContext context) {
-    final card = _statusCard();
     return Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
@@ -662,14 +799,15 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
               'Raster maps drawn under waypoints and POIs; the selected one is the map\'s "Offline map file" '
               'layer. They work without network.'),
           ..._installed(),
-          if (card != null) card,
+          ..._downloadsSection(),
           Divider(color: _pal.divider, height: 32),
           ..._catalogSection(),
           Divider(color: _pal.divider, height: 32),
           ..._poiPackSection(),
           Divider(color: _pal.divider, height: 32),
           _section('Download — from a link', 'Any http(s) link to a raster .mbtiles file.'),
-          _button('Download from link…', Icons.link, _jobPending ? null : _downloadLink),
+          _button(_dl.queues ? 'Queue from link…' : 'Download from link…', _dl.queues ? Icons.playlist_add : Icons.link,
+              _downloadLink),
           Divider(color: _pal.divider, height: 32),
           ..._orthoSection(),
           Divider(color: _pal.divider, height: 32),

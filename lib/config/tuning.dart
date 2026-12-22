@@ -322,6 +322,10 @@ abstract final class MapDownloadTuning {
 
   /// Attempts per tile before the download pauses with an error.
   static const int orthoRetries = 3;
+
+  /// Most entries in the offline-download list (waiting + failed), besides
+  /// the active download. Downloads run one at a time, in order.
+  static const int maxQueued = 20;
 }
 
 /// Playgrounds (OSM leisure=playground): bundled world table, downloadable

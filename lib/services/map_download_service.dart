@@ -21,9 +21,11 @@ import 'ortho_downloader.dart';
 import 'reference_service.dart';
 
 /// Downloads offline maps on the phone — ONLY on an explicit tap (catalogue
-/// refresh, Download, Resume). PHONE-ONLY (dart:io, sqlite via the installer).
+/// refresh, Download / Queue, Resume, Retry). PHONE-ONLY (dart:io, sqlite via
+/// the installer).
 ///
-/// Four sources, one pipeline, one download at a time:
+/// Four sources, one pipeline, one download at a time; more can wait in a
+/// persisted FIFO queue ([enqueue], [queue]):
 /// • catalogue region ([startRegion]) — parts in order, each into
 ///   `<job>.part<i>` with HTTP Range resume, SHA-256 checked, appended to
 ///   `<job>.mbtiles.tmp` (streamed) and deleted at once, so peak storage is the
@@ -38,6 +40,17 @@ import 'reference_service.dart';
 ///
 /// The job is persisted (GetStorage `map_download_job`) after every completed
 /// part, so after an interruption or an app restart the screen offers Resume.
+///
+/// Queue (S23): jobs the user queued while another one runs or is paused wait
+/// in [queue] (GetStorage `map_download_queue`). When the active job is
+/// installed (or cancelled while running) the next waiting one starts at
+/// once; installs therefore happen in completion order and the last installed
+/// map becomes the active map ([OfflineMapService.installFromFile]). A job that
+/// fails while others wait is parked in [queue] as failed (files kept, Retry /
+/// Remove) and the next one starts. Pause stops the whole queue. Nothing
+/// starts on app start: [restore] shows the persisted job as paused (or the
+/// first waiting job, when none was active) and the user's Resume continues
+/// the queue the user built.
 ///
 /// Background behaviour (decision, v1): the download runs in the app's Dart
 /// isolate while the app is in the foreground. MainActivity already keeps the
@@ -58,7 +71,9 @@ class MapDownloadService {
     PoiPackInstaller? poiInstaller,
     Future<int?> Function(String path)? freeBytes,
     GetStorage? store,
-  })  : _httpFactory = httpFactory ?? IoDownloadHttp.new,
+    Iterable<String> Function()? installedMapFiles,
+  })  : _installedMapFiles = installedMapFiles ?? _defaultInstalledFiles,
+        _httpFactory = httpFactory ?? IoDownloadHttp.new,
         _workDir = workDir ?? _defaultWorkDir,
         _install = installer ?? _defaultInstall,
         _installPoi = poiInstaller ?? _defaultInstallPoi,
@@ -73,13 +88,26 @@ class MapDownloadService {
   final PoiPackInstaller _installPoi;
   final Future<int?> Function(String path) _freeBytes;
   final GetStorage? _storeOverride;
+  final Iterable<String> Function() _installedMapFiles;
   GetStorage get _store => _storeOverride ?? GetStorage();
 
   static const jobKey = 'map_download_job';
+  static const queueKey = 'map_download_queue';
+
+  /// Installed downloads: identity ([installedIdentity]) → installed file name.
+  static const installedKey = 'map_download_installed';
   static const customCatalogKey = 'map_catalog_url';
   static const catalogCacheKey = 'map_catalog_cache';
 
   final status = ValueNotifier<DownloadStatus>(const DownloadStatus.idle());
+
+  /// Jobs waiting for the active one, and jobs that failed while others
+  /// waited (FIFO; the active job is never in here). Read via [restore] first.
+  final queue = ValueNotifier<List<QueuedDownload>>(const []);
+  bool _queueLoaded = false;
+
+  /// Completers of [enqueue] / [retry] results, by job key (not persisted).
+  final _waiters = <String, Completer<DownloadOutcome>>{};
 
   bool _running = false;
   bool _cancelRequested = false;
@@ -157,20 +185,74 @@ class MapDownloadService {
 
   // ── Jobs ────────────────────────────────────────────────────────────────────
 
-  /// Reads a persisted job (after an app restart) into [status] as paused.
+  /// Reads a persisted job (after an app restart) into [status] as paused,
+  /// and the persisted [queue]. Never starts anything: with no active job the
+  /// first waiting one is shown as paused (Resume starts it and the rest).
   void restore() {
-    if (_running || status.value.job != null) return;
-    final raw = _store.read<Map>(jobKey);
-    if (raw == null) return;
-    try {
-      final job = DownloadJob.fromJson(Map<String, dynamic>.from(raw));
-      status.value = DownloadStatus(job: job, phase: DownloadPhase.paused, done: job.doneHint, total: job.totalHint);
-    } catch (_) {
-      _store.remove(jobKey);
+    _restoreActive();
+    // A crash between "next job persisted as active" and "removed from the
+    // queue" leaves it in both: the active copy wins.
+    final active = status.value.job;
+    if (active != null && queue.value.any((q) => q.job.key == active.key)) {
+      _setQueue([for (final q in queue.value) if (q.job.key != active.key) q]);
+    }
+    if (!_running && status.value.job == null) _promoteNextPaused();
+  }
+
+  /// Loads the queue and the persisted active job (as paused), no promotion.
+  void _restoreActive() {
+    _loadQueue();
+    if (!_running && status.value.job == null) {
+      final raw = _store.read<Map>(jobKey);
+      if (raw != null) {
+        try {
+          final job = DownloadJob.fromJson(Map<String, dynamic>.from(raw));
+          status.value =
+              DownloadStatus(job: job, phase: DownloadPhase.paused, done: job.doneHint, total: job.totalHint);
+        } catch (_) {
+          _store.remove(jobKey);
+        }
+      }
     }
   }
 
-  DownloadJob _regionJob(MapCatalogRegion r) => DownloadJob(
+  void _loadQueue() {
+    if (_queueLoaded) return;
+    _queueLoaded = true;
+    final raw = _store.read<List>(queueKey);
+    if (raw == null) return;
+    final out = <QueuedDownload>[];
+    for (final e in raw) {
+      try {
+        out.add(QueuedDownload.fromJson(Map<String, dynamic>.from(e as Map)));
+      } catch (_) {} // a corrupt entry is dropped, the rest kept
+    }
+    queue.value = List.unmodifiable(out);
+    if (out.length != raw.length) _persistQueue();
+  }
+
+  void _setQueue(List<QueuedDownload> q) {
+    queue.value = List.unmodifiable(q);
+    _persistQueue();
+  }
+
+  void _persistQueue() {
+    final q = queue.value;
+    unawaited(q.isEmpty ? _store.remove(queueKey) : _store.write(queueKey, [for (final e in q) e.toJson()]));
+  }
+
+  /// Shows the first waiting job as the paused active job (nothing starts).
+  void _promoteNextPaused() {
+    final i = queue.value.indexWhere((q) => q.state == QueueState.waiting);
+    if (i < 0) return;
+    final job = queue.value[i].job;
+    unawaited(_store.write(jobKey, job.toJson()));
+    _setQueue([...queue.value]..removeAt(i));
+    status.value = DownloadStatus(job: job, phase: DownloadPhase.paused, done: job.doneHint, total: job.totalHint);
+  }
+
+  /// The job for a catalogue region (for [enqueue] / [duplicateOf]).
+  DownloadJob regionJob(MapCatalogRegion r) => DownloadJob(
         kind: JobKind.region,
         key: 'region_${_safe(r.id)}',
         name: r.name,
@@ -184,15 +266,8 @@ class MapDownloadService {
         updated: r.updated,
       );
 
-  /// Downloads a catalogue region (see the class doc). Returns the installed map.
-  Future<OfflineMapInfo?> startRegion(MapCatalogRegion r) async => await _start(_regionJob(r)) as OfflineMapInfo?;
-
-  /// Downloads a POI pack (catalogue entry of kind "poi") through the same
-  /// verified, resumable pipeline, then hands the file to
-  /// `ReferenceService.installPack` — which keeps the previously installed
-  /// version of the pack in use until the new file has been validated, then
-  /// swaps it atomically. Returns the installed pack (null when paused).
-  Future<InstalledPoiPack?> startPoiPack(MapCatalogPoiPack p) async => await _start(DownloadJob(
+  /// The job for a POI pack (catalogue entry of kind "poi").
+  DownloadJob poiPackJob(MapCatalogPoiPack p) => DownloadJob(
         kind: JobKind.poi,
         key: 'poi_${_safe(p.id)}',
         name: p.name,
@@ -203,37 +278,40 @@ class MapDownloadService {
         regionId: p.id,
         updated: p.updated,
         category: p.category,
-      )) as InstalledPoiPack?;
+      );
 
-  /// Downloads any .mbtiles from [url]; [sha256] (64 hex digits) optional.
-  Future<OfflineMapInfo?> startLink(String url, {String? sha256}) async {
+  /// The job for any .mbtiles at [url]; [sha256] (64 hex digits) optional.
+  /// Throws [MapDownloadException] for a bad link / hash.
+  DownloadJob linkJob(String url, {String? sha256}) {
     final u = url.trim();
     if (!isHttpUrl(u)) throw const MapDownloadException('Enter an http(s):// link to a .mbtiles file.');
     final sha = sha256?.trim().toLowerCase() ?? '';
     if (sha.isNotEmpty && !RegExp(r'^[0-9a-f]{64}$').hasMatch(sha)) {
       throw const MapDownloadException('The SHA-256 must be 64 hexadecimal digits (or left empty).');
     }
-    return await _start(DownloadJob(
+    return DownloadJob(
       kind: JobKind.link,
-      key: 'link_${DateTime.now().millisecondsSinceEpoch}',
+      key: 'link_${_uniqueStamp()}',
       name: linkDisplayName(u),
       parts: [MapCatalogPart(url: u, bytes: 0, sha256: sha)],
       sha256: sha,
       bytes: 0,
       attribution: '',
-    )) as OfflineMapInfo?;
+    );
   }
 
-  /// Downloads the GUGiK aerial photo for [plan] (refused over the tile cap).
-  Future<OfflineMapInfo?> startOrtho(OrthoPlan plan) async {
+  /// The job for the GUGiK aerial photo of [plan] (refused over the tile cap).
+  DownloadJob orthoJob(OrthoPlan plan) {
     if (plan.overCap) {
       throw MapDownloadException('Area too large: ${plan.tileCount} tiles '
           '(limit ${MapDownloadTuning.orthoMaxTiles}). Zoom in or lower the max zoom.');
     }
-    return await _start(DownloadJob(
+    final b = plan.bounds;
+    return DownloadJob(
       kind: JobKind.ortho,
-      key: 'ortho_${DateTime.now().millisecondsSinceEpoch}',
-      name: 'Aerial photo (GUGiK)',
+      key: 'ortho_${_uniqueStamp()}',
+      // The area in the name tells queued aerial downloads apart.
+      name: 'Aerial photo ${b.south.toStringAsFixed(2)}N ${b.west.toStringAsFixed(2)}E · zoom ${plan.maxZoom}',
       parts: const [],
       sha256: '',
       bytes: plan.estimatedBytes,
@@ -241,16 +319,289 @@ class MapDownloadService {
       bounds: plan.bounds,
       minZoom: plan.minZoom,
       maxZoom: plan.maxZoom,
-    )) as OfflineMapInfo?;
+    );
   }
 
-  /// Continues the paused / failed job. Returns what was installed: an
-  /// [OfflineMapInfo] (maps) or an [InstalledPoiPack] (POI packs), or null.
+  static int _stampSeq = 0;
+  static String _uniqueStamp() => '${DateTime.now().microsecondsSinceEpoch}_${_stampSeq++}';
+
+  /// Downloads a catalogue region now (see the class doc). Returns the installed map.
+  Future<OfflineMapInfo?> startRegion(MapCatalogRegion r) async => await _drive(regionJob(r)) as OfflineMapInfo?;
+
+  /// Downloads a POI pack (catalogue entry of kind "poi") through the same
+  /// verified, resumable pipeline, then hands the file to
+  /// `ReferenceService.installPack` — which keeps the previously installed
+  /// version of the pack in use until the new file has been validated, then
+  /// swaps it atomically. Returns the installed pack (null when paused).
+  Future<InstalledPoiPack?> startPoiPack(MapCatalogPoiPack p) async =>
+      await _drive(poiPackJob(p)) as InstalledPoiPack?;
+
+  /// Downloads any .mbtiles from [url]; [sha256] (64 hex digits) optional.
+  Future<OfflineMapInfo?> startLink(String url, {String? sha256}) async =>
+      await _drive(linkJob(url, sha256: sha256)) as OfflineMapInfo?;
+
+  /// Downloads the GUGiK aerial photo for [plan] (refused over the tile cap).
+  Future<OfflineMapInfo?> startOrtho(OrthoPlan plan) async => await _drive(orthoJob(plan)) as OfflineMapInfo?;
+
+  /// Continues the paused / failed job (and then the queue). Returns what was
+  /// installed: an [OfflineMapInfo] (maps) or an [InstalledPoiPack] (POI
+  /// packs), or null.
   Future<Object?> resume() async {
     restore();
     final job = status.value.job;
     if (job == null) return null;
-    return _start(job, resuming: true);
+    return _drive(job, resuming: true);
+  }
+
+  // ── Queue ───────────────────────────────────────────────────────────────────
+
+  /// True when [enqueue] would queue (a download runs or is paused) instead
+  /// of starting at once — the screen's buttons then say "Queue".
+  bool get queues => _running || status.value.phase == DownloadPhase.paused;
+
+  /// Identity used for duplicates: the same region / POI pack, link URL, or
+  /// aerial area + zoom range.
+  static String identity(DownloadJob j) => switch (j.kind) {
+        JobKind.region => 'region:${j.regionId}',
+        JobKind.poi => 'poi:${j.regionId}',
+        JobKind.link => 'link:${j.parts.isEmpty ? j.key : j.parts.first.url}',
+        JobKind.ortho => 'ortho:${[
+            j.bounds!.west,
+            j.bounds!.south,
+            j.bounds!.east,
+            j.bounds!.north
+          ].map((v) => v.toStringAsFixed(4)).join(',')}:${j.minZoom}-${j.maxZoom}',
+      };
+
+  /// Identity of an installed download: a region counts as installed only
+  /// in the same catalogue version (a newer one is an update, not a duplicate).
+  static String installedIdentity(DownloadJob j) =>
+      j.kind == JobKind.region ? '${identity(j)}@${j.updated}' : identity(j);
+
+  /// Whether [job] is already active, in the queue, or installed.
+  DownloadDuplicate duplicateOf(DownloadJob job) {
+    final listed = listedAs(job);
+    if (listed != DownloadDuplicate.none) return listed;
+    if (job.kind != JobKind.poi) {
+      final file = _installedRecords()[installedIdentity(job)];
+      if (file != null && _installedMapFiles().contains(file)) return DownloadDuplicate.installed;
+    }
+    return DownloadDuplicate.none;
+  }
+
+  /// Like [duplicateOf] without the installed check (cheap: per list row).
+  DownloadDuplicate listedAs(DownloadJob job) {
+    _loadQueue();
+    final id = identity(job);
+    final s = status.value;
+    if (s.job != null && s.phase != DownloadPhase.done && identity(s.job!) == id) return DownloadDuplicate.active;
+    for (final q in queue.value) {
+      if (identity(q.job) == id) return DownloadDuplicate.queued;
+    }
+    return DownloadDuplicate.none;
+  }
+
+  Map<String, String> _installedRecords() {
+    final raw = _store.read<Map>(installedKey);
+    if (raw == null) return const {};
+    return {for (final e in raw.entries) '${e.key}': '${e.value}'};
+  }
+
+  void _recordInstalled(DownloadJob job, OfflineMapInfo info) {
+    final files = _installedMapFiles().toSet()..add(info.fileName);
+    final m = {
+      for (final e in _installedRecords().entries)
+        if (files.contains(e.value)) e.key: e.value, // forget removed maps
+      installedIdentity(job): info.fileName,
+    };
+    unawaited(_store.write(installedKey, m));
+  }
+
+  /// Adds [job] to the downloads: starts it at once when nothing runs or is
+  /// paused, else queues it (FIFO). Throws [MapDownloadException] when it is
+  /// already active / queued or the queue is full. An installed duplicate is
+  /// the caller's question ([duplicateOf]). [EnqueueResult.result] completes
+  /// (never with an error) when the job is installed, fails, is paused,
+  /// cancelled or removed.
+  Future<EnqueueResult> enqueue(DownloadJob job) async {
+    restore();
+    _checkNotListed(job);
+    if (queue.value.length >= MapDownloadTuning.maxQueued) {
+      throw const MapDownloadException('The download list is full — wait for some to finish or remove one.');
+    }
+    final warning = await spaceWarning(job);
+    _checkNotListed(job); // the state may have changed during the await
+    final waiter = Completer<DownloadOutcome>();
+    _waiters[job.key] = waiter;
+    if (queues) {
+      _setQueue([...queue.value, QueuedDownload(job: job)]);
+      final position = queue.value.where((q) => q.state == QueueState.waiting).length;
+      return EnqueueResult(queued: true, position: position, warning: warning, result: waiter.future);
+    }
+    _parkFailedActive();
+    unawaited(_drive(job).then<void>((_) {}, onError: (_) {}));
+    return EnqueueResult(queued: false, position: 0, warning: warning, result: waiter.future);
+  }
+
+  void _checkNotListed(DownloadJob job) {
+    final d = listedAs(job);
+    if (d == DownloadDuplicate.active) {
+      throw MapDownloadException('"${job.name}" is already downloading (or paused) — see Downloads.');
+    }
+    if (d == DownloadDuplicate.queued) throw MapDownloadException('"${job.name}" is already in the download list.');
+  }
+
+  /// A warning when the active job, the waiting ones and [job] together need
+  /// more storage than is free (null: fits, unknown, or [job] would be alone —
+  /// its own start-time check then reports it). Each job is still checked
+  /// when it starts.
+  Future<String?> spaceWarning(DownloadJob job) async {
+    var total = _needBytes(job);
+    var others = 0;
+    final s = status.value;
+    if (s.job != null && s.job!.key != job.key && (s.active || s.phase == DownloadPhase.paused)) {
+      total += _needBytes(s.job!);
+      others++;
+    }
+    for (final q in queue.value) {
+      if (q.state == QueueState.waiting && q.job.key != job.key) {
+        total += _needBytes(q.job);
+        others++;
+      }
+    }
+    if (others == 0) return null;
+    final int? free;
+    try {
+      final dir = await _workDir();
+      if (!dir.existsSync()) dir.createSync(recursive: true);
+      free = await _freeBytes(dir.path);
+    } catch (_) {
+      return null;
+    }
+    if (free == null || total + MapDownloadTuning.freeSpaceMarginBytes <= free) return null;
+    return 'The downloads in the list need about ${formatMapBytes(total)} but only ${formatMapBytes(free)} is free — '
+        'the later ones will stop for lack of space. Free some storage or remove a download.';
+  }
+
+  static int _needBytes(DownloadJob j) {
+    if (j.kind == JobKind.ortho) return (j.bytes * 1.2).round();
+    final r = j.bytes - j.doneHint;
+    return r < 0 ? 0 : r;
+  }
+
+  /// Retries a failed queue entry: starts it now (continuing from the data on
+  /// disk) when nothing runs or is paused, else queues it again at the end.
+  /// The future completes when that run ends (see [EnqueueResult.result]).
+  Future<DownloadOutcome> retry(String key) {
+    _loadQueue();
+    final i = queue.value.indexWhere((q) => q.job.key == key && q.state == QueueState.failed);
+    if (i < 0) return Future.value(DownloadOutcome(job: null, phase: DownloadPhase.idle));
+    final item = queue.value[i];
+    final waiter = Completer<DownloadOutcome>();
+    _waiters[key] = waiter;
+    final rest = [...queue.value]..removeAt(i);
+    if (queues) {
+      _setQueue([...rest, QueuedDownload(job: item.job, started: true)]);
+    } else {
+      _setQueue(rest);
+      _parkFailedActive();
+      unawaited(_drive(item.job, resuming: true).then<void>((_) {}, onError: (_) {}));
+    }
+    return waiter.future;
+  }
+
+  /// Removes a waiting or failed entry and deletes its partial files.
+  Future<void> remove(String key) async {
+    _loadQueue();
+    final i = queue.value.indexWhere((q) => q.job.key == key);
+    if (i < 0) return;
+    final job = queue.value[i].job;
+    _setQueue([...queue.value]..removeAt(i));
+    _waiters.remove(key)?.complete(DownloadOutcome(job: job, phase: DownloadPhase.idle));
+    await _deleteFiles(job);
+  }
+
+  /// Clears a finished / failed-for-good status card (never touches a
+  /// running or resumable job).
+  void dismissFinished() {
+    final s = status.value;
+    if (_running || s.job == null) return;
+    if (s.phase == DownloadPhase.done || (s.phase == DownloadPhase.failed && !s.retryable)) {
+      status.value = const DownloadStatus.idle();
+      _promoteNextPaused();
+    }
+  }
+
+  /// A failed active job moves into [queue] (files kept for Retry) so the
+  /// next job can start; a failure for good keeps only its message.
+  void _parkFailedActive() {
+    final s = status.value;
+    final job = s.job;
+    if (_running || job == null || s.phase != DownloadPhase.failed) return;
+    _setQueue([
+      ...queue.value,
+      QueuedDownload(
+          job: job, state: QueueState.failed, error: s.error, retryable: s.retryable, started: true),
+    ]);
+    unawaited(_store.remove(jobKey));
+    status.value = const DownloadStatus.idle();
+  }
+
+  /// Runs [job] now and, when it settles, the queue: next job on install or
+  /// cancel, park-and-continue on failure, stop on pause.
+  Future<Object?> _drive(DownloadJob job, {bool resuming = false}) async {
+    // A direct start (not the queue / Resume) must see a job paused before an
+    // app restart — else it would overwrite it.
+    if (!resuming) _restoreActive();
+    if (_running) throw const MapDownloadException('Another map is downloading — wait or cancel it first.');
+    final current = status.value.job;
+    if (!resuming && current != null && current.key != job.key && status.value.resumable) {
+      throw MapDownloadException('"${current.name}" is paused — resume or cancel it first.');
+    }
+    Object? result;
+    String? error;
+    try {
+      result = await _start(job);
+      return result;
+    } on MapDownloadException catch (e) {
+      error = e.message;
+      rethrow;
+    } finally {
+      _settled(job, result, error);
+    }
+  }
+
+  void _settled(DownloadJob job, Object? result, String? error) {
+    final s = status.value;
+    _waiters.remove(job.key)?.complete(DownloadOutcome(
+        job: job, phase: s.job == null ? DownloadPhase.idle : s.phase, installed: result, error: error));
+    switch (s.phase) {
+      case DownloadPhase.done:
+        if (result is OfflineMapInfo) _recordInstalled(job, result);
+        _advance();
+      case DownloadPhase.idle: // cancelled while running
+        _advance();
+      case DownloadPhase.failed:
+        if (queue.value.any((q) => q.state == QueueState.waiting)) {
+          _parkFailedActive();
+          _advance();
+        }
+      default: // paused: the whole queue waits for Resume
+        break;
+    }
+  }
+
+  /// Starts the first waiting job (if nothing runs).
+  void _advance() {
+    if (_running) return;
+    final i = queue.value.indexWhere((q) => q.state == QueueState.waiting);
+    if (i < 0) return;
+    final next = queue.value[i].job;
+    // Persist it as the active job before it leaves the queue (crash-safe:
+    // [restore] drops the queue copy of the active job).
+    unawaited(_store.write(jobKey, next.toJson()));
+    _setQueue([...queue.value]..removeAt(i));
+    unawaited(_drive(next, resuming: true).then<void>((_) {}, onError: (_) {}));
   }
 
   /// Stops the transfer; the files stay so [resume] continues.
@@ -269,6 +620,9 @@ class MapDownloadService {
     if (job != null) await _deleteFiles(job);
     await _store.remove(jobKey);
     status.value = const DownloadStatus.idle();
+    if (job != null) _waiters.remove(job.key)?.complete(DownloadOutcome(job: job, phase: DownloadPhase.idle));
+    // The queue was stopped (paused / failed): the next job waits for a tap.
+    _promoteNextPaused();
   }
 
   Future<void> _deleteFiles(DownloadJob job) async {
@@ -284,12 +638,8 @@ class MapDownloadService {
     }
   }
 
-  Future<Object?> _start(DownloadJob job, {bool resuming = false}) async {
-    if (_running) throw const MapDownloadException('Another map is downloading — wait or cancel it first.');
-    final current = status.value.job;
-    if (!resuming && current != null && current.key != job.key && status.value.resumable) {
-      throw MapDownloadException('"${current.name}" is paused — resume or cancel it first.');
-    }
+  /// Runs one job (checks are in [_drive]).
+  Future<Object?> _start(DownloadJob job) async {
     _running = true;
     _cancelRequested = false;
     _deleteOnStop = false;
@@ -446,6 +796,8 @@ class MapDownloadService {
   static Future<InstalledPoiPack> _defaultInstallPoi(PoiCategory c, String packId, String path,
           {String sha256 = ''}) =>
       ReferenceService.instance.installPack(c, packId, path, sha256: sha256);
+
+  static Iterable<String> _defaultInstalledFiles() => OfflineMapService.instance.maps.map((m) => m.fileName);
 
   static const _ch = MethodChannel('qth_helper/file_picker');
 
@@ -884,6 +1236,72 @@ class DownloadStatus {
         error: error ?? (phase == null || phase == DownloadPhase.failed ? this.error : null),
         retryable: retryable,
       );
+}
+
+/// Whether a job is already in the downloads or installed ([MapDownloadService.duplicateOf]).
+enum DownloadDuplicate { none, active, queued, installed }
+
+enum QueueState { waiting, failed }
+
+/// An entry of the download queue (persisted).
+class QueuedDownload {
+  final DownloadJob job;
+  final QueueState state;
+
+  /// Failure message (failed entries).
+  final String? error;
+
+  /// False when Retry makes no sense (the file was not a usable map).
+  final bool retryable;
+
+  /// It ran before (may have partial data on disk → Remove asks first).
+  final bool started;
+
+  const QueuedDownload(
+      {required this.job, this.state = QueueState.waiting, this.error, this.retryable = true, this.started = false});
+
+  Map<String, dynamic> toJson() => {
+        'job': job.toJson(),
+        'state': state.name,
+        if (error != null) 'error': error,
+        'retryable': retryable,
+        'started': started,
+      };
+
+  factory QueuedDownload.fromJson(Map<String, dynamic> j) => QueuedDownload(
+        job: DownloadJob.fromJson(Map<String, dynamic>.from(j['job'] as Map)),
+        state: QueueState.values.byName(j['state'] as String),
+        error: j['error'] as String?,
+        retryable: (j['retryable'] as bool?) ?? true,
+        started: (j['started'] as bool?) ?? false,
+      );
+}
+
+/// What [MapDownloadService.enqueue] did.
+class EnqueueResult {
+  /// False: started at once.
+  final bool queued;
+
+  /// 1-based place among the waiting jobs (0 when started at once).
+  final int position;
+
+  /// Free-space warning for the whole list, or null.
+  final String? warning;
+
+  /// Completes when the job settles (never with an error).
+  final Future<DownloadOutcome> result;
+
+  const EnqueueResult({required this.queued, required this.position, required this.warning, required this.result});
+}
+
+/// How a job settled: [installed] (OfflineMapInfo / InstalledPoiPack) on
+/// success, [error] on failure, else paused / cancelled / removed.
+class DownloadOutcome {
+  final DownloadJob? job;
+  final DownloadPhase phase;
+  final Object? installed;
+  final String? error;
+  const DownloadOutcome({required this.job, required this.phase, this.installed, this.error});
 }
 
 class MapDownloadException implements Exception {

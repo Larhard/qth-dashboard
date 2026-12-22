@@ -278,13 +278,35 @@ to the app's private storage and then work without network.
 4. **Import a file.** Copy a `.mbtiles` file to the phone (USB, cloud drive,
    etc.) and tap **Import…**. Vector (pbf) MBTiles are not supported.
 
-**Resume.** One download runs at a time. **Pause** keeps the data already
-downloaded. If the transfer breaks (no signal, app closed or killed), the job
-is saved after every finished part and the screen offers **Resume**, which
-continues from the bytes on disk. Aerial downloads resume by skipping the
-tiles already stored. **Cancel** deletes the partial data. Keep the app open
-while a large download runs: there is no background download service. The
-app checks free storage before it starts.
+**Queue.** One download runs at a time; while it runs (or is paused) the
+download buttons say **Queue** and new jobs wait in the **Downloads** list in
+the order you queued them (up to 20, `MapDownloadTuning.maxQueued`). When a
+map is installed the next one starts by itself, so maps are installed in
+completion order and the last one installed becomes the shown map. A region,
+POI pack, link or aerial area (same area and zoom) that is already in the
+list is not added twice; one that is already installed asks "Download it
+again?" (a newer catalogue version of a region counts as an update, not a
+duplicate). If a download fails while others wait, it stays in the list as
+**Failed** with **Retry** (continues from the data already on disk) and
+**Remove** (deletes its partial data), and the next one starts. **Pause**
+stops the whole queue until **Resume**. The list is saved: after the app was
+closed or killed, nothing starts by itself — the screen shows the interrupted
+(or first waiting) download as paused, and **Resume** continues it and then
+the rest of the list. When you queue more than the free storage holds, the
+screen warns you; each download still checks free storage when it starts.
+
+**Resume.** **Pause** keeps the data already downloaded. If the transfer
+breaks (no signal, app closed or killed), the job is saved after every
+finished part and the screen offers **Resume**, which continues from the
+bytes on disk. Aerial downloads resume by skipping the tiles already stored.
+**Cancel** deletes the partial data (and, if the download was running, the
+next one in the list starts). Keep the app open while large downloads run:
+there is no background download service. Downloads keep running when you
+leave the Offline maps screen for another screen of the app (the dashboard
+keeps the screen on); when the app goes to the background Android may slow
+or stop the network or kill the app, and the download then pauses with an
+error and resumes later from the data on disk. The app checks free storage
+before each download starts.
 
 **Several maps, one shown.** You can install several maps. The selected one
 (radio button in the list) is the map's **Offline map file** layer. The
