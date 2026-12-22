@@ -17,6 +17,7 @@ import '../models/waypoint.dart';
 import '../services/waypoint_service.dart';
 import '../utils/coordinate_utils.dart' show formatLatF, formatLonF, maidenhead, parseCoordValue, coordLatHint, coordLonHint;
 import '../utils/geo_utils.dart';
+import '../widgets/program_guide_screen.dart' show openProgramList;
 import '../utils/mgrs_utils.dart';
 import '../utils/units.dart';
 
@@ -378,6 +379,8 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
                 dayMode: widget.dayMode,
                 lat: widget.currentPosition?.latitude,
                 lon: widget.currentPosition?.longitude);
+          case 'guides':
+            openProgramList(context, dayMode: widget.dayMode);
           case 'settings':
             Navigator.push(context,
                 MaterialPageRoute(builder: (_) => SettingsScreen(dayMode: widget.dayMode)));
@@ -396,6 +399,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
         item('nearby', Icons.near_me_outlined, 'Nearby POI list'),
         item('map', Icons.map_outlined, 'Map'),
         item('bandplan', Icons.settings_input_antenna, 'Bandplan'),
+        item('guides', Icons.checklist, 'Program guides'),
         item('settings', Icons.tune, 'Settings & reference data'),
         item('about', Icons.info_outline, 'About & Legal'),
       ],
