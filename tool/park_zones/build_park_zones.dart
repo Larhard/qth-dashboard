@@ -379,7 +379,7 @@ Future<({File seq, String? osmTime})> _extract(_Opts o, File pbf, List<String> r
   final exprs = [
     'wr/boundary=${vals.join(',')}',
     'wr/leisure=${vals.join(',')}',
-    if (water) ...['wr/natural=water', 'wr/landuse=reservoir', 'wr/waterway=riverbank', 'wr/water'],
+    if (water) ...['wr/natural=water', 'wr/natural=bay', 'wr/landuse=reservoir', 'wr/waterway=riverbank', 'wr/water'],
     for (final k in refKeys) 'wr/$k',
   ];
   final want = {
