@@ -8,6 +8,7 @@ import 'package:geolocator/geolocator.dart';
 import 'package:flutter_compass/flutter_compass.dart';
 import '../config/tuning.dart';
 import '../controllers/build_memo.dart';
+import '../controllers/driving_mode.dart';
 import '../controllers/sensor_lifecycle.dart';
 import '../utils/heading_source.dart';
 import '../services/city_service.dart';
@@ -24,7 +25,9 @@ import '../services/anchor_service.dart';
 import '../services/overlay_service.dart';
 import '../widgets/arrow_widget.dart';
 import '../widgets/anchor_card.dart';
+import '../widgets/dashboard_layout.dart';
 import '../widgets/dashboard_vm.dart';
+import '../widgets/compass_painters.dart' show BearingMarker, MarkerKind, MarkerKindStyle;
 import '../widgets/coords_section.dart';
 import '../widgets/city_section.dart';
 import '../widgets/heading_section.dart';
@@ -97,6 +100,9 @@ class _HomeScreenState extends State<HomeScreen>
   // is memoised ([_poiMemo]) so compass ticks rebuild only the arrow.
   final _headingNotifier = ValueNotifier<double>(0.0);
   final _poiMemo = MemoWidget();
+  // Driving ("glance-and-go") layout: auto switch fed by the fixes and the
+  // existing 1 Hz tick (no timer of its own); Settings can force it on/off.
+  final _drivingDetector = DrivingDetector();
   // Category shown while there is no nearest POI (PoiService.current scans the
   // enabled categories): computed once, invalidated in [_recomputePoi].
   final _fallbackCategory = LazyValue<PoiCategory>();
@@ -343,6 +349,8 @@ class _HomeScreenState extends State<HomeScreen>
       ..onEntered = _onZoneEntered
       ..addListener(_onInZoneChanged)
       ..attach();
+    DrivingLayoutSetting.pref.addListener(_onDrivingPrefChanged);
+    DrivingSecondarySetting.pref.addListener(_onDrivingPrefChanged);
     _actions = DashboardActions(
       toggleHeadingArrowMode: _toggleHeadingArrowMode,
       toggleHeadingSource: _toggleHeadingSourceMode,
@@ -389,6 +397,8 @@ class _HomeScreenState extends State<HomeScreen>
       ..removeListener(_onInZoneChanged)
       ..onEntered = null
       ..detach();
+    DrivingLayoutSetting.pref.removeListener(_onDrivingPrefChanged);
+    DrivingSecondarySetting.pref.removeListener(_onDrivingPrefChanged);
     _compassNotifier.dispose();
     _headingNotifier.dispose();
     _sensors.dispose();
@@ -491,6 +501,12 @@ class _HomeScreenState extends State<HomeScreen>
     final sec = DateTime.now().difference(_lastGpsFix).inSeconds;
     // Conditional rebuild: only when the stale counter actually changes.
     if (sec != _gpsStaleSeconds) refresh(() => _gpsStaleSeconds = sec);
+    // Driving layout: completes a hold between sparse fixes / treats a long
+    // silence as stopped; rebuilds only when the shown layout flips.
+    if (_drivingDetector.onTick(DateTime.now()) &&
+        DrivingLayoutSetting.pref.value == DrivingLayoutPref.auto) {
+      refresh();
+    }
 
     // Keep the floating overlay fresh (cheap; only when shown).
     _pushOverlay();
@@ -567,6 +583,8 @@ class _HomeScreenState extends State<HomeScreen>
   // (foreground-service) GPS streams.
   void _onPositionUpdate(Position pos) {
     _lastGpsFix = DateTime.now();
+    // Driving-layout detector (cheap; the foreground path below rebuilds anyway).
+    _drivingDetector.onFix(pos.speed, _lastGpsFix);
     if (_gpsStaleSeconds > 0) _gpsStaleSeconds = 0;
     // Forward the (reliable, fused) foreground fix to the native anchor authority
     // so its GPS-loss timer is reset by the most reliable source available.
@@ -936,6 +954,12 @@ class _HomeScreenState extends State<HomeScreen>
   // A shown status changed (not per fix): rebuild once.
   void _onInZoneChanged() => refresh();
 
+  void _onDrivingPrefChanged() => refresh();
+
+  bool get _drivingLayout => _drivingDetector.shown(DrivingLayoutSetting.pref.value);
+  bool _quietCoords(bool driving) =>
+      driving && DrivingSecondarySetting.pref.value == DrivingSecondary.subdued;
+
   // Entry alert (setting "Activation-zone alert", default off — the service
   // calls this only when it is on): dashboard in front only, no notification.
   void _onZoneEntered(InZoneEntry e) {
@@ -1253,7 +1277,7 @@ class _HomeScreenState extends State<HomeScreen>
       body: SafeArea(
         child: Stack(
           children: [
-            isLandscape ? _buildLandscape(pos) : _buildPortrait(pos),
+            isLandscape ? _buildLandscape(pos) : DesignHeightFit(child: _buildPortrait(pos)),
             // Anchor alarm overlay — shown on top of everything when alarm is active.
             if (AnchorService.instance.level == AnchorAlarmLevel.alarm &&
                 !AnchorService.instance.isMuted)
@@ -1343,42 +1367,18 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  // ── Adaptive secondary block ──────────────────────────────────────────────
-  // Wraps the city / nav / anchor section so it ALWAYS fits the space left over
-  // by the fixed heading/coords/MOB, shrinking uniformly instead of scrolling or
-  // overlapping. This is THE mechanism that guarantees the no-scroll contract:
-  // any widget placed here automatically participates in shrink-to-fit, so future
-  // additions can't break the layout.
-  //
-  //   • Expanded      → claims exactly the leftover height (≥ 0 on all mandatory
-  //                     devices because fixed sections sum well under the budget).
-  //   • FittedBox     → scaleDown only: natural size when there's room, shrinks
-  //                     uniformly when crowded, never enlarges.
-  //   • SizedBox(W)   → pins the natural width to the full content width so rows
-  //                     (bearing/distance, etc.) lay out normally before scaling.
-  Widget _adaptiveSecondary({required List<Widget> children}) {
-    return Expanded(
-      child: LayoutBuilder(
-        builder: (_, c) => FittedBox(
-          fit: BoxFit.scaleDown,
-          alignment: Alignment.topLeft,
-          child: SizedBox(
-            width: c.maxWidth,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: children,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
+  // ── Adaptive middle ────────────────────────────────────────────────────────
+  // The city / nav / anchor block between the fixed heading+coords and MOB:
+  // [AdaptiveMiddle] (Expanded → LayoutBuilder → FittedBox(scaleDown)) always
+  // fits the leftover height — shrinking uniformly, never scrolling. Any
+  // widget placed there participates in shrink-to-fit.
 
   Widget _buildPortrait(Position pos) {
     final anchoring = AnchorService.instance.isActive;
     final nav = WaypointService.instance.active;
     final vm = _buildVm(pos);
+    final driving = _drivingLayout;
+    _headingNotifier.value = vm.heading; // a descendant listener: allowed during build
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
       // ── Layout contract (see CONSTITUTION §3) ───────────────────────────
@@ -1389,22 +1389,24 @@ class _HomeScreenState extends State<HomeScreen>
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          HeadingSection(vm: vm, actions: _actions, landscape: false),
+          HeadingSection(vm: vm, actions: _actions, landscape: false, driving: driving),
           _divider(),
-          CoordsSection(vm: vm, actions: _actions, landscape: false),
+          CoordsSection(vm: vm, actions: _actions, landscape: false, quiet: _quietCoords(driving)),
           _divider(),
-          _adaptiveSecondary(children: [
-            if (_nearestPoi != null)
-              _poiSection(vm, anchoring ? CityVariant.compact : CityVariant.portrait),
-            if (anchoring) ...[
-              NavWaypointCompact(vm: vm, actions: _actions),
-              const SizedBox(height: 4),
-              AnchorCard(dayMode: _dayMode, portrait: true, heading: _heading),
-            ] else if (nav != null) ...[
-              const SizedBox(height: 8),
-              NavWaypointCard(vm: vm, actions: _actions, landscape: false),
+          AdaptiveMiddle(
+            plain: () => [
+              if (_nearestPoi != null)
+                _poiSection(vm, anchoring ? CityVariant.compact : CityVariant.portrait, emphasis: driving),
+              if (anchoring) ...[
+                NavWaypointCompact(vm: vm, actions: _actions),
+                const SizedBox(height: 4),
+                AnchorCard(dayMode: _dayMode, portrait: true, heading: _heading),
+              ] else if (nav != null) ...[
+                const SizedBox(height: 8),
+                NavWaypointCard(vm: vm, actions: _actions, landscape: false, emphasis: driving),
+              ],
             ],
-          ]),
+          ),
           const SizedBox(height: 8),
           MobSection(vm: vm, actions: _actions, portrait: true),
         ],
@@ -1431,6 +1433,9 @@ class _HomeScreenState extends State<HomeScreen>
   // constantly shrinking with each new feature.
   Widget _buildLandscape(Position pos) {
     final vm = _buildVm(pos);
+    final driving = _drivingLayout;
+    _headingNotifier.value = vm.heading; // a descendant listener: allowed during build
+    final anchoring = AnchorService.instance.isActive;
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       // CrossAxisAlignment.stretch gives the right column the same height as the
@@ -1447,9 +1452,9 @@ class _HomeScreenState extends State<HomeScreen>
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,
               children: [
-                HeadingSection(vm: vm, actions: _actions, landscape: true),
+                HeadingSection(vm: vm, actions: _actions, landscape: true, driving: driving),
                 _dividerCompact(),
-                CoordsSection(vm: vm, actions: _actions, landscape: true),
+                CoordsSection(vm: vm, actions: _actions, landscape: true, quiet: _quietCoords(driving)),
               ],
             ),
           ),
@@ -1468,21 +1473,23 @@ class _HomeScreenState extends State<HomeScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _adaptiveSecondary(children: [
-                    if (_nearestPoi != null) ...[
-                      _poiSection(vm, AnchorService.instance.isActive
-                          ? CityVariant.compact : CityVariant.landscape),
-                      _dividerCompact(),
+                  AdaptiveMiddle(
+                    plain: () => [
+                      if (_nearestPoi != null) ...[
+                        _poiSection(vm, anchoring
+                            ? CityVariant.compact : CityVariant.landscape, emphasis: driving),
+                        _dividerCompact(),
+                      ],
+                      if (!anchoring)
+                        NavWaypointCard(vm: vm, actions: _actions, landscape: true, emphasis: driving),
+                      if (anchoring) ...[
+                        NavWaypointCompact(vm: vm, actions: _actions),
+                        const SizedBox(height: 4),
+                        AnchorCard(dayMode: _dayMode, portrait: false, heading: _heading),
+                        const SizedBox(height: 4),
+                      ],
                     ],
-                    if (!AnchorService.instance.isActive)
-                      NavWaypointCard(vm: vm, actions: _actions, landscape: true),
-                    if (AnchorService.instance.isActive) ...[
-                      NavWaypointCompact(vm: vm, actions: _actions),
-                      const SizedBox(height: 4),
-                      AnchorCard(dayMode: _dayMode, portrait: false, heading: _heading),
-                      const SizedBox(height: 4),
-                    ],
-                  ]),
+                  ),
                   MobSection(vm: vm, actions: _actions, portrait: false),
                 ],
               ),
@@ -1511,12 +1518,12 @@ class _HomeScreenState extends State<HomeScreen>
   // ("is the POI ahead? to my right? behind me?") at a glance while driving.
   // City dot, navigation waypoint dot (amber, medium), MOB dot (red, largest).
   // sizeScale multiplies the base dot radius so urgency is also expressed by size.
-  List<({double bearingDeg, Color color, double sizeScale})> _bearingMarkers(Position pos) {
-    final result = <({double bearingDeg, Color color, double sizeScale})>[];
+  List<BearingMarker> _bearingMarkers(Position pos) {
+    final result = <BearingMarker>[];
 
     // Nearest POI (city / port / ham reference)
     if (_nearestPoi != null) {
-      result.add((bearingDeg: _nearestPoi!.bearingDeg, color: _poiColor, sizeScale: 1.0));
+      result.add((bearingDeg: _nearestPoi!.bearingDeg, color: _poiColor, sizeScale: MarkerKind.poi.sizeScale, shape: MarkerKind.poi.shape));
     }
 
     // Navigation waypoint (non-emergency, selected from list)
@@ -1528,7 +1535,8 @@ class _HomeScreenState extends State<HomeScreen>
       result.add((
         bearingDeg: bearing(pos.latitude, pos.longitude, navWp.lat, navWp.lon),
         color: navColor,
-        sizeScale: 1.2,
+        sizeScale: MarkerKind.nav.sizeScale,
+        shape: MarkerKind.nav.shape,
       ));
     }
 
@@ -1538,7 +1546,8 @@ class _HomeScreenState extends State<HomeScreen>
       result.add((
         bearingDeg: bearing(pos.latitude, pos.longitude, mob.lat, mob.lon),
         color: _pal.emergency,
-        sizeScale: 1.45,
+        sizeScale: MarkerKind.mob.sizeScale,
+        shape: MarkerKind.mob.shape,
       ));
     }
 
@@ -1565,19 +1574,18 @@ class _HomeScreenState extends State<HomeScreen>
   // Memoised on everything the section shows except the heading, which reaches
   // its bearing arrow through [_headingNotifier]: a compass tick rebuilds the
   // arrow, not the section (repaint containment, S24-D).
-  Widget _poiSection(DashboardVm vm, CityVariant variant) {
+  Widget _poiSection(DashboardVm vm, CityVariant variant, {bool emphasis = false}) {
     final hit = _nearestPoi!;
-    _headingNotifier.value = vm.heading; // a descendant listener: allowed during build
     final inZone = InZoneService.instance.summary;
     return _poiMemo.get(
-      [hit, variant, vm.dayMode, vm.speedUnit, vm.poiColor, vm.poiSubColor, vm.position, inZone],
+      [hit, variant, emphasis, vm.dayMode, vm.speedUnit, vm.poiColor, vm.poiSubColor, vm.position, inZone],
       () => RepaintBoundary(
         child: hit.isRef
             ? ReferenceSection(
-                hit: hit, vm: vm, actions: _actions, variant: variant,
+                hit: hit, vm: vm, actions: _actions, variant: variant, emphasis: emphasis,
                 inZone: inZone, onTapPinnedZone: _showPinnedZone, headingListenable: _headingNotifier)
             : CitySection(
-                hit: hit, vm: vm, actions: _actions, variant: variant,
+                hit: hit, vm: vm, actions: _actions, variant: variant, emphasis: emphasis,
                 inZone: inZone, onTapPinnedZone: _showPinnedZone, headingListenable: _headingNotifier),
       ),
     );

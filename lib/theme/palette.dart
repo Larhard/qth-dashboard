@@ -280,4 +280,8 @@ class Palette {
   Color get ringIdle   => day ? kDEmgRingDim : kNEmgRingDim;
   Color get ringActive => day ? kDEmgRing : kNEmgRing;
   Color get ringArc    => day ? kDEmgArc : kNEmgArc;
+
+  // Compass dial (S26): ring/ticks/E-S-W letters and the N marker.
+  Color get dialRing => day ? kDFg1 : kN2;
+  Color get dialNorth => day ? kDEmg : kN0;
 }

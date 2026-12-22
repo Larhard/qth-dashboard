@@ -526,6 +526,27 @@ abstract final class InZoneTuning {
   static const Duration alertDuration = Duration(seconds: 4);
 }
 
+/// Dashboard driving ("glance-and-go") layout, S26. The auto switch runs on the
+/// GPS fixes and the existing 1 Hz tick only (no timer of its own).
+abstract final class DrivingTuning {
+  /// Enter the driving layout at or above this speed…
+  static const double enterKmh = 15;
+
+  /// …held for this long (every fix in the span at or above [enterKmh]).
+  static const int enterHoldS = 5;
+
+  /// Leave at or below this speed (hysteresis: between the two, no change)…
+  static const double exitKmh = 8;
+
+  /// …held for this long, so a red light or a junction does not flip the layout.
+  static const int exitHoldS = 20;
+
+  /// No fix for this long counts as stopped: the battery GPS profile has a
+  /// distance filter, so a stopped car gets no fixes. Must exceed the battery
+  /// profile's fix interval ([GpsTuning.navIntervalBattery]).
+  static const int staleAsStoppedS = 60;
+}
+
 /// Web planner: cache of built reference tables in the browser's Cache
 /// Storage (S22, `lib/services/web_table_cache*.dart`), so a reload restores
 /// SOTA / POTA / playgrounds from a binary index instead of re-parsing the

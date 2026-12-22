@@ -8,6 +8,92 @@ import '../utils/anchor_math.dart';
 /// reference to the screen state. Colours come from the [Palette] constants so the
 /// pure-red night rule still holds.
 
+/// Shape of a target marker on the compass ring (S26): each target type has
+/// its own shape, not only its own colour — at night every colour is red, and
+/// colours alone are hard to tell apart (colour blindness, glare). The same
+/// shape is drawn next to the matching dashboard row ([MarkerGlyph]).
+///   circle  — dashboard POI (city / port / reference)
+///   square  — active nav waypoint
+///   diamond — MOB (largest)
+enum MarkerShape { circle, square, diamond }
+
+/// What a compass-ring marker stands for; fixes its shape and size.
+enum MarkerKind { poi, nav, mob }
+
+extension MarkerKindStyle on MarkerKind {
+  MarkerShape get shape => switch (this) {
+        MarkerKind.poi => MarkerShape.circle,
+        MarkerKind.nav => MarkerShape.square,
+        MarkerKind.mob => MarkerShape.diamond,
+      };
+
+  /// Size multiplier: urgency is also expressed by size (MOB largest).
+  double get sizeScale => switch (this) {
+        MarkerKind.poi => 1.0,
+        MarkerKind.nav => 1.2,
+        MarkerKind.mob => 1.45,
+      };
+}
+
+/// One target marker on the compass ring.
+typedef BearingMarker = ({double bearingDeg, Color color, double sizeScale, MarkerShape shape});
+
+/// Fills [shape] centred on [c] with "radius" [r] (diamond half-diagonal
+/// 1.25 r, square half-side 0.9 r — similar visual weight), then strokes
+/// [outline] around it when given.
+void paintMarkerShape(Canvas canvas, Offset c, double r, MarkerShape shape, Paint fill, [Paint? outline]) {
+  switch (shape) {
+    case MarkerShape.circle:
+      canvas.drawCircle(c, r, fill);
+      if (outline != null) canvas.drawCircle(c, r, outline);
+    case MarkerShape.square:
+      final rect = Rect.fromCenter(center: c, width: r * 1.8, height: r * 1.8);
+      canvas.drawRect(rect, fill);
+      if (outline != null) canvas.drawRect(rect, outline);
+    case MarkerShape.diamond:
+      final d = r * 1.25;
+      final path = Path()
+        ..moveTo(c.dx, c.dy - d)
+        ..lineTo(c.dx + d, c.dy)
+        ..lineTo(c.dx, c.dy + d)
+        ..lineTo(c.dx - d, c.dy)
+        ..close();
+      canvas.drawPath(path, fill);
+      if (outline != null) canvas.drawPath(path, outline);
+  }
+}
+
+/// The marker shape as a small inline icon, placed next to the matching
+/// dashboard row's name so ring marker ↔ row is obvious.
+class MarkerGlyph extends StatelessWidget {
+  final MarkerShape shape;
+  final Color color;
+  final double size;
+  const MarkerGlyph(this.shape, {super.key, required this.color, this.size = 12});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: size,
+        height: size,
+        child: CustomPaint(painter: _GlyphPainter(shape, color)),
+      );
+}
+
+class _GlyphPainter extends CustomPainter {
+  final MarkerShape shape;
+  final Color color;
+  const _GlyphPainter(this.shape, this.color);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = math.min(size.width, size.height) / 2 / 1.25;
+    paintMarkerShape(canvas, size.center(Offset.zero), r, shape, Paint()..color = color);
+  }
+
+  @override
+  bool shouldRepaint(_GlyphPainter old) => old.shape != shape || old.color != color;
+}
+
 /// Hold-to-clear progress ring drawn around the MOB / nav waypoint card border.
 /// [progress] 0 → 1 fills the rounded-rectangle border clockwise.
 class WptBorderPainter extends CustomPainter {
@@ -58,22 +144,25 @@ class WptBorderPainter extends CustomPainter {
       old.progress != progress || old.dayMode != dayMode;
 }
 
-// ── Bearing ring ──────────────────────────────────────────────────────────────
+// ── Bearing ring (the dashboard compass dial) ───────────────────────────────
 //
-// Drawn behind the heading arrows. Shows coloured dots at the relative bearing
-// of each POI so the user can immediately tell "is the city ahead? left? right?"
-// without reading the absolute bearing number.
+// Drawn behind the heading arrows. Glance-readable (S26): a thick ring, the
+// cardinal letters sitting ON the ring (knocked out of it, N largest and in
+// the north colour), four intercardinal ticks only, and coloured dots at the
+// bearing of each POI / waypoint / MOB so "is it ahead, left, right?" reads
+// without the numbers.
 //
-//   dot at 12 o'clock → POI is directly ahead
-//   dot at 3 o'clock  → POI is 90° to the right
-//   dot at 6 o'clock  → POI is directly behind
+//   arrow mode    : north-up dial (letters fixed), the arrows show the heading.
+//   wind-rose mode: the dial rotates (heading up) and a bold index at 12 o'clock
+//                   marks the direction you are facing / travelling.
 //
-// A small tick at the top marks "ahead" as the reference.
-// The ring itself is very dim — it provides context without cluttering the display.
+// Every size scales with the canvas, so the same painter serves the 96 dp
+// portrait dial and the 80 dp landscape one. Letters are laid out once and
+// cached ([_label]); wind-rose repaints (compass rate) only re-position them.
 
 class BearingRingPainter extends CustomPainter {
   final double primaryHeading;
-  final List<({double bearingDeg, Color color, double sizeScale})> markers;
+  final List<BearingMarker> markers;
   final bool dayMode;
   final bool windRoseMode;
   final double? secondaryBearing; // shown as a dash in wind-rose mode
@@ -88,162 +177,106 @@ class BearingRingPainter extends CustomPainter {
     this.secondaryColor = kDFg0,
   });
 
-  static const _ringR   = 37.5;
-  static const _dotR    = 3.5;
-  static const _glowR   = 6.0;
+  /// Font size of the N letter for a dial of [s] dp (others are 0.75 of it).
+  static double northFontSize(double s) => s * 0.2;
+
+  /// Ring radius for a dial of [s] dp: letters centred on it stay inside.
+  static double ringRadius(double s) => s / 2 - northFontSize(s) * 0.62;
+
+  /// Base radius of a target marker for a dial of [s] dp (×sizeScale).
+  static double markerRadius(double s) => s * 0.085;
+
+  /// The largest arrow (ArrowWidget size) that clears the letters on the ring.
+  static double arrowSize(double s) => (ringRadius(s) - northFontSize(s) * 0.6) * 2 / 0.92;
+
+  static final _labels = <(String, double, int), TextPainter>{};
+
+  static TextPainter _label(String t, double fs, Color c) {
+    final key = (t, fs, c.toARGB32());
+    final hit = _labels[key];
+    if (hit != null) return hit;
+    if (_labels.length > 48) _labels.clear();
+    return _labels[key] = TextPainter(
+      text: TextSpan(text: t, style: TextStyle(fontSize: fs, fontWeight: FontWeight.w900, color: c, height: 1.0)),
+      textDirection: TextDirection.ltr,
+    )..layout();
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (markers.isEmpty && !windRoseMode) return;
-
-    final cx = size.width  / 2;
+    final s = math.min(size.width, size.height);
+    final cx = size.width / 2;
     final cy = size.height / 2;
+    final pal = Palette.of(dayMode);
+    final ringR = ringRadius(s);
+    final nFs = northFontSize(s);
+    final ringW = math.max(2.0, s * 0.035);
+    final ringColor = pal.dialRing;
+    final rot = windRoseMode ? primaryHeading : 0.0;
+    Offset at(double deg, double r) {
+      final a = (deg - rot) * _piOver180 - _halfPi;
+      return Offset(cx + r * _cos(a), cy + r * _sin(a));
+    }
 
-    final ringBase = dayMode ? kDFg0 : kN2;
-    // Wind-rose: high contrast in bright sunlight; arrow mode: matches city-card ring style.
-    final ringAlpha = windRoseMode ? (dayMode ? 0.70 : 0.78) : (dayMode ? 0.20 : 0.28);
-    final ringColor = ringBase.withValues(alpha: ringAlpha);
+    // ── Ring + intercardinal ticks ─────────────────────────────────────────
+    canvas.drawCircle(Offset(cx, cy), ringR,
+        Paint()..color = ringColor..style = PaintingStyle.stroke..strokeWidth = ringW);
+    final tick = Paint()
+      ..color = ringColor
+      ..strokeWidth = math.max(1.5, s * 0.03)
+      ..strokeCap = StrokeCap.round;
+    for (var i = 0; i < 4; i++) {
+      final b = 45.0 + i * 90;
+      canvas.drawLine(at(b, ringR + ringW / 2), at(b, ringR - s * 0.09), tick);
+    }
 
-    // ── Ring ─────────────────────────────────────────────────────────────
-    canvas.drawCircle(Offset(cx, cy), _ringR,
-        Paint()..color = ringColor..style = PaintingStyle.stroke
-               ..strokeWidth = windRoseMode ? 2.0 : 1.0);
+    // ── Cardinal letters on the ring (knocked out of it) ──────────────────
+    final knock = Paint()..color = Colors.black;
+    for (final (letter, b) in const [('N', 0.0), ('E', 90.0), ('S', 180.0), ('W', 270.0)]) {
+      final north = letter == 'N';
+      final tp = _label(letter, north ? nFs : nFs * 0.75, north ? pal.dialNorth : ringColor);
+      final p = at(b, ringR);
+      canvas.drawCircle(p, math.max(tp.width, tp.height) * 0.62, knock);
+      tp.paint(canvas, p - Offset(tp.width / 2, tp.height / 2));
+    }
 
-    // ── Wind-rose mode: rotating cardinal/intercardinal tick marks ────────
+    // ── Wind-rose: heading index at 12 o'clock + secondary bearing dash ───
     if (windRoseMode) {
-      for (int i = 0; i < 8; i++) {
-        final cardBearing = i * 45.0;
-        final rel   = (cardBearing - primaryHeading + 360) % 360;
-        final angle = rel * _piOver180 - _halfPi;
-        final isCardinal = i % 2 == 0;
+      final idx = pal.textPrimary;
+      final t = s * 0.07;
+      final top = cy - ringR + nFs * 0.62 + 1;
+      canvas.drawPath(
+          Path()
+            ..moveTo(cx, top)
+            ..lineTo(cx - t, top + t * 1.5)
+            ..lineTo(cx + t, top + t * 1.5)
+            ..close(),
+          Paint()..color = idx);
+      canvas.drawLine(Offset(cx, top + t * 1.4), Offset(cx, cy - s * 0.04),
+          Paint()..color = idx..strokeWidth = math.max(2.0, s * 0.035)..strokeCap = StrokeCap.round);
 
-        if (i == 0) {
-          // North — most prominent marker on the ring.
-          // A thick colored arc on the ring plus an inward pointer tick.
-          // The arc (unlike a thin tick) is visible in direct sunlight.
-          final nColor = dayMode ? kDEmg : kN0;
-          const arcHalfSpan = 0.32; // ~18° each side → ~36° total arc
-          canvas.drawArc(
-            Rect.fromLTWH(cx - _ringR, cy - _ringR, _ringR * 2, _ringR * 2),
-            angle - arcHalfSpan,
-            arcHalfSpan * 2,
-            false,
+      final sb = secondaryBearing;
+      if (sb != null) {
+        canvas.drawLine(at(sb, ringR + ringW), at(sb, ringR - s * 0.14),
             Paint()
-              ..color = nColor
-              ..strokeWidth = 5.5
-              ..style = PaintingStyle.stroke
-              ..strokeCap = StrokeCap.round,
-          );
-          // Inward pointer from the arc
-          canvas.drawLine(
-            Offset(cx + _ringR * _cos(angle), cy + _ringR * _sin(angle)),
-            Offset(cx + (_ringR - 13) * _cos(angle), cy + (_ringR - 13) * _sin(angle)),
-            Paint()..color = nColor..strokeWidth = 3.0..strokeCap = StrokeCap.round,
-          );
-          // "N" label at tip of pointer
-          final lx = cx + (_ringR - 22) * _cos(angle);
-          final ly = cy + (_ringR - 22) * _sin(angle);
-          final nPainter = TextPainter(
-            text: TextSpan(text: 'N', style: TextStyle(
-              fontSize: 11, fontWeight: FontWeight.w900, color: nColor,
-            )),
-            textDirection: TextDirection.ltr,
-          )..layout();
-          nPainter.paint(canvas,
-              Offset(lx - nPainter.width / 2, ly - nPainter.height / 2));
-        } else {
-          // Other cardinals/intercardinals — larger and brighter than before.
-          final tLen  = isCardinal ? 9.0 : 7.0;
-          final tW    = isCardinal ? 2.8 : 1.6;
-          final alpha = isCardinal ? (dayMode ? 0.80 : 0.88) : (dayMode ? 0.55 : 0.65);
-          canvas.drawLine(
-            Offset(cx + _ringR * _cos(angle), cy + _ringR * _sin(angle)),
-            Offset(cx + (_ringR - tLen) * _cos(angle), cy + (_ringR - tLen) * _sin(angle)),
-            Paint()..color = ringBase.withValues(alpha: alpha)..strokeWidth = tW..strokeCap = StrokeCap.round,
-          );
-        }
-      }
-
-      // Secondary bearing: prominent inward dash (clearly distinct from dots)
-      if (secondaryBearing != null) {
-        final rel   = (secondaryBearing! - primaryHeading + 360) % 360;
-        final angle = rel * _piOver180 - _halfPi;
-        // Outer glow for visibility
-        canvas.drawLine(
-          Offset(cx + (_ringR + 2) * _cos(angle), cy + (_ringR + 2) * _sin(angle)),
-          Offset(cx + (_ringR - 11) * _cos(angle), cy + (_ringR - 11) * _sin(angle)),
-          Paint()
-            ..color = secondaryColor.withValues(alpha: 0.25)
-            ..strokeWidth = 7.0
-            ..strokeCap = StrokeCap.round,
-        );
-        // Main dash
-        canvas.drawLine(
-          Offset(cx + (_ringR + 1) * _cos(angle), cy + (_ringR + 1) * _sin(angle)),
-          Offset(cx + (_ringR - 10) * _cos(angle), cy + (_ringR - 10) * _sin(angle)),
-          Paint()
-            ..color = secondaryColor.withValues(alpha: 0.85)
-            ..strokeWidth = 3.5
-            ..strokeCap = StrokeCap.round,
-        );
-      }
-    } else {
-      // Arrow mode: 4-tick crosshair at N / E / S / W (absolute, matching the
-      // city/waypoint/MOB rings so the heading ring looks visually consistent).
-      for (int q = 0; q < 4; q++) {
-        final a = q * math.pi / 2 - _halfPi; // 12, 3, 6, 9 o'clock
-        canvas.drawLine(
-          Offset(cx + _ringR * _cos(a), cy + _ringR * _sin(a)),
-          Offset(cx + (_ringR - 4.5) * _cos(a), cy + (_ringR - 4.5) * _sin(a)),
-          Paint()
-            ..color = ringBase.withValues(alpha: dayMode ? 0.32 : 0.42)
-            ..strokeWidth = 1.0
-            ..strokeCap = StrokeCap.round,
-        );
+              ..color = secondaryColor.withValues(alpha: 0.85)
+              ..strokeWidth = math.max(2.5, s * 0.045)
+              ..strokeCap = StrokeCap.round);
       }
     }
 
-    // ── Heading cursor — fixed triangle at 12 o'clock (wind-rose only) ───
-    // Always points toward the top of the ring = the direction the user is heading.
-    // Drawn before POI dots so dots appear on top.
-    if (windRoseMode) {
-      // Triangle: base on ring at top, tip inward — indicates heading direction.
-      // cx at top = (cx, cy - _ringR). tip 9px inward from ring.
-      final hColor = dayMode
-          ? kDFg0.withValues(alpha: 0.85)
-          : kN1.withValues(alpha: 0.85);
-      final hPath = Path()
-        ..moveTo(cx, cy - (_ringR - 9))       // tip (inward)
-        ..lineTo(cx - 5, cy - _ringR)          // base left
-        ..lineTo(cx + 5, cy - _ringR)          // base right
-        ..close();
-      canvas.drawPath(hPath, Paint()..color = hColor..style = PaintingStyle.fill);
-    }
-
-    // ── POI dots ─────────────────────────────────────────────────────────
-    // Wind-rose: relative to heading (heading = 12 o'clock).
-    // Arrow mode: absolute (North = 12 o'clock) — consistent with the absolute arrow.
-    for (final m in markers) {
-      final rel   = windRoseMode
-          ? (m.bearingDeg - primaryHeading + 360) % 360
-          : m.bearingDeg;
-      final angle = rel * _piOver180 - _halfPi;
-      final dx    = cx + _ringR * _cos(angle);
-      final dy    = cy + _ringR * _sin(angle);
-      // Glow
-      canvas.drawCircle(Offset(dx, dy), _glowR * m.sizeScale,
-          Paint()..color = m.color.withValues(alpha: 0.28)..style = PaintingStyle.fill);
-      // Dot
-      canvas.drawCircle(Offset(dx, dy), _dotR * m.sizeScale,
-          Paint()..color = m.color..style = PaintingStyle.fill);
-      // Emergency (MOB) gets a bright outline so it pops over any background.
-      if (m.sizeScale > 1.3) {
-        canvas.drawCircle(Offset(dx, dy), _dotR * m.sizeScale + 1.5,
-            Paint()
-              ..color = (dayMode ? kDFg0 : kN0).withValues(alpha: 0.65)
-              ..style = PaintingStyle.stroke
-              ..strokeWidth = 1.5);
-      }
+    // ── Target markers (on the ring, at their bearing; drawn last = on top)
+    // Solid shape per target type + a black outline that separates it from
+    // the ring and the letters (black is valid in the pure-red night palette).
+    final dotR = markerRadius(s);
+    final outline = Paint()
+      ..color = Colors.black
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = math.max(2.0, s * 0.028);
+    // Least important first, so MOB ends on top.
+    final ordered = [...markers]..sort((a, b) => a.sizeScale.compareTo(b.sizeScale));
+    for (final m in ordered) {
+      paintMarkerShape(canvas, at(m.bearingDeg, ringR), dotR * m.sizeScale, m.shape, Paint()..color = m.color, outline);
     }
   }
 
@@ -254,7 +287,8 @@ class BearingRingPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(BearingRingPainter old) {
-    if (old.primaryHeading != primaryHeading) return true;
+    // Arrow mode is north-up: the dial itself does not depend on the heading.
+    if (windRoseMode && old.primaryHeading != primaryHeading) return true;
     if (old.dayMode != dayMode) return true;
     if (old.windRoseMode != windRoseMode) return true;
     if (old.secondaryBearing != secondaryBearing) return true;
@@ -264,6 +298,8 @@ class BearingRingPainter extends CustomPainter {
     for (int i = 0; i < markers.length; i++) {
       if (old.markers[i].bearingDeg != markers[i].bearingDeg) return true;
       if (old.markers[i].color != markers[i].color) return true;
+      if (old.markers[i].sizeScale != markers[i].sizeScale) return true;
+      if (old.markers[i].shape != markers[i].shape) return true;
     }
     return false;
   }

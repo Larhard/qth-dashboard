@@ -1,0 +1,480 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart' show Position;
+import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/controllers/driving_mode.dart';
+import 'package:qth_dashboard/models/city.dart';
+import 'package:qth_dashboard/models/ham_ref.dart';
+import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/models/poi_hit.dart';
+import 'package:qth_dashboard/services/waypoint_service.dart';
+import 'package:qth_dashboard/settings/display_settings.dart';
+import 'package:qth_dashboard/theme/palette.dart';
+import 'package:qth_dashboard/utils/formatting.dart' show SpeedUnit;
+import 'package:qth_dashboard/widgets/city_section.dart';
+import 'package:qth_dashboard/widgets/compass_painters.dart';
+import 'package:qth_dashboard/widgets/coords_section.dart';
+import 'package:qth_dashboard/widgets/dashboard_layout.dart';
+import 'package:qth_dashboard/widgets/dashboard_vm.dart';
+import 'package:qth_dashboard/widgets/driving_layout_tile.dart';
+import 'package:qth_dashboard/widgets/heading_section.dart';
+import 'package:qth_dashboard/widgets/reference_section.dart';
+import 'package:qth_dashboard/widgets/rel_bearing_arrow.dart';
+import 'package:qth_dashboard/widgets/waypoint_sections.dart';
+
+// S26 glance-and-go dashboard: the layout at every supported resolution
+// (CONSTITUTION §3; the user's phone, Ulefone Armor Mini 20T Pro 720×1600 @
+// 320 dpi = 360×800 dp, first), normal + driving emphasis, POI / nav / MOB;
+// marker shapes per target type; night pure red; sunlight contrast; dial
+// repaint containment; settings persistence.
+//
+// The harness mirrors HomeScreen._buildPortrait / _buildLandscape (fixed
+// heading + coords, AdaptiveMiddle, fixed MOB) with the real section widgets.
+
+const _lat = 50.08, _lon = 19.94;
+
+Position _pos({double speed = 0, double course = 0}) => Position(
+    latitude: _lat,
+    longitude: _lon,
+    timestamp: DateTime(2026),
+    accuracy: 5,
+    altitude: 250,
+    altitudeAccuracy: 3,
+    heading: course,
+    headingAccuracy: 0,
+    speed: speed,
+    speedAccuracy: 0);
+
+final _longCity = PoiHit.city(
+    PoiCategory.port,
+    const City(
+        name: 'Port of Szczecin-Świnoujście Very Long Harbour Name',
+        country: 'PL',
+        lat: 50.2,
+        lon: 19.95,
+        vhf: '12, 16',
+        callSign: 'SZCZECIN TRAFFIC'),
+    _lat,
+    _lon);
+final _ref = PoiHit.ref(
+    PoiCategory.sota, const HamRef(ref: 'SP/BZ-005', name: 'Turbacz long summit name', lat: 49.54, lon: 20.11), _lat, _lon);
+
+DashboardVm _vm(bool day, PoiHit? poi, {double speed = 0, double course = 0, double heading = 0, double? trk}) {
+  final pal = Palette.of(day);
+  final cat = poi?.category ?? PoiCategory.cityLarge;
+  return DashboardVm(
+    dayMode: day,
+    timeUtc: true,
+    speedUnit: SpeedUnit.metric,
+    locatorType: LocatorType.maidenhead,
+    coordFormat: CoordFormat.degMinDec,
+    gpsOnLock: false,
+    pocketLockEnabled: false,
+    holdTarget: null,
+    clearProgress: 0,
+    position: _pos(speed: speed, course: course),
+    heading: heading,
+    headingColor: pal.gps,
+    secondaryHeadingColor: pal.gps,
+    sourceLabel: 'GPS',
+    headingValid: true,
+    windRose: false,
+    sourceAuto: true,
+    trackBearing: trk,
+    lastValidGpsHeading: null,
+    compassNotifier: ValueNotifier(0),
+    markers: [
+      for (final (k, b, c) in [
+        (MarkerKind.poi, 100.0, pal.poi(cat)),
+        (MarkerKind.nav, 10.0, pal.nav),
+        (MarkerKind.mob, 200.0, pal.emergency),
+      ])
+        (bearingDeg: b, color: c, sizeScale: k.sizeScale, shape: k.shape),
+    ],
+    nearestPoi: poi,
+    poiColor: pal.poi(cat),
+    poiSubColor: pal.poiSub(cat),
+    latStr: "50° 04.800' N",
+    lonStr: "019° 56.400' E",
+    locStr: 'JO90xb29',
+    altMeters: 250,
+    accuracyMeters: 5,
+    gpsClockOffset: Duration.zero,
+    gpsStaleSeconds: 0,
+  );
+}
+
+final _actions = DashboardActions(
+  toggleHeadingArrowMode: () {},
+  toggleHeadingSource: () {},
+  toggleCoordFormat: () {},
+  toggleLocatorType: () {},
+  toggleTimeZone: () {},
+  cycleSpeedUnit: () {},
+  cyclePoi: () {},
+  toggleGpsLock: () {},
+  togglePocketLock: () {},
+  openWaypoints: () {},
+  addMob: () {},
+  copy: (_) {},
+  showPoiDetails: (_) {},
+  startClear: (_) {},
+  cancelClear: () {},
+);
+
+Widget _poiSection(DashboardVm vm, PoiHit hit, CityVariant v, {bool emphasis = false}) => hit.isRef
+    ? ReferenceSection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis)
+    : CitySection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis);
+
+Widget _divider(Palette pal, double v) =>
+    Padding(padding: EdgeInsets.symmetric(vertical: v), child: Divider(color: pal.divider, height: 1));
+
+/// Mirror of HomeScreen._buildPortrait (not anchoring).
+Widget _portrait(DashboardVm vm, {required bool driving}) {
+  final pal = Palette.of(vm.dayMode);
+  final poi = vm.nearestPoi;
+  final nav = WaypointService.instance.active;
+  return DesignHeightFit(
+    child: Padding(
+      padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        HeadingSection(vm: vm, actions: _actions, landscape: false, driving: driving),
+        _divider(pal, 10),
+        CoordsSection(vm: vm, actions: _actions, landscape: false, quiet: driving),
+        _divider(pal, 10),
+        AdaptiveMiddle(
+          plain: () => [
+            if (poi != null) _poiSection(vm, poi, CityVariant.portrait, emphasis: driving),
+            if (nav != null) ...[
+              const SizedBox(height: 8),
+              NavWaypointCard(vm: vm, actions: _actions, landscape: false, emphasis: driving),
+            ],
+          ],
+        ),
+        const SizedBox(height: 8),
+        MobSection(vm: vm, actions: _actions, portrait: true),
+      ]),
+    ),
+  );
+}
+
+/// Mirror of HomeScreen._buildLandscape (not anchoring).
+Widget _landscape(DashboardVm vm, {required bool driving}) {
+  final pal = Palette.of(vm.dayMode);
+  final poi = vm.nearestPoi;
+  return Padding(
+    padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+    child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Flexible(
+        flex: 4,
+        fit: FlexFit.tight,
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+          HeadingSection(vm: vm, actions: _actions, landscape: true, driving: driving),
+          _divider(pal, 6),
+          CoordsSection(vm: vm, actions: _actions, landscape: true, quiet: driving),
+        ]),
+      ),
+      const SizedBox(width: 12),
+      Flexible(
+        flex: 6,
+        fit: FlexFit.tight,
+        child: Container(
+          padding: const EdgeInsets.only(left: 14),
+          decoration: BoxDecoration(border: Border(left: BorderSide(color: pal.divider))),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            AdaptiveMiddle(
+              plain: () => [
+                if (poi != null) ...[_poiSection(vm, poi, CityVariant.landscape, emphasis: driving), _divider(pal, 6)],
+                NavWaypointCard(vm: vm, actions: _actions, landscape: true, emphasis: driving),
+              ],
+            ),
+            MobSection(vm: vm, actions: _actions, portrait: false),
+          ]),
+        ),
+      ),
+    ]),
+  );
+}
+
+/// Usable logical size (status bar 24 dp + 3-button nav bar 48 dp removed by
+/// the SafeArea), portrait and landscape.
+const _screens = <(String, double, double)>[
+  ('Ulefone 360×800 (user phone)', 360, 800),
+  ('Pixel 6a 411×914', 411, 914),
+  ('small 360×640', 360, 640),
+  ('small 320×568', 320, 568),
+];
+
+Size _usable(double w, double h, bool landscape) =>
+    landscape ? Size(h - 48, w - 24) : Size(w, h - 24 - 48);
+
+bool _pureRedOrBlack(Color c) => c.g == 0 && c.b == 0;
+
+/// Real Roboto (the Android font) from the Flutter SDK cache instead of the
+/// square test glyphs, so text widths — what decides overflow — match the
+/// phone. The test runner lives in <flutter>/bin/cache/artifacts/engine/<os>/.
+Future<void> _loadRoboto() async {
+  var dir = File(Platform.resolvedExecutable).parent;
+  Directory? fonts;
+  for (var i = 0; i < 4 && fonts == null; i++) {
+    final d = Directory('${dir.path}/material_fonts');
+    if (d.existsSync()) fonts = d;
+    dir = dir.parent;
+  }
+  final root = Platform.environment['FLUTTER_ROOT'];
+  fonts ??= root == null ? null : Directory('$root/bin/cache/artifacts/material_fonts');
+  if (fonts == null || !fonts.existsSync()) fail('Roboto not found next to ${Platform.resolvedExecutable}');
+  final loader = FontLoader('Roboto');
+  for (final f in ['regular', 'medium', 'bold', 'black']) {
+    final bytes = File('${fonts.path}/roboto-$f.ttf').readAsBytesSync();
+    loader.addFont(Future.value(ByteData.view(bytes.buffer)));
+  }
+  await loader.load();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final tmp = Directory.systemTemp.createTempSync('qth_glance_test');
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('plugins.flutter.io/path_provider'), (_) async => tmp.path);
+
+  setUpAll(() async {
+    await _loadRoboto();
+    await GetStorage.init();
+    WaypointService.instance.load();
+  });
+
+  void clearWaypoints() {
+    final ws = WaypointService.instance;
+    ws.clearEmergency();
+    ws.deactivate();
+  }
+
+  Future<void> pump(WidgetTester t, Size size, Widget child) async {
+    t.view.physicalSize = size;
+    t.view.devicePixelRatio = 1;
+    await t.pumpWidget(MaterialApp(home: Scaffold(backgroundColor: Colors.black, body: child)));
+    await t.pump(const Duration(milliseconds: 400)); // eased rotation settles
+  }
+
+  group('layout: no overflow, fixed zones full size, MOB reachable', () {
+    // Scenarios: (label, poi, nav, mob)
+    final scenarios = <(String, PoiHit?, bool, bool)>[
+      ('long port + VHF', _longCity, false, false),
+      ('SOTA ref', _ref, false, false),
+      ('POI + nav', _longCity, true, false),
+      ('POI + nav + MOB card', _longCity, true, true),
+      ('MOB only', null, false, true),
+      ('nothing', null, false, false),
+    ];
+    for (final (name, w, h) in _screens) {
+      for (final landscape in [false, true]) {
+        testWidgets('$name ${landscape ? 'landscape' : 'portrait'}', (t) async {
+          addTearDown(t.view.reset);
+          addTearDown(clearWaypoints);
+          final size = _usable(w, h, landscape);
+          for (final (label, poi, nav, mob) in scenarios) {
+            clearWaypoints();
+            final ws = WaypointService.instance;
+            if (nav) ws.navigateTo('Nav target with a rather long name', 50.3, 20.2);
+            if (mob) ws.addEmergency(50.079, 19.939);
+            for (final driving in [false, true]) {
+              for (final day in [true, false]) {
+                final vm = _vm(day, poi, speed: driving ? 16.7 : 0, course: 10);
+                await pump(t, size, landscape ? _landscape(vm, driving: driving) : _portrait(vm, driving: driving));
+                final why = '$label driving=$driving day=$day';
+                expect(t.takeException(), isNull, reason: why);
+                final mobRect = t.getRect(find.byType(MobSection));
+                expect(mobRect.bottom, lessThanOrEqualTo(size.height + 0.01), reason: why);
+                // Fixed zones keep full size on every screen at or above the
+                // design height (below it the whole dashboard is scaled).
+                if (landscape || size.height >= DesignHeightFit.portraitMinHeight) {
+                  expect(t.getSize(find.byKey(const ValueKey('dashDial'))).width,
+                      HeadingSection.dialSize(landscape: landscape), reason: why);
+                }
+              }
+            }
+          }
+        });
+      }
+    }
+
+    testWidgets('emphasised rows never overflow (large text scale, real METRO row)', (t) async {
+      // Regression: 360×800 emulator, Kraków / METRO / 2.2 km overflowed by 9 px.
+      addTearDown(t.view.reset);
+      clearWaypoints();
+      final ws = WaypointService.instance;
+      ws.navigateTo('Ojcow castle with a long name', 50.21, 19.83);
+      addTearDown(clearWaypoints);
+      final krakow = PoiHit.city(
+          PoiCategory.cityLarge, const City(name: 'Kraków', country: 'Poland', lat: 50.06, lon: 19.94), _lat, _lon);
+      for (final scale in [1.0, 1.3]) {
+        for (final poi in [krakow, _longCity, _ref]) {
+          for (final (w, v, landscape) in [(320.0, CityVariant.portrait, false), (300.0, CityVariant.landscape, true)]) {
+            final vm = _vm(true, poi, speed: 16.7);
+            await pump(
+                t,
+                const Size(800, 800),
+                MediaQuery(
+                  data: MediaQueryData(size: const Size(800, 800), textScaler: TextScaler.linear(scale)),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    SizedBox(width: w, child: _poiSection(vm, poi, v, emphasis: true)),
+                    SizedBox(
+                        width: w,
+                        child: NavWaypointCard(vm: vm, actions: _actions, landscape: landscape, emphasis: true)),
+                  ]),
+                ));
+            expect(t.takeException(), isNull, reason: '$poi $v scale=$scale');
+          }
+        }
+      }
+    });
+
+    testWidgets('driving emphasis stays modest: arrow ×1.4, bigger distance, same layout', (t) async {
+      addTearDown(t.view.reset);
+      clearWaypoints();
+      final size = _usable(360, 800, false);
+      Future<(double, double)> measure(bool driving) async {
+        await pump(t, size, _portrait(_vm(true, _longCity, speed: driving ? 16.7 : 0), driving: driving));
+        final arrow = t.getSize(find.byType(RelBearingArrow).first).width;
+        final dist = t.widget<Text>(find.byKey(const ValueKey('poiDistance'))).style!.fontSize!;
+        return (arrow, dist);
+      }
+
+      final (a0, d0) = await measure(false);
+      final (a1, d1) = await measure(true);
+      expect(a0, 60);
+      expect(a1 / a0, inInclusiveRange(1.2, 2.0), reason: 'not a screen-filling arrow');
+      expect(d1, greaterThan(d0));
+      expect(find.byType(CitySection), findsOneWidget);
+    });
+  });
+
+  group('compass-ring markers: a shape per target type', () {
+    test('each kind maps to a distinct shape; MOB largest', () {
+      final shapes = {for (final k in MarkerKind.values) k.shape};
+      expect(shapes.length, MarkerKind.values.length);
+      expect(MarkerKind.mob.sizeScale, greaterThan(MarkerKind.nav.sizeScale));
+      expect(MarkerKind.nav.sizeScale, greaterThan(MarkerKind.poi.sizeScale));
+      expect(MarkerKind.mob.shape, MarkerShape.diamond);
+      expect(MarkerKind.nav.shape, MarkerShape.square);
+      expect(MarkerKind.poi.shape, MarkerShape.circle);
+    });
+
+    test('markers are big enough to see at a glance', () {
+      // 96 dp dial: POI ≥ 8 dp radius (16 dp across), MOB ≥ 11 dp.
+      expect(BearingRingPainter.markerRadius(96), greaterThanOrEqualTo(8));
+      expect(BearingRingPainter.markerRadius(96) * MarkerKind.mob.sizeScale, greaterThanOrEqualTo(11));
+    });
+
+    testWidgets('the same shape sits next to each row: POI circle, nav square, MOB diamond', (t) async {
+      addTearDown(t.view.reset);
+      addTearDown(clearWaypoints);
+      clearWaypoints();
+      final ws = WaypointService.instance;
+      ws.navigateTo('Hut', 50.3, 20.2);
+      ws.addEmergency(50.079, 19.939);
+      await pump(t, _usable(360, 800, false), _portrait(_vm(true, _longCity), driving: false));
+      expect(t.takeException(), isNull);
+      MarkerShape glyphIn(Type row) =>
+          t.widget<MarkerGlyph>(find.descendant(of: find.byType(row), matching: find.byType(MarkerGlyph))).shape;
+      expect(glyphIn(CitySection), MarkerShape.circle);
+      expect(glyphIn(NavWaypointCard), MarkerShape.square);
+      expect(glyphIn(MobSection), MarkerShape.diamond);
+    });
+  });
+
+  group('colours', () {
+    testWidgets('night: every text and marker colour is pure red (or black)', (t) async {
+      addTearDown(t.view.reset);
+      addTearDown(clearWaypoints);
+      final size = _usable(360, 800, false);
+      final ws = WaypointService.instance;
+      clearWaypoints();
+      ws.navigateTo('Hut', 50.3, 20.2);
+      ws.addEmergency(50.079, 19.939);
+      for (final driving in [false, true]) {
+        final vm = _vm(false, _ref, speed: driving ? 16.7 : 0);
+        await pump(t, size, _portrait(vm, driving: driving));
+        final leaks = <String>[];
+        for (final e in find.byType(Text).evaluate()) {
+          final c = (e.widget as Text).style?.color;
+          if (c != null && !_pureRedOrBlack(c)) leaks.add('text "${(e.widget as Text).data}" $c');
+        }
+        for (final e in find.byType(MarkerGlyph).evaluate()) {
+          final c = (e.widget as MarkerGlyph).color;
+          if (!_pureRedOrBlack(c)) leaks.add('glyph $c');
+        }
+        for (final m in vm.markers) {
+          if (!_pureRedOrBlack(m.color)) leaks.add('marker ${m.shape} ${m.color}');
+        }
+        expect(leaks, isEmpty, reason: 'driving=$driving');
+      }
+      final n = Palette.of(false);
+      expect(_pureRedOrBlack(n.dialRing) && _pureRedOrBlack(n.dialNorth), isTrue);
+    });
+
+    testWidgets('day: glance numbers stay sunlight-readable (contrast ≥ 4.5:1 on black)', (t) async {
+      addTearDown(t.view.reset);
+      clearWaypoints();
+      double contrast(Color c) => (c.computeLuminance() + 0.05) / 0.05;
+      for (final driving in [false, true]) {
+        await pump(t, _usable(360, 800, false), _portrait(_vm(true, _ref, speed: 16.7), driving: driving));
+        for (final key in ['poiDistance', 'dashSpeed', 'dashLat', 'dashTime']) {
+          final c = t.widget<Text>(find.byKey(ValueKey(key))).style!.color!;
+          expect(contrast(c), greaterThanOrEqualTo(4.5), reason: '$key driving=$driving');
+        }
+      }
+      // "Subdued" secondary info: still ≥ 4.5:1 (it uses textTertiary).
+      await pump(t, _usable(360, 800, false),
+          CoordsSection(vm: _vm(true, _ref), actions: _actions, landscape: false, quiet: true));
+      for (final key in ['dashLat', 'dashTime']) {
+        expect(contrast(t.widget<Text>(find.byKey(ValueKey(key))).style!.color!), greaterThanOrEqualTo(4.5));
+      }
+    });
+  });
+
+  group('dial', () {
+    test('north-up dial: heading changes alone do not repaint it; wind-rose does', () {
+      final a = BearingRingPainter(primaryHeading: 0, markers: const [], dayMode: true);
+      final b = BearingRingPainter(primaryHeading: 90, markers: const [], dayMode: true);
+      expect(b.shouldRepaint(a), isFalse);
+      final ra = BearingRingPainter(primaryHeading: 0, markers: const [], dayMode: true, windRoseMode: true);
+      final rb = BearingRingPainter(primaryHeading: 90, markers: const [], dayMode: true, windRoseMode: true);
+      expect(rb.shouldRepaint(ra), isTrue);
+    });
+
+    test('dial geometry: the arrow clears the letters on the ring', () {
+      for (final s in [84.0, 96.0]) {
+        final tip = BearingRingPainter.arrowSize(s) / 2 * 0.92;
+        expect(tip, lessThanOrEqualTo(BearingRingPainter.ringRadius(s) - BearingRingPainter.northFontSize(s) * 0.55));
+        expect(BearingRingPainter.northFontSize(s), greaterThanOrEqualTo(16), reason: 'N readable at a glance');
+      }
+    });
+  });
+
+  group('settings', () {
+    testWidgets('driving layout + secondary info: chips set and persist the choice', (t) async {
+      final store = <String, Object?>{};
+      DrivingLayoutSetting.bind(read: () => store[DrivingLayoutSetting.key], write: (v) => store[DrivingLayoutSetting.key] = v);
+      DrivingSecondarySetting.bind(
+          read: () => store[DrivingSecondarySetting.key], write: (v) => store[DrivingSecondarySetting.key] = v);
+      expect(DrivingLayoutSetting.pref.value, DrivingLayoutPref.auto);
+      expect(DrivingSecondarySetting.pref.value, DrivingSecondary.normal, reason: 'default: no dimming');
+      await t.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: const [DrivingLayoutTile(dayMode: true)]))));
+      await t.tap(find.byKey(const ValueKey('drivingLayout_always')));
+      await t.tap(find.byKey(const ValueKey('drivingSecondary_subdued')));
+      await t.pump();
+      expect(store[DrivingLayoutSetting.key], DrivingLayoutPref.always.index);
+      expect(store[DrivingSecondarySetting.key], DrivingSecondary.subdued.index);
+      // A fresh binding (app restart) reads them back.
+      DrivingLayoutSetting.bind(read: () => store[DrivingLayoutSetting.key], write: (_) {});
+      DrivingSecondarySetting.bind(read: () => store[DrivingSecondarySetting.key], write: (_) {});
+      expect(DrivingLayoutSetting.pref.value, DrivingLayoutPref.always);
+      expect(DrivingSecondarySetting.pref.value, DrivingSecondary.subdued);
+    });
+  });
+}

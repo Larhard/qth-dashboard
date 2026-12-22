@@ -7,24 +7,31 @@ import 'dashboard_vm.dart';
 /// Coordinates block: lat/lon (tap to copy, long-press to cycle format), the
 /// IARU/MGRS locator row, altitude/accuracy, and the GPS-calibrated clock.
 /// Presentational — all data + callbacks come from [DashboardVm]/[DashboardActions].
+///
+/// [quiet] (driving layout with "Subdued" secondary info, S26): same sizes
+/// (fixed zone); lat/lon, locator and clock one step quieter (textTertiary:
+/// day #CCCCCC ≈ 13:1 on black, night kN2) — still sunlight-readable.
 class CoordsSection extends StatelessWidget {
   final DashboardVm vm;
   final DashboardActions actions;
   final bool landscape;
+  final bool quiet;
 
   const CoordsSection({
     super.key,
     required this.vm,
     required this.actions,
     required this.landscape,
+    this.quiet = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final pal = Palette.of(vm.dayMode);
     final coordStyle = TextStyle(
       fontSize: 22,
-      color: Palette.of(vm.dayMode).textPrimary,
-      fontWeight: FontWeight.w600,
+      color: quiet ? pal.textTertiary : pal.textPrimary,
+      fontWeight: quiet ? FontWeight.w500 : FontWeight.w600,
       fontFeatures: const [FontFeature.tabularFigures()],
     );
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -33,7 +40,7 @@ class CoordsSection extends StatelessWidget {
         onLongPress: actions.toggleCoordFormat,
         behavior: HitTestBehavior.opaque,
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(vm.latStr, style: coordStyle),
+          Text(vm.latStr, key: const ValueKey('dashLat'), style: coordStyle),
           const SizedBox(height: 2),
           Text(vm.lonStr, style: coordStyle),
         ]),
@@ -53,7 +60,7 @@ class CoordsSection extends StatelessWidget {
   Widget _locatorRow({required double fontSize, required double letterSpacing}) {
     final pal = Palette.of(vm.dayMode);
     final isMaidenhead = vm.locatorType == LocatorType.maidenhead;
-    final locColor = isMaidenhead ? pal.pick(kDGps, kN2) : pal.amber;
+    final locColor = quiet ? pal.textTertiary : (isMaidenhead ? pal.pick(kDGps, kN2) : pal.amber);
     final labelColor = isMaidenhead ? pal.gpsLabel : pal.amberLabel;
     final locFontSize = isMaidenhead ? fontSize : fontSize * 0.72;
     final locLetterSpacing = isMaidenhead ? letterSpacing : 0.5;
@@ -114,7 +121,9 @@ class CoordsSection extends StatelessWidget {
     final now = DateTime.now().add(vm.gpsClockOffset);
     final dateStr = formatDateYmd(now, utc: vm.timeUtc);
     final timeStr = formatTimeHms(now, utc: vm.timeUtc);
-    final color = vm.dayMode ? (vm.timeUtc ? kDGps : kDAmb) : kN2;
+    final color = quiet
+        ? Palette.of(vm.dayMode).textTertiary
+        : (vm.dayMode ? (vm.timeUtc ? kDGps : kDAmb) : kN2);
     final labelColor = vm.dayMode ? (vm.timeUtc ? kDGpsL : kDAmbs) : kN3;
     final label = vm.timeUtc ? 'UTC' : 'LCL';
     final labelSize = fontSize >= 16 ? 12.0 : 11.0;
@@ -129,6 +138,7 @@ class CoordsSection extends StatelessWidget {
                 fontFeatures: const [FontFeature.tabularFigures()])),
         const SizedBox(width: 8),
         Text(timeStr,
+            key: const ValueKey('dashTime'),
             style: TextStyle(
                 fontSize: fontSize,
                 color: color,

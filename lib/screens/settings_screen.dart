@@ -15,6 +15,7 @@ import '../theme/palette.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/activation_transfer_section.dart';
 import '../widgets/bandplan_screen.dart';
+import '../widgets/driving_layout_tile.dart';
 import '../widgets/in_zone_badge.dart' show InZoneAlertSwitchTile;
 import '../widgets/playground_data_tile.dart';
 import '../widgets/program_guide_screen.dart';
@@ -262,6 +263,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [
+          _section('Dashboard'),
+          DrivingLayoutTile(dayMode: widget.dayMode),
+          Divider(color: _pal.divider, height: 32),
           _section('Nearby POI categories',
               'The dashboard shows the nearest point of the current category. '
               'Long-press it to cycle through the categories enabled here; tap it to '

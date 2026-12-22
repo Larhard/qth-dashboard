@@ -8,6 +8,7 @@ import '../utils/text_fit.dart';
 import 'dashboard_vm.dart';
 import 'in_zone_badge.dart';
 import 'poi_widgets.dart';
+import 'compass_painters.dart' show MarkerGlyph, MarkerShape;
 import 'rel_bearing_arrow.dart';
 
 enum CityVariant { portrait, landscape, compact }
@@ -28,6 +29,10 @@ class CitySection extends StatelessWidget {
   final void Function(InZoneEntry entry)? onTapPinnedZone;
   final ValueListenable<double>? headingListenable;
 
+  /// Driving layout (S26): a modestly larger arrow (×1.4) and bigger distance
+  /// digits; the layout is otherwise the same.
+  final bool emphasis;
+
   const CitySection({
     super.key,
     required this.hit,
@@ -37,6 +42,7 @@ class CitySection extends StatelessWidget {
     this.inZone = InZoneSummary.none,
     this.onTapPinnedZone,
     this.headingListenable,
+    this.emphasis = false,
   });
 
   Color get _color => vm.poiColor;
@@ -58,6 +64,18 @@ class CitySection extends StatelessWidget {
     final l = headingListenable;
     return l == null ? arrow(vm.heading) : ValueListenableBuilder<double>(valueListenable: l, builder: (_, h, __) => arrow(h));
   }
+
+  /// The bearing / distance row. With [emphasis] the bigger digits may not fit
+  /// beside the tag: the whole row then scales down (FittedBox, never
+  /// overflows); normally the country text ellipsises ([_flex]).
+  Widget _fitRow(List<Widget> children) => emphasis
+      ? FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(mainAxisSize: MainAxisSize.min, children: children))
+      : Row(children: children);
+
+  Widget _flex(Widget w) => emphasis ? w : Flexible(child: w);
 
   /// Pinned zones only (a city has no zone of its own).
   Widget _badge(double fontSize, double maxWidth) => inZone.pinned.isEmpty
@@ -86,11 +104,16 @@ class CitySection extends StatelessWidget {
       );
 
   Widget _portrait() => Row(children: [
-        _arrow(60),
+        _arrow(emphasis ? 84 : 60),
         const SizedBox(width: 16),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              // Same shape as this POI's marker on the compass ring.
+              Padding(
+                padding: const EdgeInsets.only(top: 12, right: 6),
+                child: MarkerGlyph(MarkerShape.circle, color: _color, size: 14),
+              ),
               Expanded(
                 child: LayoutBuilder(builder: (_, bc) {
                   final fs = fitFontSize(_city.name, bc.maxWidth, maxSize: 32, minSize: 18);
@@ -103,27 +126,27 @@ class CitySection extends StatelessWidget {
               _badge(11, 112),
               _info(20),
             ]),
-            Row(children: [
+            _fitRow([
               Text('${hit.bearingDeg.round()}°',
                   style: TextStyle(
                       fontSize: 22, color: _subColor,
                       fontFeatures: const [FontFeature.tabularFigures()])),
               const SizedBox(width: 18),
               Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
+                  key: const ValueKey('poiDistance'),
                   style: TextStyle(
-                      fontSize: 22, color: _color, fontWeight: FontWeight.w600,
+                      fontSize: emphasis ? 30 : 22, color: _color,
+                      fontWeight: emphasis ? FontWeight.w800 : FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()])),
               const SizedBox(width: 14),
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 10),
               const SizedBox(width: 6),
-              Flexible(
-                child: Text(_city.country,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                        fontSize: 14, color: _subColor.withValues(alpha: 0.7),
-                        fontFeatures: const [FontFeature.tabularFigures()])),
-              ),
+              _flex(Text(_city.country,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      fontSize: 14, color: _subColor.withValues(alpha: 0.7),
+                      fontFeatures: const [FontFeature.tabularFigures()]))),
             ]),
             if (_city.vhf.isNotEmpty)
               GestureDetector(
@@ -147,11 +170,15 @@ class CitySection extends StatelessWidget {
       ]);
 
   Widget _landscape() => Row(children: [
-        _arrow(44),
+        _arrow(emphasis ? 60 : 44),
         const SizedBox(width: 10),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
+              Padding(
+                padding: const EdgeInsets.only(right: 5),
+                child: MarkerGlyph(MarkerShape.circle, color: _color, size: 11),
+              ),
               Flexible(
                 child: LayoutBuilder(builder: (_, bc) {
                   final fs = fitFontSize(_city.name, bc.maxWidth, maxSize: 24, minSize: 10);
@@ -175,7 +202,8 @@ class CitySection extends StatelessWidget {
               const SizedBox(width: 10),
               Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
                   style: TextStyle(
-                      fontSize: 16, color: _color, fontWeight: FontWeight.w600,
+                      fontSize: emphasis ? 21 : 16, color: _color,
+                      fontWeight: emphasis ? FontWeight.w800 : FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()])),
               const SizedBox(width: 8),
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 9),

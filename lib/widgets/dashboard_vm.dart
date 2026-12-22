@@ -4,6 +4,7 @@ import 'package:geolocator/geolocator.dart';
 import '../models/poi_hit.dart';
 import '../settings/display_settings.dart';
 import '../utils/formatting.dart' show SpeedUnit;
+import 'compass_painters.dart' show BearingMarker;
 
 /// What the dashboard sections need to render and what they can do.
 ///
@@ -83,7 +84,7 @@ class DashboardVm {
   final double? trackBearing;
   final double? lastValidGpsHeading;
   final ValueListenable<double> compassNotifier;
-  final List<({double bearingDeg, Color color, double sizeScale})> markers;
+  final List<BearingMarker> markers; // compass-ring targets (shape per type)
 
   // Nearest point of interest of the current category (city, port, or ham
   // reference); null while nothing is active or a reference table is loading.

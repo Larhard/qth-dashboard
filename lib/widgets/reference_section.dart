@@ -9,6 +9,7 @@ import 'city_section.dart' show CityVariant;
 import 'dashboard_vm.dart';
 import 'in_zone_badge.dart';
 import 'poi_widgets.dart';
+import 'compass_painters.dart' show MarkerGlyph, MarkerShape;
 import 'rel_bearing_arrow.dart';
 
 /// Nearest amateur-radio reference (SOTA, POTA, WWFF…) on the dashboard.
@@ -31,6 +32,10 @@ class ReferenceSection extends StatelessWidget {
   final void Function(InZoneEntry entry)? onTapPinnedZone;
   final ValueListenable<double>? headingListenable;
 
+  /// Driving layout (S26): a modestly larger arrow (×1.4) and bigger distance
+  /// digits; the layout is otherwise the same.
+  final bool emphasis;
+
   const ReferenceSection({
     super.key,
     required this.hit,
@@ -40,6 +45,7 @@ class ReferenceSection extends StatelessWidget {
     this.inZone = InZoneSummary.none,
     this.onTapPinnedZone,
     this.headingListenable,
+    this.emphasis = false,
   });
 
   Color get _color => vm.poiColor;
@@ -98,30 +104,48 @@ class ReferenceSection extends StatelessWidget {
                 fontSize: fs, fontWeight: FontWeight.w800, color: _color, letterSpacing: 0.5));
       });
 
-  Widget _distRow(double fs) => Row(children: [
+  // With [emphasis] the row scales down as a whole instead (bigger digits).
+  Widget _distRow(double fs) => emphasis
+      ? FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(mainAxisSize: MainAxisSize.min, children: _distChildren(fs)))
+      : Row(children: _distChildren(fs));
+
+  List<Widget> _distChildren(double fs) => [
         Text('${hit.bearingDeg.round()}°',
             style: TextStyle(fontSize: fs, color: _subColor,
                 fontFeatures: const [FontFeature.tabularFigures()])),
         SizedBox(width: fs * 0.8),
         Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
-            style: TextStyle(fontSize: fs, color: _color, fontWeight: FontWeight.w600,
+            key: const ValueKey('poiDistance'),
+            style: TextStyle(
+                fontSize: emphasis ? fs * 1.35 : fs, color: _color,
+                fontWeight: emphasis ? FontWeight.w800 : FontWeight.w600,
                 fontFeatures: const [FontFeature.tabularFigures()])),
         if (hit.ref!.altM > 0) ...[
           SizedBox(width: fs * 0.8),
-          Flexible(
-            child: Text(formatAlt(hit.ref!.altM.toDouble(), vm.speedUnit),
-                maxLines: 1, overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: fs * 0.75, color: _subColor)),
-          ),
+          if (emphasis)
+            Text(formatAlt(hit.ref!.altM.toDouble(), vm.speedUnit),
+                maxLines: 1, style: TextStyle(fontSize: fs * 0.75, color: _subColor))
+          else
+            Flexible(
+              child: Text(formatAlt(hit.ref!.altM.toDouble(), vm.speedUnit),
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: fs * 0.75, color: _subColor)),
+            ),
         ],
-      ]);
+      ];
 
   Widget _portrait() => Row(children: [
-        _arrow(60),
+        _arrow(emphasis ? 84 : 60),
         const SizedBox(width: 16),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
+              // Same shape as this POI's marker on the compass ring.
+              MarkerGlyph(MarkerShape.circle, color: _color, size: 14),
+              const SizedBox(width: 6),
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 11),
               const SizedBox(width: 8),
               Expanded(child: _refLine(30, 16)),
@@ -140,11 +164,13 @@ class ReferenceSection extends StatelessWidget {
       ]);
 
   Widget _landscape() => Row(children: [
-        _arrow(44),
+        _arrow(emphasis ? 60 : 44),
         const SizedBox(width: 10),
         Expanded(
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Row(children: [
+              MarkerGlyph(MarkerShape.circle, color: _color, size: 11),
+              const SizedBox(width: 5),
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 9),
               const SizedBox(width: 6),
               Expanded(child: _refLine(20, 10)),

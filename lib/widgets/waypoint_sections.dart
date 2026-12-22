@@ -57,7 +57,11 @@ class NavWaypointCard extends StatelessWidget {
   final DashboardVm vm;
   final DashboardActions actions;
   final bool landscape;
-  const NavWaypointCard({super.key, required this.vm, required this.actions, required this.landscape});
+
+  /// Driving layout (S26): modestly larger arrow (×1.4) and distance digits.
+  final bool emphasis;
+  const NavWaypointCard(
+      {super.key, required this.vm, required this.actions, required this.landscape, this.emphasis = false});
 
   @override
   Widget build(BuildContext context) {
@@ -69,8 +73,9 @@ class NavWaypointCard extends StatelessWidget {
     final d = haversineKm(pos.latitude, pos.longitude, wp.lat, wp.lon);
     final navColor = pal.nav;
     final navSub = pal.navLabel;
-    final arrowSz = landscape ? 36.0 : 50.0;
+    final arrowSz = (landscape ? 36.0 : 50.0) * (emphasis ? 1.4 : 1);
     final dataFz = landscape ? 16.0 : 22.0;
+    final distFz = dataFz * (emphasis ? 1.35 : 1);
     return Padding(
       padding: const EdgeInsets.all(3),
       child: Listener(
@@ -91,19 +96,31 @@ class NavWaypointCard extends StatelessWidget {
               Expanded(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(wp.name,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 14, color: navSub, letterSpacing: 1.2)),
                   Row(children: [
-                    Text('${b.round()}°',
-                        style: TextStyle(fontSize: dataFz, color: navSub,
-                            fontFeatures: const [FontFeature.tabularFigures()])),
-                    const SizedBox(width: 12),
-                    Text(formatDistanceUnit(d, vm.speedUnit),
-                        style: TextStyle(fontSize: dataFz, color: navColor,
-                            fontWeight: FontWeight.w600,
-                            fontFeatures: const [FontFeature.tabularFigures()])),
+                    // Same shape as the nav marker on the compass ring.
+                    MarkerGlyph(MarkerShape.square, color: navColor, size: 12),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(wp.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 14, color: navSub, letterSpacing: 1.2)),
+                    ),
                   ]),
+                  FittedBox(
+                    fit: BoxFit.scaleDown,
+                    alignment: Alignment.centerLeft,
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Text('${b.round()}°',
+                          style: TextStyle(fontSize: dataFz, color: navSub,
+                              fontFeatures: const [FontFeature.tabularFigures()])),
+                      const SizedBox(width: 12),
+                      Text(formatDistanceUnit(d, vm.speedUnit),
+                          key: const ValueKey('navDistance'),
+                          style: TextStyle(fontSize: distFz, color: navColor,
+                              fontWeight: emphasis ? FontWeight.w800 : FontWeight.w600,
+                              fontFeatures: const [FontFeature.tabularFigures()])),
+                    ]),
+                  ),
                 ],
               )),
             ]),
@@ -200,10 +217,15 @@ class MobSection extends StatelessWidget {
                           FittedBox(
                             fit: BoxFit.scaleDown,
                             alignment: Alignment.centerLeft,
-                            child: Text(mob.name,
+                            child: Row(mainAxisSize: MainAxisSize.min, children: [
+                              // Same shape as the MOB marker on the compass ring.
+                              MarkerGlyph(MarkerShape.diamond, color: cName, size: nameFontSize * 0.8),
+                              const SizedBox(width: 6),
+                              Text(mob.name,
                                 style: TextStyle(
                                     fontSize: nameFontSize, fontWeight: FontWeight.w900,
                                     color: cName, letterSpacing: 1.5)),
+                            ]),
                           ),
                           Row(children: [
                             Text('${b.round()}°',

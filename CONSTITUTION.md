@@ -124,12 +124,15 @@ ADAPTIVE mid  →  city + nav + anchor      (shrinks uniformly to fit leftover s
 FIXED bottom  →  MOB                       (always full size, always reachable)
 ```
 
-- The adaptive middle is wrapped by **`_adaptiveSecondary()`** —
+- The adaptive middle is wrapped by **`AdaptiveMiddle`** (`lib/widgets/dashboard_layout.dart`) —
   `Expanded → LayoutBuilder → FittedBox(scaleDown) → SizedBox(width) → Column`.
   It renders at natural size when there's room and **shrinks uniformly** (never
   enlarges, never scrolls, never overlaps) when crowded. **Any widget added to
   the middle automatically participates** in shrink-to-fit, so new sections
   cannot break the layout.
+- **Below the mandatory sizes** (e.g. 320 × 568 phones) a portrait height under
+  `DesignHeightFit.portraitMinHeight` scales the whole dashboard uniformly; the
+  mandatory resolutions never reach it.
 - **Only the secondary block shrinks.** Heading, coordinates and MOB keep their
   full size in every scenario (product decision — those are the safety-critical,
   glance-while-driving elements).
