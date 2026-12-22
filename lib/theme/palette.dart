@@ -142,6 +142,18 @@ const kNMapAccuracy = Color(0x40CC0000); // night accuracy disc (translucent kN1
 /// is the SINGLE definition of that role's day and night colour — change it here
 /// and every screen follows.  Night values are always `kN*` (or black), so the
 /// pure-red rule cannot be violated by a call site.
+// Band-plan segment types (lib/widgets/bandplan_screen.dart). Night mode uses
+// the red ramp and tells the types apart by brightness + hatching instead.
+const kDBandCw  = Color(0xFF4FC3F7); // CW
+const kDBandNb  = Color(0xFF4DB6AC); // narrow digital
+const kDBandDig = Color(0xFF9575CD); // digital / unattended
+const kDBandAll = Color(0xFF81C784); // all modes (SSB)
+const kDBandFm  = Color(0xFFFFB74D); // FM simplex
+const kDBandRep = Color(0xFFFF8A65); // repeaters
+const kDBandBcn = Color(0xFFFFF176); // beacons
+const kDBandSat = Color(0xFFF06292); // satellites
+const kDBandX   = Color(0xFF90A4AE); // special (guard band, ATV, links)
+
 class Palette {
   final bool day;
   const Palette(this.day);
@@ -248,6 +260,19 @@ class Palette {
   Color get mapAttributionText => day ? kDFg2 : kN3;
   Color get mapZoneCommon => day ? kDCityP : kN0;    // common area of pinned zones
   Color get mapZonePin    => day ? kDFg0 : kN1;      // ring around a pinned POI
+
+  // Band-plan segment fill by type (cw, nb, dig, all, fm, rep, bcn, sat, x).
+  Color bandSegment(String type) => switch (type) {
+        'cw'  => day ? kDBandCw  : kN1,
+        'nb'  => day ? kDBandNb  : kN2,
+        'dig' => day ? kDBandDig : kN3,
+        'all' => day ? kDBandAll : kN2,
+        'fm'  => day ? kDBandFm  : kN1,
+        'rep' => day ? kDBandRep : kN3,
+        'bcn' => day ? kDBandBcn : kN0,
+        'sat' => day ? kDBandSat : kN2,
+        _     => day ? kDBandX   : kN4,
+      };
 
   // Hold-to-clear / progress ring animation endpoints
   Color get ringIdle   => day ? kDEmgRingDim : kNEmgRingDim;

@@ -1,0 +1,26 @@
+{
+ "format": 1,
+ "plans": [
+  {
+   "id": "iaru_r1",
+   "name": "IARU Region 1 (Polish allocations)",
+   "region": 1,
+   "file": "iaru_r1.json",
+   "licences": ["pl_kat1", "pl_kat3"]
+  },
+  {
+   "id": "iaru_r2",
+   "name": "IARU Region 2 (US licence classes)",
+   "region": 2,
+   "file": "iaru_r2.json",
+   "licences": ["us_extra", "us_general", "us_technician"]
+  },
+  {
+   "id": "iaru_r3",
+   "name": "IARU Region 3",
+   "region": 3,
+   "file": "iaru_r3.json",
+   "licences": []
+  }
+ ]
+}

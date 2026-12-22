@@ -1,0 +1,1520 @@
+{
+ "format": 1,
+ "id": "iaru_r3",
+ "region": 3,
+ "version": "6 November 2024",
+ "title": "IARU Region 3 band plan",
+ "source": "IARU Region 3 Band Plan, R3-004 Rev.2 (6 November 2024, https://www.iaru-r3.org/wp-content/uploads/2025/01/R3-004-Band-Plans-IARU-Region-3.pdf); FT8 / FT4 from the WSJT-X frequency list; NCDXF beacons from ncdxf.org. Checked 22 Dec 2026.",
+ "attribution": "Band plan: IARU Region 3 (iaru-r3.org).",
+ "disclaimer": "A quick reference, not the regulation. Band plans are voluntary IARU recommendations; your licence and national regulations decide what you may transmit. Check them, especially abroad.",
+ "modes": [
+  {
+   "id": "cw",
+   "label": "CW",
+   "hint": "Morse"
+  },
+  {
+   "id": "ssb",
+   "label": "SSB",
+   "hint": "LSB / USB phone"
+  },
+  {
+   "id": "am",
+   "label": "AM",
+   "hint": "AM phone"
+  },
+  {
+   "id": "fm",
+   "label": "FM",
+   "hint": "FM phone, simplex and repeaters"
+  },
+  {
+   "id": "digital",
+   "label": "Digital",
+   "hint": "Narrow data: FT8, FT4, PSK, RTTY, WSPR, APRS"
+  },
+  {
+   "id": "digitalWide",
+   "label": "Wide data",
+   "hint": "Packet, high-speed data, wideband digital"
+  },
+  {
+   "id": "sstv",
+   "label": "SSTV",
+   "hint": "Slow-scan TV"
+  },
+  {
+   "id": "dv",
+   "label": "DV",
+   "hint": "Digital voice: D-STAR, DMR, C4FM, FreeDV"
+  },
+  {
+   "id": "atv",
+   "label": "ATV",
+   "hint": "Amateur TV, DATV"
+  },
+  {
+   "id": "satellite",
+   "label": "Satellite",
+   "hint": "Satellite up- and downlinks, ISS"
+  },
+  {
+   "id": "beacon",
+   "label": "Beacons",
+   "hint": "Beacon sub-bands (listen; transmit only as a beacon)"
+  }
+ ],
+ "types": {
+  "cw": {
+   "label": "CW",
+   "modes": [
+    "cw"
+   ]
+  },
+  "nb": {
+   "label": "Narrow digital",
+   "modes": [
+    "cw",
+    "digital"
+   ]
+  },
+  "dig": {
+   "label": "Digital / unattended",
+   "modes": [
+    "cw",
+    "digital",
+    "digitalWide"
+   ]
+  },
+  "all": {
+   "label": "All modes (SSB)",
+   "modes": [
+    "cw",
+    "ssb",
+    "am",
+    "digital",
+    "sstv",
+    "dv"
+   ]
+  },
+  "fm": {
+   "label": "FM",
+   "modes": [
+    "fm",
+    "dv"
+   ]
+  },
+  "rep": {
+   "label": "Repeaters",
+   "modes": [
+    "fm",
+    "dv"
+   ]
+  },
+  "bcn": {
+   "label": "Beacons",
+   "modes": [
+    "beacon"
+   ]
+  },
+  "sat": {
+   "label": "Satellites",
+   "modes": [
+    "satellite"
+   ]
+  },
+  "x": {
+   "label": "Special",
+   "modes": []
+  }
+ },
+ "licences": [],
+ "generalNotes": [
+  "LSB below 10 MHz, USB above; 60 m uses USB.",
+  "Band plans are voluntary; licence and national rules decide.",
+  "R2 contest-free: 2200 m, 630 m, 60, 30, 17, 12 m.",
+  "Japan: MIC/JARL plan is legally binding and differs, mainly on 160/80/75 m and VHF/UHF.",
+  "Australia: follow ACMA licence conditions and the WIA plan; 80 m has a gap and 60 m is not generally allocated.",
+  "NCDXF / IARU beacons on 14100, 18110, 21150, 24930, 28200 kHz: 18 beacons, 10 s each, every 3 minutes, each steps up one band; 100 W callsign and first dash, then 10 W, 1 W, 0.1 W (ncdxf.org).",
+  "SOTA / POTA \"customary\" frequencies are community practice, not an official list (unverified); stay just off the exact QRP centres."
+ ],
+ "bands": [
+  {
+   "id": "2200m",
+   "name": "2200 m",
+   "rangeFrom": 135.7,
+   "rangeTo": 137.8,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 135.7,
+     "to": 137.8,
+     "type": "nb",
+     "label": "",
+     "desc": "CW, QRSS, digital (500 Hz)"
+    }
+   ],
+   "centres": [],
+   "info": "secondary",
+   "licence": {}
+  },
+  {
+   "id": "630m",
+   "name": "630 m",
+   "rangeFrom": 472,
+   "rangeTo": 479,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 472.0,
+     "to": 479.0,
+     "type": "nb",
+     "label": "CW / dig",
+     "desc": "CW and digital (500 Hz)"
+    }
+   ],
+   "centres": [],
+   "info": "secondary",
+   "licence": {}
+  },
+  {
+   "id": "160m",
+   "name": "160 m",
+   "rangeFrom": 1800,
+   "rangeTo": 2000,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 1800.0,
+     "to": 1830.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW (200 Hz)"
+    },
+    {
+     "from": 1830.0,
+     "to": 1840.0,
+     "type": "nb",
+     "label": "",
+     "desc": "CW and narrowband (500 Hz)"
+    },
+    {
+     "from": 1840.0,
+     "to": 2000.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "all modes (2.7 kHz)"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRP CW 1836",
+     "freq": 1836,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 1840",
+     "freq": 1840,
+     "modes": [
+      "digital"
+     ]
+    }
+   ],
+   "info": "primary",
+   "licence": {}
+  },
+  {
+   "id": "80m",
+   "name": "80 m",
+   "rangeFrom": 3500,
+   "rangeTo": 3900,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 3500.0,
+     "to": 3510.0,
+     "type": "cw",
+     "label": "CW DX",
+     "desc": "CW, DX"
+    },
+    {
+     "from": 3510.0,
+     "to": 3535.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW"
+    },
+    {
+     "from": 3535.0,
+     "to": 3600.0,
+     "type": "all",
+     "label": "",
+     "desc": "CW, phone, digital"
+    },
+    {
+     "from": 3600.0,
+     "to": 3775.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "CW, digital, phone"
+    },
+    {
+     "from": 3775.0,
+     "to": 3800.0,
+     "type": "all",
+     "label": "DX",
+     "desc": "CW, phone, DX"
+    },
+    {
+     "from": 3800.0,
+     "to": 3900.0,
+     "type": "all",
+     "label": "",
+     "desc": "CW, phone, digital"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRP CW 3560",
+     "freq": 3560,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 3573",
+     "freq": 3573,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 3575",
+     "freq": 3575,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "Emergency (R3, +/-5 kHz) 3600",
+     "freq": 3600,
+     "modes": [],
+     "emergency": true
+    },
+    {
+     "text": "QRP SSB / digital voice 3690",
+     "freq": 3690,
+     "modes": [
+      "ssb",
+      "dv"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "SSTV / image 3735",
+     "freq": 3735,
+     "modes": [
+      "sstv"
+     ]
+    },
+    {
+     "text": "DX phone 3795",
+     "freq": 3795,
+     "modes": [
+      "ssb"
+     ]
+    },
+    {
+     "text": "SSTV / image 3845",
+     "freq": 3845,
+     "modes": [
+      "sstv"
+     ]
+    }
+   ],
+   "info": "primary; national allocations differ widely",
+   "licence": {}
+  },
+  {
+   "id": "60m",
+   "name": "60 m",
+   "rangeFrom": 5351.5,
+   "rangeTo": 5366.5,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 5351.5,
+     "to": 5354.0,
+     "type": "nb",
+     "label": "CW / dig",
+     "desc": "CW and narrowband (500 Hz)"
+    },
+    {
+     "from": 5354.0,
+     "to": 5366.0,
+     "type": "all",
+     "label": "USB",
+     "desc": "all modes, USB"
+    },
+    {
+     "from": 5366.0,
+     "to": 5366.5,
+     "type": "nb",
+     "label": "",
+     "desc": "weak signal (20 Hz)"
+    }
+   ],
+   "centres": [
+    {
+     "text": "FT8 5357",
+     "freq": 5357,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 5357",
+     "freq": 5357,
+     "modes": [
+      "digital"
+     ]
+    }
+   ],
+   "info": "secondary; not allowed everywhere",
+   "licence": {}
+  },
+  {
+   "id": "40m",
+   "name": "40 m",
+   "rangeFrom": 7000,
+   "rangeTo": 7200,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 7000.0,
+     "to": 7030.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW (200 Hz)"
+    },
+    {
+     "from": 7030.0,
+     "to": 7040.0,
+     "type": "all",
+     "label": "",
+     "desc": "CW, narrowband, phone"
+    },
+    {
+     "from": 7040.0,
+     "to": 7060.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes"
+    },
+    {
+     "from": 7060.0,
+     "to": 7100.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "all modes"
+    },
+    {
+     "from": 7100.0,
+     "to": 7200.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRP CW 7030",
+     "freq": 7030,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT4 7047.5",
+     "freq": 7047.5,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "Digital voice 7070",
+     "freq": 7070,
+     "modes": [
+      "dv"
+     ]
+    },
+    {
+     "text": "FT8 7074",
+     "freq": 7074,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "QRP SSB 7090",
+     "freq": 7090,
+     "modes": [
+      "ssb"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "DX phone 7095",
+     "freq": 7095,
+     "modes": [
+      "ssb"
+     ]
+    },
+    {
+     "text": "Emergency (R3, +/-5 kHz) 7110",
+     "freq": 7110,
+     "modes": [],
+     "emergency": true
+    },
+    {
+     "text": "SSTV / image 7165",
+     "freq": 7165,
+     "modes": [
+      "sstv"
+     ]
+    },
+    {
+     "text": "SOTA/POTA CW 7032 (customary)",
+     "freq": 7032,
+     "modes": [
+      "cw"
+     ],
+     "verified": false
+    }
+   ],
+   "info": "primary",
+   "licence": {}
+  },
+  {
+   "id": "30m",
+   "name": "30 m",
+   "rangeFrom": 10100,
+   "rangeTo": 10150,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 10100.0,
+     "to": 10130.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW (200 Hz)"
+    },
+    {
+     "from": 10130.0,
+     "to": 10150.0,
+     "type": "nb",
+     "label": "dig",
+     "desc": "CW and digital (500 Hz)"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRP CW 10116",
+     "freq": 10116,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 10136",
+     "freq": 10136,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 10140",
+     "freq": 10140,
+     "modes": [
+      "digital"
+     ]
+    }
+   ],
+   "info": "secondary",
+   "notes": "The R3 table starts this band at 10110 kHz; the ITU allocation starts at 10100. 10100-10110 as CW here is unverified.",
+   "licence": {}
+  },
+  {
+   "id": "20m",
+   "name": "20 m",
+   "rangeFrom": 14000,
+   "rangeTo": 14350,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 14000.0,
+     "to": 14070.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW"
+    },
+    {
+     "from": 14070.0,
+     "to": 14099.5,
+     "type": "nb",
+     "label": "dig",
+     "desc": "CW and narrowband (500 Hz)"
+    },
+    {
+     "from": 14099.5,
+     "to": 14100.5,
+     "type": "bcn",
+     "label": "",
+     "desc": "IBP beacons"
+    },
+    {
+     "from": 14100.5,
+     "to": 14112.0,
+     "type": "all",
+     "label": "",
+     "desc": "CW, digital, phone"
+    },
+    {
+     "from": 14112.0,
+     "to": 14350.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "CW, phone"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRS CW 14055",
+     "freq": 14055,
+     "modes": [
+      "cw"
+     ]
+    },
+    {
+     "text": "QRP CW 14060",
+     "freq": 14060,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 14074",
+     "freq": 14074,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 14080",
+     "freq": 14080,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "NCDXF beacons 14100",
+     "freq": 14100,
+     "modes": [
+      "beacon"
+     ]
+    },
+    {
+     "text": "Digital voice 14130",
+     "freq": 14130,
+     "modes": [
+      "dv"
+     ]
+    },
+    {
+     "text": "DX phone 14195",
+     "freq": 14195,
+     "modes": [
+      "ssb"
+     ]
+    },
+    {
+     "text": "SSTV / image 14230",
+     "freq": 14230,
+     "modes": [
+      "sstv"
+     ]
+    },
+    {
+     "text": "QRP SSB 14285",
+     "freq": 14285,
+     "modes": [
+      "ssb"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "Emergency (global, +/-5 kHz) 14300",
+     "freq": 14300,
+     "modes": [],
+     "emergency": true
+    },
+    {
+     "text": "SOTA/POTA CW 14062 (customary)",
+     "freq": 14062,
+     "modes": [
+      "cw"
+     ],
+     "verified": false
+    }
+   ],
+   "info": "primary",
+   "licence": {}
+  },
+  {
+   "id": "17m",
+   "name": "17 m",
+   "rangeFrom": 18068,
+   "rangeTo": 18168,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 18068.0,
+     "to": 18095.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW"
+    },
+    {
+     "from": 18095.0,
+     "to": 18109.5,
+     "type": "nb",
+     "label": "",
+     "desc": "CW and digital"
+    },
+    {
+     "from": 18109.5,
+     "to": 18110.5,
+     "type": "bcn",
+     "label": "",
+     "desc": "IBP beacons"
+    },
+    {
+     "from": 18110.5,
+     "to": 18120.0,
+     "type": "all",
+     "label": "",
+     "desc": "CW, narrowband, phone"
+    },
+    {
+     "from": 18120.0,
+     "to": 18168.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "CW, phone"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRP CW 18086",
+     "freq": 18086,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 18100",
+     "freq": 18100,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 18104",
+     "freq": 18104,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "NCDXF beacons 18110",
+     "freq": 18110,
+     "modes": [
+      "beacon"
+     ]
+    },
+    {
+     "text": "QRP SSB 18130",
+     "freq": 18130,
+     "modes": [
+      "ssb"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "Emergency (global) / digital voice 18160",
+     "freq": 18160,
+     "modes": [],
+     "emergency": true
+    }
+   ],
+   "info": "primary",
+   "licence": {}
+  },
+  {
+   "id": "15m",
+   "name": "15 m",
+   "rangeFrom": 21000,
+   "rangeTo": 21450,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 21000.0,
+     "to": 21070.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW"
+    },
+    {
+     "from": 21070.0,
+     "to": 21110.0,
+     "type": "nb",
+     "label": "",
+     "desc": "CW and narrowband (500 Hz)"
+    },
+    {
+     "from": 21110.0,
+     "to": 21149.5,
+     "type": "nb",
+     "label": "",
+     "desc": "CW and digital; satellite uplink from 21125"
+    },
+    {
+     "from": 21149.5,
+     "to": 21150.5,
+     "type": "bcn",
+     "label": "",
+     "desc": "IBP beacons"
+    },
+    {
+     "from": 21150.5,
+     "to": 21450.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "CW, phone, satellite uplink"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRS CW 21055",
+     "freq": 21055,
+     "modes": [
+      "cw"
+     ]
+    },
+    {
+     "text": "QRP CW 21060",
+     "freq": 21060,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 21074",
+     "freq": 21074,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 21140",
+     "freq": 21140,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "NCDXF beacons 21150",
+     "freq": 21150,
+     "modes": [
+      "beacon"
+     ]
+    },
+    {
+     "text": "Digital voice 21180",
+     "freq": 21180,
+     "modes": [
+      "dv"
+     ]
+    },
+    {
+     "text": "DX phone 21295",
+     "freq": 21295,
+     "modes": [
+      "ssb"
+     ]
+    },
+    {
+     "text": "SSTV / image 21340",
+     "freq": 21340,
+     "modes": [
+      "sstv"
+     ]
+    },
+    {
+     "text": "Emergency (global, +/-5 kHz) 21360",
+     "freq": 21360,
+     "modes": [],
+     "emergency": true
+    }
+   ],
+   "info": "primary",
+   "licence": {}
+  },
+  {
+   "id": "12m",
+   "name": "12 m",
+   "rangeFrom": 24890,
+   "rangeTo": 24990,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 24890.0,
+     "to": 24915.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW"
+    },
+    {
+     "from": 24915.0,
+     "to": 24929.5,
+     "type": "nb",
+     "label": "",
+     "desc": "CW and narrowband (500 Hz)"
+    },
+    {
+     "from": 24929.5,
+     "to": 24930.5,
+     "type": "bcn",
+     "label": "",
+     "desc": "IBP beacons"
+    },
+    {
+     "from": 24930.5,
+     "to": 24940.0,
+     "type": "all",
+     "label": "",
+     "desc": "CW, narrowband, DX phone"
+    },
+    {
+     "from": 24940.0,
+     "to": 24990.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "CW, phone"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRP CW 24906",
+     "freq": 24906,
+     "modes": [
+      "cw"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 24915",
+     "freq": 24915,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 24919",
+     "freq": 24919,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "NCDXF beacons 24930",
+     "freq": 24930,
+     "modes": [
+      "beacon"
+     ]
+    },
+    {
+     "text": "QRP SSB 24950",
+     "freq": 24950,
+     "modes": [
+      "ssb"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "Digital voice 24960",
+     "freq": 24960,
+     "modes": [
+      "dv"
+     ]
+    }
+   ],
+   "info": "primary",
+   "licence": {}
+  },
+  {
+   "id": "10m",
+   "name": "10 m",
+   "rangeFrom": 28000,
+   "rangeTo": 29700,
+   "unit": "kHz",
+   "segments": [
+    {
+     "from": 28000.0,
+     "to": 28070.0,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW"
+    },
+    {
+     "from": 28070.0,
+     "to": 28190.0,
+     "type": "nb",
+     "label": "",
+     "desc": "CW and narrowband (500 Hz)"
+    },
+    {
+     "from": 28190.0,
+     "to": 28201.0,
+     "type": "bcn",
+     "label": "",
+     "desc": "beacons, IBP 28200"
+    },
+    {
+     "from": 28201.0,
+     "to": 28225.0,
+     "type": "bcn",
+     "label": "",
+     "desc": "continuous duty beacons"
+    },
+    {
+     "from": 28225.0,
+     "to": 29100.0,
+     "type": "all",
+     "label": "SSB / all",
+     "desc": "all modes"
+    },
+    {
+     "from": 29100.0,
+     "to": 29300.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes (6 kHz)"
+    },
+    {
+     "from": 29300.0,
+     "to": 29510.0,
+     "type": "sat",
+     "label": "SAT",
+     "desc": "satellite up and downlink"
+    },
+    {
+     "from": 29510.0,
+     "to": 29590.0,
+     "type": "rep",
+     "label": "R",
+     "desc": "FM repeater inputs"
+    },
+    {
+     "from": 29590.0,
+     "to": 29620.0,
+     "type": "fm",
+     "label": "FM",
+     "desc": "FM simplex, calling 29600"
+    },
+    {
+     "from": 29620.0,
+     "to": 29700.0,
+     "type": "rep",
+     "label": "R",
+     "desc": "FM repeater outputs"
+    }
+   ],
+   "centres": [
+    {
+     "text": "QRS CW 28055",
+     "freq": 28055,
+     "modes": [
+      "cw"
+     ]
+    },
+    {
+     "text": "FT8 28074",
+     "freq": 28074,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 28180",
+     "freq": 28180,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "NCDXF beacons 28200",
+     "freq": 28200,
+     "modes": [
+      "beacon"
+     ]
+    },
+    {
+     "text": "Digital voice 28330",
+     "freq": 28330,
+     "modes": [
+      "dv"
+     ]
+    },
+    {
+     "text": "QRP SSB 28360",
+     "freq": 28360,
+     "modes": [
+      "ssb"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "DX 28495",
+     "freq": 28495,
+     "modes": [
+      "ssb"
+     ]
+    },
+    {
+     "text": "SSTV / image 28680",
+     "freq": 28680,
+     "modes": [
+      "sstv"
+     ]
+    },
+    {
+     "text": "FM calling (international) 29600",
+     "freq": 29600,
+     "modes": [
+      "fm"
+     ],
+     "highlight": true
+    }
+   ],
+   "info": "primary",
+   "notes": "The source lists FM simplex 29520-29620 overlapping repeater inputs 29510-29590. Boundary between repeater inputs and FM simplex taken as 29590 kHz here.",
+   "licence": {}
+  },
+  {
+   "id": "6m",
+   "name": "6 m",
+   "rangeFrom": 50,
+   "rangeTo": 54,
+   "unit": "MHz",
+   "segments": [
+    {
+     "from": 50.0,
+     "to": 50.1,
+     "type": "cw",
+     "label": "CW",
+     "desc": "CW; beacons 50.020-50.080"
+    },
+    {
+     "from": 50.1,
+     "to": 50.5,
+     "type": "all",
+     "label": "SSB",
+     "desc": "CW, phone, digital",
+     "modes": [
+      "cw",
+      "ssb",
+      "digital"
+     ]
+    },
+    {
+     "from": 50.5,
+     "to": 54.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes, wideband",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm",
+      "atv"
+     ]
+    }
+   ],
+   "centres": [
+    {
+     "text": "DX calling 50.110",
+     "freq": 50.11,
+     "modes": [
+      "cw",
+      "ssb"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT8 50.313",
+     "freq": 50.313,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT4 50.318",
+     "freq": 50.318,
+     "modes": [
+      "digital"
+     ]
+    }
+   ],
+   "info": "primary in R3 plan; shared in some countries",
+   "licence": {}
+  },
+  {
+   "id": "2m",
+   "name": "2 m",
+   "rangeFrom": 144,
+   "rangeTo": 148,
+   "unit": "MHz",
+   "segments": [
+    {
+     "from": 144.0,
+     "to": 144.025,
+     "type": "sat",
+     "label": "",
+     "desc": "narrowband, satellite and terrestrial"
+    },
+    {
+     "from": 144.025,
+     "to": 144.035,
+     "type": "nb",
+     "label": "",
+     "desc": "EME, weak signal"
+    },
+    {
+     "from": 144.035,
+     "to": 145.8,
+     "type": "all",
+     "label": "",
+     "desc": "all modes (25 kHz)",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    },
+    {
+     "from": 145.8,
+     "to": 146.0,
+     "type": "sat",
+     "label": "SAT",
+     "desc": "satellites"
+    },
+    {
+     "from": 146.0,
+     "to": 148.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    }
+   ],
+   "centres": [
+    {
+     "text": "DX calling 144.100",
+     "freq": 144.1,
+     "modes": [
+      "cw",
+      "ssb"
+     ],
+     "highlight": true
+    },
+    {
+     "text": "FT4 144.170",
+     "freq": 144.17,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FT8 144.174",
+     "freq": 144.174,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "APRS (parts of R3) 144.390",
+     "freq": 144.39,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "APRS (China, Taiwan, Hong Kong) 144.640",
+     "freq": 144.64,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "APRS (R3 suggestion) 144.800",
+     "freq": 144.8,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FM calling (Japan) 145.000",
+     "freq": 145.0,
+     "modes": [
+      "fm"
+     ],
+     "verified": false
+    },
+    {
+     "text": "Satellite APRS 145.825",
+     "freq": 145.825,
+     "modes": [
+      "satellite",
+      "digital"
+     ]
+    },
+    {
+     "text": "FM calling (Australia) 146.500",
+     "freq": 146.5,
+     "modes": [
+      "fm"
+     ],
+     "verified": false
+    }
+   ],
+   "info": "primary; 146-148 not allowed in every country",
+   "licence": {}
+  },
+  {
+   "id": "70cm",
+   "name": "70 cm",
+   "rangeFrom": 430,
+   "rangeTo": 440,
+   "unit": "MHz",
+   "segments": [
+    {
+     "from": 430.0,
+     "to": 431.9,
+     "type": "all",
+     "label": "",
+     "desc": "all modes",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    },
+    {
+     "from": 431.9,
+     "to": 432.24,
+     "type": "nb",
+     "label": "",
+     "desc": "EME, weak signal"
+    },
+    {
+     "from": 432.24,
+     "to": 435.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    },
+    {
+     "from": 435.0,
+     "to": 438.0,
+     "type": "sat",
+     "label": "SAT",
+     "desc": "satellites"
+    },
+    {
+     "from": 438.0,
+     "to": 440.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    }
+   ],
+   "centres": [
+    {
+     "text": "FT8 432.174",
+     "freq": 432.174,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "FM calling (Japan) 433.000",
+     "freq": 433.0,
+     "modes": [
+      "fm"
+     ],
+     "verified": false
+    },
+    {
+     "text": "FM calling (Australia) 439.000",
+     "freq": 439.0,
+     "modes": [
+      "fm"
+     ],
+     "verified": false
+    }
+   ],
+   "info": "secondary; shared with ISM",
+   "licence": {}
+  },
+  {
+   "id": "23cm",
+   "name": "23 cm",
+   "rangeFrom": 1240,
+   "rangeTo": 1300,
+   "unit": "MHz",
+   "segments": [
+    {
+     "from": 1240.0,
+     "to": 1260.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    },
+    {
+     "from": 1260.0,
+     "to": 1270.0,
+     "type": "sat",
+     "label": "",
+     "desc": "satellite, Earth-to-space only"
+    },
+    {
+     "from": 1270.0,
+     "to": 1296.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    },
+    {
+     "from": 1296.0,
+     "to": 1297.0,
+     "type": "nb",
+     "label": "",
+     "desc": "EME, weak signal, SSB, digital"
+    },
+    {
+     "from": 1297.0,
+     "to": 1300.0,
+     "type": "all",
+     "label": "",
+     "desc": "all modes",
+     "modes": [
+      "cw",
+      "ssb",
+      "am",
+      "digital",
+      "sstv",
+      "dv",
+      "fm"
+     ]
+    }
+   ],
+   "centres": [
+    {
+     "text": "FT8 1296.174",
+     "freq": 1296.174,
+     "modes": [
+      "digital"
+     ]
+    },
+    {
+     "text": "SSB calling (unverified for R3) 1296.200",
+     "freq": 1296.2,
+     "modes": [
+      "ssb",
+      "cw"
+     ],
+     "verified": false
+    }
+   ],
+   "info": "secondary",
+   "notes": "Unverified: the Region 3 23 cm detail was not checked against national plans.",
+   "licence": {}
+  }
+ ]
+}

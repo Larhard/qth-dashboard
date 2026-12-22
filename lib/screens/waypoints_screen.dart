@@ -8,6 +8,7 @@ import 'package:share_plus/share_plus.dart';
 import '../utils/gpx_utils.dart';
 import '../services/anchor_service.dart';
 import '../services/overlay_service.dart';
+import '../widgets/bandplan_screen.dart';
 import 'about_screen.dart';
 import 'map_screen.dart';
 import 'nearby_poi_screen.dart';
@@ -372,6 +373,11 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
             _openNearby();
           case 'map':
             _openMap();
+          case 'bandplan':
+            openBandplan(context,
+                dayMode: widget.dayMode,
+                lat: widget.currentPosition?.latitude,
+                lon: widget.currentPosition?.longitude);
           case 'settings':
             Navigator.push(context,
                 MaterialPageRoute(builder: (_) => SettingsScreen(dayMode: widget.dayMode)));
@@ -389,6 +395,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
             color: overlayOn ? (_pal.port) : null),
         item('nearby', Icons.near_me_outlined, 'Nearby POI list'),
         item('map', Icons.map_outlined, 'Map'),
+        item('bandplan', Icons.settings_input_antenna, 'Bandplan'),
         item('settings', Icons.tune, 'Settings & reference data'),
         item('about', Icons.info_outline, 'About & Legal'),
       ],

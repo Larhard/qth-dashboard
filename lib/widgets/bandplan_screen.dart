@@ -1,0 +1,748 @@
+/// Bandplan quick reference (phone and web planner) and its settings.
+///
+/// [BandplanScreen] opens on what a portable operator needs first: a
+/// frequency lookup ("14.074", "7074", "145.500" → band, segment, whether it
+/// suits your licence and modes, nearby centres) and one line per available
+/// band with the calling / QRP / FT8 centres for your modes. Tap a band for
+/// its detail (segment bar, segments — dimmed when none of your modes fits —,
+/// licence sub-bands, centres, notes). Emergency (EMCOM) centres are always
+/// shown, in a warning style; customary / unconfirmed centres carry an
+/// "unverified" marker. Bands outside your licence sit behind "Show all bands".
+///
+/// [BandplanSettingsScreen]: region (automatic from the position, or 1 / 2 /
+/// 3), licence of the active plan (its presets, All bands or Custom),
+/// available bands, your modes. Persisted and shared
+/// ([BandplanService.config]); both screens follow a change made elsewhere.
+/// Opened from the waypoints menu, the map's app bar, Settings → Bandplan
+/// and the planner's ⋮ menu. Full screens, so they scroll. Offline: bundled
+/// data only.
+library;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../refdata/bandplan.dart';
+import '../services/bandplan_service.dart';
+import '../theme/palette.dart';
+
+/// Opens the bandplan. [lat]/[lon] pick the region when it is automatic;
+/// [from] says where they come from ("your position", "the map centre").
+Future<void> openBandplan(BuildContext context,
+        {required bool dayMode, double? lat, double? lon, String from = 'your position'}) =>
+    Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => BandplanScreen(dayMode: dayMode, lat: lat, lon: lon, from: from)));
+
+Future<void> openBandplanSettings(BuildContext context,
+        {required bool dayMode, double? lat, double? lon, String from = 'your position', BandplanService? service}) =>
+    Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) =>
+            BandplanSettingsScreen(dayMode: dayMode, lat: lat, lon: lon, from: from, service: service)));
+
+/// "14000–14060" in the band's unit, without the unit.
+String _range(Band b, int from, int to) => '${_bare(b, from)}–${_bare(b, to)}';
+String _bare(Band b, int hz) {
+  final s = b.format(hz);
+  return s.substring(0, s.lastIndexOf(' '));
+}
+
+/// `**bold**` → bold, `[[x]]` → emergency (inverted: black on the emergency
+/// colour — pure red at night).
+List<InlineSpan> bandplanRich(String s, TextStyle base, Palette p) {
+  final out = <InlineSpan>[];
+  final re = RegExp(r'\*\*(.+?)\*\*|\[\[(.+?)\]\]');
+  var at = 0;
+  for (final m in re.allMatches(s)) {
+    if (m.start > at) out.add(TextSpan(text: s.substring(at, m.start), style: base));
+    if (m.group(1) != null) {
+      out.add(TextSpan(text: m.group(1), style: base.copyWith(fontWeight: FontWeight.w700, color: p.textPrimary)));
+    } else {
+      out.add(TextSpan(
+          text: ' ${m.group(2)} ',
+          style: base.copyWith(fontWeight: FontWeight.w700, color: Colors.black, backgroundColor: p.emergency)));
+    }
+    at = m.end;
+  }
+  if (at < s.length) out.add(TextSpan(text: s.substring(at), style: base));
+  return out;
+}
+
+AppBar _appBar(Palette p, String title, {List<Widget>? actions}) => AppBar(
+      backgroundColor: Colors.black,
+      surfaceTintColor: Colors.transparent,
+      iconTheme: IconThemeData(color: p.textDim),
+      title: Text(title, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: p.textDim)),
+      actions: actions,
+    );
+
+Widget _heading(Palette p, String t) => Padding(
+      padding: const EdgeInsets.only(top: 18, bottom: 6),
+      child: Text(t.toUpperCase(),
+          style: TextStyle(fontSize: 11, color: p.textDim, letterSpacing: 2, fontWeight: FontWeight.w700)),
+    );
+
+/// A centre: emergency → warning tag; otherwise its text (bold when
+/// highlighted) with an "unverified" marker when not confirmed.
+Widget _centre(BandCentre c, Palette p, bool dayMode, {Key? key, double size = 13, Color? color}) {
+  if (c.emergency) return _EmcomTag(key: key, text: c.text, dayMode: dayMode);
+  return Text.rich(
+    key: key,
+    TextSpan(children: [
+      TextSpan(
+          text: c.text,
+          style: TextStyle(
+              fontSize: size,
+              color: color ?? (c.highlight ? p.textPrimary : p.textSecondary),
+              fontWeight: c.highlight ? FontWeight.w700 : null)),
+      if (!c.verified)
+        TextSpan(
+            text: ' unverified',
+            style: TextStyle(fontSize: size - 2, color: p.stale, fontStyle: FontStyle.italic)),
+    ]),
+  );
+}
+
+// ── Reference screen ─────────────────────────────────────────────────────────
+
+class BandplanScreen extends StatefulWidget {
+  final bool dayMode;
+  final double? lat;
+  final double? lon;
+  final String from;
+
+  /// Tests inject; default [BandplanService.instance].
+  final BandplanService? service;
+
+  const BandplanScreen(
+      {super.key, required this.dayMode, this.lat, this.lon, this.from = 'your position', this.service});
+
+  @override
+  State<BandplanScreen> createState() => _BandplanScreenState();
+}
+
+class _BandplanScreenState extends State<BandplanScreen> {
+  BandplanService get _svc => widget.service ?? BandplanService.instance;
+  Palette get _p => Palette.of(widget.dayMode);
+  late Future<ResolvedBandplan> _future;
+  final _query = TextEditingController();
+  final _open = <String>{};
+  bool _showAll = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _resolve();
+    _svc.config.addListener(_onConfig);
+  }
+
+  Future<ResolvedBandplan> _resolve() => _svc.resolve(lat: widget.lat, lon: widget.lon, from: widget.from);
+
+  void _onConfig() {
+    if (mounted) setState(() { _future = _resolve(); });
+  }
+
+  @override
+  void dispose() {
+    _svc.config.removeListener(_onConfig);
+    _query.dispose();
+    super.dispose();
+  }
+
+  void _settings() => openBandplanSettings(context,
+      dayMode: widget.dayMode, lat: widget.lat, lon: widget.lon, from: widget.from, service: widget.service);
+
+  @override
+  Widget build(BuildContext context) {
+    final p = _p;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: _appBar(p, 'Bandplan', actions: [
+        IconButton(
+          key: const ValueKey('bandplanSettings'),
+          tooltip: 'Bandplan settings',
+          icon: Icon(Icons.settings_outlined, color: p.textSecondary),
+          onPressed: _settings,
+        ),
+      ]),
+      body: FutureBuilder<ResolvedBandplan>(
+        future: _future,
+        builder: (_, snap) {
+          if (snap.hasError) {
+            return Center(
+                child: Text('The bandplan could not be loaded.', style: TextStyle(color: p.textSecondary)));
+          }
+          final r = snap.data;
+          if (r == null) return Center(child: CircularProgressIndicator(color: p.textDim));
+          return _body(r);
+        },
+      ),
+    );
+  }
+
+  Widget _body(ResolvedBandplan r) {
+    final p = _p;
+    final v = r.view;
+    final avail = v.availableBands;
+    final others = [for (final b in r.plan.bands) if (!v.available(b)) b];
+    return ListView(
+      key: const ValueKey('bandplanList'),
+      padding: EdgeInsets.fromLTRB(12, 4, 12, 32 + MediaQuery.paddingOf(context).bottom),
+      children: [
+        InkWell(
+          key: const ValueKey('bandplanHeader'),
+          onTap: _settings,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text('${r.reason} · ${v.licenceLabel}',
+                  key: const ValueKey('bandplanReason'),
+                  style: TextStyle(fontSize: 13, color: p.textSecondary, height: 1.3)),
+              Text('${r.plan.title} · modes: ${_modes(v.config.modes)}',
+                  style: TextStyle(fontSize: 12, color: p.textDim, height: 1.3)),
+              if (r.fallback != null)
+                Text(r.fallback!,
+                    key: const ValueKey('bandplanFallback'), style: TextStyle(fontSize: 12, color: p.stale)),
+            ]),
+          ),
+        ),
+        _lookupField(),
+        if (_query.text.trim().isNotEmpty)
+          _LookupResult(lookup: v.lookup(_query.text), view: v, dayMode: widget.dayMode),
+        _heading(p, 'Your bands'),
+        if (avail.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text('No bands selected — choose them in the settings (gear).',
+                style: TextStyle(color: p.textSecondary)),
+          ),
+        for (final b in avail) ..._bandRows(b, v, true),
+        if (others.isNotEmpty)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              key: const ValueKey('bandplanShowAll'),
+              style: TextButton.styleFrom(overlayColor: p.rippleMuted, minimumSize: const Size(48, 48)),
+              onPressed: () => setState(() => _showAll = !_showAll),
+              icon: Icon(_showAll ? Icons.expand_less : Icons.expand_more, color: p.textSecondary),
+              label: Text(_showAll ? 'Hide other bands' : 'Show all bands (${others.length} more)',
+                  style: TextStyle(color: p.textSecondary)),
+            ),
+          ),
+        if (_showAll) for (final b in others) ..._bandRows(b, v, false),
+        if (r.plan.generalNotes.isNotEmpty) ...[
+          _heading(p, 'Notes'),
+          for (final n in r.plan.generalNotes)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 3),
+              child: Text.rich(
+                  TextSpan(children: bandplanRich(n, TextStyle(fontSize: 13, color: p.textSecondary, height: 1.35), p))),
+            ),
+        ],
+        _heading(p, 'Source'),
+        Text(r.plan.disclaimer, style: TextStyle(fontSize: 12, color: p.stale, height: 1.35)),
+        const SizedBox(height: 6),
+        Text('${r.plan.source}\n${r.plan.attribution}',
+            style: TextStyle(fontSize: 11, color: p.textDim, height: 1.35)),
+      ],
+    );
+  }
+
+  static String _modes(Set<BandMode> m) =>
+      m.isEmpty ? 'none' : [for (final x in BandMode.values) if (m.contains(x)) x.label].join(', ');
+
+  Widget _lookupField() {
+    final p = _p;
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: TextField(
+        key: const ValueKey('bandplanLookup'),
+        controller: _query,
+        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+        inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,kKmMgGhHzZ ]'))],
+        style: TextStyle(color: p.textPrimary, fontSize: 18),
+        cursorColor: p.textPrimary,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          isDense: true,
+          filled: true,
+          fillColor: p.tileBg,
+          prefixIcon: Icon(Icons.search, color: p.textDim),
+          suffixIcon: _query.text.isEmpty
+              ? null
+              : IconButton(
+                  key: const ValueKey('bandplanLookupClear'),
+                  tooltip: 'Clear',
+                  icon: Icon(Icons.close, color: p.textDim),
+                  onPressed: () => setState(_query.clear),
+                ),
+          hintText: 'Frequency: 14.074, 7074, 145.500',
+          hintStyle: TextStyle(color: p.textDim, fontSize: 15),
+          enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
+          focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: p.textDim)),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _bandRows(Band b, BandplanView v, bool available) {
+    final p = _p;
+    final open = _open.contains(b.id);
+    final quick = v.quickCentres(b);
+    final emg = v.emergencyCentres(b);
+    final dim = available ? null : p.textDim;
+    return [
+      InkWell(
+        key: ValueKey('bandRow_${b.id}'),
+        onTap: () => setState(() => open ? _open.remove(b.id) : _open.add(b.id)),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 52),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.divider))),
+            child: Row(children: [
+              SizedBox(
+                width: 64,
+                child: Text(b.name,
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: dim ?? p.textPrimary)),
+              ),
+              Expanded(
+                child: Wrap(spacing: 12, runSpacing: 4, children: [
+                  for (final c in quick) _centre(c, p, widget.dayMode, size: 14, color: dim),
+                  for (final (i, c) in emg.indexed)
+                    _EmcomTag(key: ValueKey('bandQuickEmcom_${b.id}_$i'), text: c.text, dayMode: widget.dayMode),
+                  if (quick.isEmpty && emg.isEmpty)
+                    Text('${_range(b, b.fromHz, b.toHz)} ${b.unit}', style: TextStyle(fontSize: 14, color: p.textDim)),
+                  if (!available) Text('not in your licence', style: TextStyle(fontSize: 12, color: p.textFaint)),
+                ]),
+              ),
+              Icon(open ? Icons.expand_less : Icons.expand_more, color: p.textDim),
+            ]),
+          ),
+        ),
+      ),
+      if (open) _BandDetail(key: ValueKey('bandDetail_${b.id}'), band: b, view: v, dayMode: widget.dayMode),
+    ];
+  }
+}
+
+class _EmcomTag extends StatelessWidget {
+  final String text;
+  final bool dayMode;
+  const _EmcomTag({super.key, required this.text, required this.dayMode});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(color: p.emergency, borderRadius: BorderRadius.circular(3)),
+      child: Row(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.warning_amber_rounded, size: 14, color: Colors.black),
+        const SizedBox(width: 3),
+        Flexible(
+          child: Text(text,
+              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+        ),
+      ]),
+    );
+  }
+}
+
+class _LookupResult extends StatelessWidget {
+  final FrequencyLookup lookup;
+  final BandplanView view;
+  final bool dayMode;
+  const _LookupResult({required this.lookup, required this.view, required this.dayMode});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final l = lookup;
+    final body = TextStyle(fontSize: 14, color: p.textSecondary, height: 1.35);
+    Widget verdict(bool ok, String t) => Padding(
+          key: const ValueKey('bandplanVerdict'),
+          padding: const EdgeInsets.only(top: 4),
+          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Icon(ok ? Icons.check_circle_outline : Icons.block, size: 18, color: ok ? p.gps : p.stale),
+            const SizedBox(width: 6),
+            Expanded(
+                child: Text(t,
+                    style: TextStyle(fontSize: 14, color: ok ? p.gps : p.stale, fontWeight: FontWeight.w600))),
+          ]),
+        );
+    final children = <Widget>[];
+    final hz = l.hz;
+    final b = l.band;
+    if (hz == null) {
+      children.add(Text('Type a frequency in kHz or MHz (or add k / M / G).', style: body));
+    } else if (b == null) {
+      final n = l.nearestBand;
+      final unit = hz < 30000000 ? 'kHz' : 'MHz';
+      children.add(Text('${formatFrequency(hz, unit)} — outside the amateur bands',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.textPrimary)));
+      if (n != null) children.add(Text('Nearest: ${n.name} (${_range(n, n.fromHz, n.toHz)} ${n.unit})', style: body));
+      children.add(verdict(false, 'Not an amateur frequency'));
+    } else {
+      final s = l.segment;
+      children.add(Text('${b.format(hz)} · ${b.name}',
+          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: p.textPrimary)));
+      if (s != null) {
+        final type = view.plan.types[s.type]?.label ?? s.type;
+        children.add(Text.rich(TextSpan(children: [
+          TextSpan(text: '${_range(b, s.fromHz, s.toHz)} · $type · ', style: body),
+          ...bandplanRich(s.desc, body, p),
+        ])));
+        children.add(Text('Modes: ${[for (final m in BandMode.values) if (s.modes.contains(m)) m.label].join(', ')}',
+            style: TextStyle(fontSize: 12, color: p.textDim)));
+      } else {
+        children.add(Text(b.segments.isEmpty ? 'No segment detail for this band — see the notes.' : 'Between segments.',
+            style: body));
+      }
+      final range = l.licenceRange;
+      if (range != null) {
+        children.add(Text('${view.licenceLabel}: ${_range(b, range.fromHz, range.toHz)} ${range.use}',
+            style: TextStyle(fontSize: 12, color: p.textDim)));
+      }
+      final why = <String>[];
+      if (!l.inLicence) why.add('not in your licence');
+      if (s != null && l.usableModes.isEmpty) why.add('none of your modes');
+      if (l.ok) {
+        children.add(verdict(true,
+            'OK for you: ${[for (final m in l.usableModes) m.label].join(', ')}${l.power == null ? '' : ' · ${l.power}'}'));
+      } else {
+        children.add(verdict(false, why.isEmpty ? 'Check the band notes' : 'Not for you: ${why.join(', ')}'));
+      }
+      if (l.nearby.isNotEmpty) {
+        children.add(Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Wrap(spacing: 10, runSpacing: 4, children: [for (final c in l.nearby) _centre(c, p, dayMode)]),
+        ));
+      }
+      if (l.alternatives.isNotEmpty) {
+        children.add(Text('Also could be: ${l.alternatives.map((a) => a.name).join(', ')}',
+            style: TextStyle(fontSize: 12, color: p.textDim)));
+      }
+    }
+    return Container(
+      key: const ValueKey('bandplanLookupResult'),
+      margin: const EdgeInsets.only(top: 8),
+      padding: const EdgeInsets.all(10),
+      decoration:
+          BoxDecoration(color: p.cardBg, border: Border.all(color: p.border), borderRadius: BorderRadius.circular(6)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: children),
+    );
+  }
+}
+
+class _BandDetail extends StatelessWidget {
+  final Band band;
+  final BandplanView view;
+  final bool dayMode;
+  const _BandDetail({super.key, required this.band, required this.view, required this.dayMode});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final b = band;
+    final g = view.grant(b);
+    final power = g?.power;
+    final small = TextStyle(fontSize: 13, color: p.textSecondary, height: 1.35);
+    return Container(
+      padding: const EdgeInsets.fromLTRB(4, 8, 4, 12),
+      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: p.divider))),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('${_range(b, b.fromHz, b.toHz)} ${b.unit}${power == null ? '' : ' · $power'}',
+            style: TextStyle(fontSize: 14, color: p.textPrimary, fontWeight: FontWeight.w600)),
+        if (b.info.isNotEmpty) Text(b.info, style: TextStyle(fontSize: 12, color: p.textDim)),
+        if (g != null && g.ranges.isNotEmpty)
+          Text(
+              '${view.licenceLabel}: ${g.ranges.map((r) => '${_range(b, r.fromHz, r.toHz)} ${r.use}').join(' · ')}',
+              key: ValueKey('bandLicence_${b.id}'),
+              style: TextStyle(fontSize: 12, color: p.textSecondary, height: 1.3)),
+        if (b.segments.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 20,
+            width: double.infinity,
+            child: CustomPaint(
+                key: ValueKey('bandBar_${b.id}'),
+                painter: BandSegmentBarPainter(band: b, view: view, dayMode: dayMode)),
+          ),
+          const SizedBox(height: 6),
+          for (final (i, s) in b.segments.indexed) _segment(p, i, s),
+        ],
+        const SizedBox(height: 6),
+        Wrap(spacing: 10, runSpacing: 6, children: [
+          for (final (i, c) in b.centres.indexed)
+            if (c.visibleFor(view.config.modes))
+              _centre(c, p, dayMode, key: ValueKey(c.emergency ? 'bandEmcom_${b.id}_$i' : 'bandCentre_${b.id}_$i')),
+        ]),
+        if (b.notes != null)
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: Text.rich(TextSpan(children: bandplanRich(b.notes!, small, p))),
+          ),
+      ]),
+    );
+  }
+
+  Widget _segment(Palette p, int i, BandSegment s) {
+    final ok = view.usable(s);
+    final base = TextStyle(fontSize: 13, color: ok ? p.textSecondary : p.textFaint, height: 1.3);
+    return Padding(
+      key: ValueKey('bandSeg_${band.id}_$i'),
+      padding: const EdgeInsets.symmetric(vertical: 2),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Container(
+          width: 10,
+          height: 10,
+          margin: const EdgeInsets.only(top: 3, right: 6),
+          color: p.bandSegment(s.type).withValues(alpha: ok ? 1 : 0.3),
+        ),
+        SizedBox(
+            width: 118,
+            child: Text(_range(band, s.fromHz, s.toHz),
+                style: base.copyWith(
+                    color: ok ? p.textPrimary : p.textFaint, fontFeatures: const [FontFeature.tabularFigures()]))),
+        Expanded(child: Text.rich(TextSpan(children: bandplanRich(s.desc, base, p)))),
+      ]),
+    );
+  }
+}
+
+/// The band as a horizontal bar of its segments. Day: one hue per type.
+/// Night: pure red — types differ by brightness, and repeaters / satellites /
+/// beacons / special segments are hatched (black lines); segments none of
+/// your modes fit are drawn faint.
+class BandSegmentBarPainter extends CustomPainter {
+  final Band band;
+  final BandplanView view;
+  final bool dayMode;
+  BandSegmentBarPainter({required this.band, required this.view, required this.dayMode});
+
+  static const hatched = {'rep', 'sat', 'bcn', 'x'};
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Palette.of(dayMode);
+    final span = (band.toHz - band.fromHz).toDouble();
+    final fill = Paint();
+    final line = Paint()
+      ..color = Colors.black
+      ..strokeWidth = 1.5;
+    canvas.drawRect(Offset.zero & size, Paint()..color = p.tileBg);
+    for (final s in band.segments) {
+      final x0 = (s.fromHz - band.fromHz) / span * size.width;
+      final x1 = (s.toHz - band.fromHz) / span * size.width;
+      final r = Rect.fromLTRB(x0, 0, x1 < x0 + 1 ? x0 + 1 : x1, size.height);
+      fill.color = p.bandSegment(s.type).withValues(alpha: view.usable(s) ? 1 : 0.3);
+      canvas.drawRect(r, fill);
+      if (hatched.contains(s.type) && r.width > 3) {
+        canvas.save();
+        canvas.clipRect(r);
+        for (var x = r.left - size.height; x < r.right; x += 6) {
+          canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), line);
+        }
+        canvas.restore();
+      }
+      canvas.drawLine(Offset(x0, 0), Offset(x0, size.height), line);
+    }
+    canvas.drawRect(
+        Offset.zero & size,
+        Paint()
+          ..color = p.border
+          ..style = PaintingStyle.stroke);
+  }
+
+  @override
+  bool shouldRepaint(BandSegmentBarPainter old) =>
+      old.band != band || old.dayMode != dayMode || old.view.config != view.config;
+}
+
+// ── Settings screen ─────────────────────────────────────────────────────────
+
+class BandplanSettingsScreen extends StatefulWidget {
+  final bool dayMode;
+  final double? lat;
+  final double? lon;
+  final String from;
+  final BandplanService? service;
+  const BandplanSettingsScreen(
+      {super.key, required this.dayMode, this.lat, this.lon, this.from = 'your position', this.service});
+
+  @override
+  State<BandplanSettingsScreen> createState() => _BandplanSettingsScreenState();
+}
+
+class _BandplanSettingsScreenState extends State<BandplanSettingsScreen> {
+  BandplanService get _svc => widget.service ?? BandplanService.instance;
+  Palette get _p => Palette.of(widget.dayMode);
+  late Future<(BandplanIndex, ResolvedBandplan)> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = _load();
+    _svc.config.addListener(_onConfig);
+  }
+
+  Future<(BandplanIndex, ResolvedBandplan)> _load() async =>
+      (await _svc.index(), await _svc.resolve(lat: widget.lat, lon: widget.lon, from: widget.from));
+
+  void _onConfig() {
+    if (mounted) setState(() { _future = _load(); });
+  }
+
+  @override
+  void dispose() {
+    _svc.config.removeListener(_onConfig);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = _p;
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: _appBar(p, 'Bandplan settings'),
+      body: FutureBuilder<(BandplanIndex, ResolvedBandplan)>(
+        future: _future,
+        builder: (_, snap) {
+          if (snap.hasError) {
+            return Center(
+                child: Text('The bandplan could not be loaded.', style: TextStyle(color: p.textSecondary)));
+          }
+          final d = snap.data;
+          if (d == null) return Center(child: CircularProgressIndicator(color: p.textDim));
+          return _body(d.$1, d.$2);
+        },
+      ),
+    );
+  }
+
+  Widget _radio(String key, bool on, String title, String? sub, VoidCallback onTap) {
+    final p = _p;
+    return InkWell(
+      key: ValueKey(key),
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Row(children: [
+          Icon(on ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+              size: 20, color: on ? p.textPrimary : p.textDim),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                Text(title, style: TextStyle(fontSize: 15, color: p.textPrimary)),
+                if (sub != null) Text(sub, style: TextStyle(fontSize: 12, color: p.textDim, height: 1.3)),
+              ]),
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _chip(String key, String label, bool on, ValueChanged<bool> onChanged, {String? tooltip}) {
+    final p = _p;
+    final chip = FilterChip(
+      key: ValueKey(key),
+      label: Text(label),
+      selected: on,
+      onSelected: onChanged,
+      showCheckmark: true,
+      checkmarkColor: p.textPrimary,
+      selectedColor: p.tileBg,
+      backgroundColor: Colors.black,
+      surfaceTintColor: Colors.transparent,
+      side: BorderSide(color: on ? p.textSecondary : p.border),
+      labelStyle: TextStyle(color: on ? p.textPrimary : p.textDim, fontWeight: on ? FontWeight.w600 : null),
+      materialTapTargetSize: MaterialTapTargetSize.padded,
+    );
+    return tooltip == null ? chip : Tooltip(message: tooltip, child: chip);
+  }
+
+  Widget _body(BandplanIndex idx, ResolvedBandplan r) {
+    final p = _p;
+    final c = _svc.config.value;
+    final v = r.view;
+    final planId = r.plan.id;
+    String? missing(int n) => idx.forRegion(n) == null ? 'Not available yet — the Region 1 plan is used' : null;
+    final auto = resolveRegion(c.copyWith(region: 0), lat: widget.lat, lon: widget.lon, from: widget.from);
+    return ListView(
+      padding: EdgeInsets.fromLTRB(16, 4, 16, 32 + MediaQuery.paddingOf(context).bottom),
+      children: [
+        _heading(p, 'Region'),
+        Text('Showing: ${r.plan.title}${r.fallback == null ? '' : ' — ${r.fallback}'}',
+            key: const ValueKey('bandplanShowing'),
+            style: TextStyle(fontSize: 12, color: r.fallback == null ? p.textDim : p.stale, height: 1.35)),
+        _radio('bandplanRegion_0', c.region == 0, 'Automatic',
+            '${auto.reason}${missing(auto.region) == null ? '' : ' · ${missing(auto.region)}'}',
+            () => _svc.setConfig(c.copyWith(region: 0))),
+        for (final n in const [1, 2, 3])
+          _radio('bandplanRegion_$n', c.region == n, 'Region $n — ${_regionName(n)}', missing(n),
+              () => _svc.setConfig(c.copyWith(region: n, lastRegion: n))),
+        Text('The automatic region follows the ITU lines; near borders it can be wrong — pick it by hand.',
+            style: TextStyle(fontSize: 12, color: p.textFaint, height: 1.35)),
+        _heading(p, 'Licence (${r.plan.title})'),
+        for (final l in r.plan.licences)
+          _radio('bandplanLicence_${l.id}', v.licence == l.id, l.label, l.note,
+              () => _svc.setConfig(c.withLicence(planId, l.id))),
+        _radio('bandplanLicence_all', v.isAll, 'All bands', 'Every band of the plan; no power shown.',
+            () => _svc.setConfig(c.withLicence(planId, BandplanConfig.all))),
+        _radio('bandplanLicence_custom', v.isCustom, 'Custom', 'Pick the bands below; no power shown.',
+            () => _svc.setConfig(c
+                .withLicence(planId, BandplanConfig.custom)
+                .copyWith(customBands: {...c.customBands, for (final b in v.availableBands) b.id}))),
+        _heading(p, 'Available bands'),
+        Text('Tap a band to switch to Custom and change it.', style: TextStyle(fontSize: 12, color: p.textDim)),
+        const SizedBox(height: 6),
+        Wrap(spacing: 6, runSpacing: 2, children: [
+          for (final b in r.plan.bands)
+            _chip('bandplanBand_${b.id}', b.name, v.available(b), (on) {
+              final set = v.isCustom ? {...c.customBands} : {for (final x in v.availableBands) x.id};
+              on ? set.add(b.id) : set.remove(b.id);
+              _svc.setConfig(c.withLicence(planId, BandplanConfig.custom).copyWith(customBands: set));
+            }),
+        ]),
+        _heading(p, 'Your modes'),
+        Text('Segments and centres for other modes are dimmed or hidden. Emergency centres are always shown.',
+            style: TextStyle(fontSize: 12, color: p.textDim, height: 1.35)),
+        const SizedBox(height: 6),
+        Wrap(spacing: 6, runSpacing: 2, children: [
+          for (final m in BandMode.values)
+            _chip('bandplanMode_${m.id}', m.label, c.modes.contains(m), (on) {
+              final set = {...c.modes};
+              on ? set.add(m) : set.remove(m);
+              _svc.setConfig(c.copyWith(modes: set));
+            }, tooltip: m.hint),
+        ]),
+        const SizedBox(height: 12),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            key: const ValueKey('bandplanDefaults'),
+            style: TextButton.styleFrom(overlayColor: p.rippleMuted, minimumSize: const Size(48, 48)),
+            onPressed: () => _svc.setConfig(BandplanConfig.defaults.copyWith(lastRegion: c.lastRegion)),
+            icon: Icon(Icons.restart_alt, color: p.textSecondary),
+            label: Text('Defaults', style: TextStyle(color: p.textSecondary)),
+          ),
+        ),
+      ],
+    );
+  }
+
+  static String _regionName(int n) => switch (n) {
+        1 => 'Europe, Africa, Middle East, former USSR',
+        2 => 'the Americas',
+        _ => 'Asia-Pacific',
+      };
+}
+
+/// One-line summary of the settings for Settings tiles.
+String bandplanSummary(BandplanConfig c) {
+  final region = c.region == 0 ? 'Region: automatic' : 'Region ${c.region}';
+  final m = c.modes.length;
+  return '$region · $m mode${m == 1 ? '' : 's'}';
+}

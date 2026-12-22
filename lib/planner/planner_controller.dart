@@ -161,6 +161,9 @@ class PlannerController extends ChangeNotifier {
   /// Where the map opens: the last saved view, else [defaultPlannerView].
   PlannerView get initialView => decodePlannerView(_store.read(viewKey)) ?? defaultPlannerView;
 
+  /// The view now (a camera move not yet saved, else [initialView]).
+  PlannerView get currentView => _pendingView ?? initialView;
+
   /// Camera moved: saved once it has been still for
   /// [PlannerTuning.cameraSaveDelayMs] (one write per pan / zoom, not per frame).
   void viewChanged(double lat, double lon, double zoom) {

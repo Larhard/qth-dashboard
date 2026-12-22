@@ -35,7 +35,7 @@ class MemoryGuideStore implements GuideStore {
   void write(String key, Object? value) => values[key] = value;
 }
 
-class _GetStorageGuideStore implements GuideStore {
+class GetStorageGuideStore implements GuideStore {
   @override
   Object? read(String key) {
     try {
@@ -55,7 +55,7 @@ class _GetStorageGuideStore implements GuideStore {
 
 class ProgramGuideService {
   ProgramGuideService({GuideStore? store, Future<String> Function()? loadText})
-      : _store = store ?? _GetStorageGuideStore(),
+      : _store = store ?? GetStorageGuideStore(),
         _loadText = loadText ?? _loadAsset;
 
   /// Bytes + utf8 on this thread: ~100 KB decodes in well under a

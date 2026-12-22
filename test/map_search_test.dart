@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:qth_dashboard/widgets/bandplan_screen.dart';
 import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/basemap_layer.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
@@ -186,6 +187,14 @@ void main() {
     }
     await tester.pumpAndSettle();
   }
+
+  testWidgets('app bar: Bandplan button opens the reference (smallest phone, no overflow)', (tester) async {
+    await open(tester, position: null);
+    await tester.tap(find.byKey(const ValueKey('mapBandplanButton')));
+    await tester.pumpAndSettle();
+    expect(find.byType(BandplanScreen), findsOneWidget);
+    expect(find.textContaining('Region'), findsWidgets);
+  });
 
   test('the planner keeps its search: plannerSearch is the shared poiSearch', () {
     expect(identical(planner.plannerSearch, poiSearch), isTrue);

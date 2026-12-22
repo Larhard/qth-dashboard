@@ -3,6 +3,9 @@ import 'package:flutter/services.dart';
 
 import '../config/ref_sources.dart';
 import '../models/poi_category.dart';
+import '../refdata/bandplan.dart' show BandplanConfig;
+import '../services/bandplan_service.dart';
+import '../services/live_position.dart';
 import '../services/offline_map_service.dart';
 import '../services/poi_service.dart';
 import '../services/ref_updater.dart';
@@ -10,6 +13,7 @@ import '../services/reference_service.dart';
 import '../theme/palette.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/activation_transfer_section.dart';
+import '../widgets/bandplan_screen.dart';
 import '../widgets/playground_data_tile.dart';
 import '../widgets/program_guide_screen.dart';
 import 'offline_maps_screen.dart';
@@ -26,6 +30,8 @@ import 'offline_maps_screen.dart';
 /// • Offline maps — entry to [OfflineMapsScreen] (installed maps, downloads, import).
 /// • Programs — the program guides (activator / chaser checklists, read-only
 ///   here; [ProgramListScreen]).
+/// • Bandplan — the band-plan reference and its settings (region, licence,
+///   bands, modes; [BandplanScreen], [BandplanSettingsScreen]).
 /// • Activations — import (ADIF log / backup), export backup, clear
 ///   ([ActivationTransferSection]).
 class SettingsScreen extends StatefulWidget {
@@ -276,6 +282,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: Text('Program guides…', style: TextStyle(color: _pal.textPrimary)),
             trailing: Icon(Icons.chevron_right, color: _pal.textDim),
             onTap: () => openProgramList(context, dayMode: widget.dayMode),
+          ),
+          Divider(color: _pal.divider, height: 32),
+          _section('Bandplan',
+              'Quick band-plan reference for portable operation: calling and QRP frequencies, '
+              'a frequency lookup and the segments of each band, for your region, licence and modes.'),
+          ListTile(
+            key: const ValueKey('settingsBandplan'),
+            leading: Icon(Icons.settings_input_antenna, color: _pal.textSecondary),
+            title: Text('Bandplan…', style: TextStyle(color: _pal.textPrimary)),
+            trailing: Icon(Icons.chevron_right, color: _pal.textDim),
+            onTap: () {
+              final pos = LivePosition.notifier.value;
+              openBandplan(context, dayMode: widget.dayMode, lat: pos?.latitude, lon: pos?.longitude);
+            },
+          ),
+          ValueListenableBuilder<BandplanConfig>(
+            valueListenable: BandplanService.instance.config,
+            builder: (context, c, _) => ListTile(
+              key: const ValueKey('settingsBandplanSettings'),
+              leading: Icon(Icons.tune, color: _pal.textSecondary),
+              title: Text('Bandplan settings…', style: TextStyle(color: _pal.textPrimary)),
+              subtitle: Text(bandplanSummary(c), style: TextStyle(fontSize: 12, color: _pal.textDim)),
+              trailing: Icon(Icons.chevron_right, color: _pal.textDim),
+              onTap: () {
+                final pos = LivePosition.notifier.value;
+                openBandplanSettings(context, dayMode: widget.dayMode, lat: pos?.latitude, lon: pos?.longitude);
+              },
+            ),
           ),
           Divider(color: _pal.divider, height: 32),
           _section('Reference data',

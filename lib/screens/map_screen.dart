@@ -28,6 +28,7 @@ import '../refdata/poi_search.dart';
 import '../refdata/ref_table.dart';
 import '../services/activation_service.dart';
 import '../services/activation_zone_service.dart';
+import '../widgets/bandplan_screen.dart';
 import '../services/anchor_service.dart';
 import '../services/city_service.dart';
 import '../services/gugik_tiles.dart';
@@ -439,6 +440,20 @@ class _MapScreenState extends State<MapScreen> {
       if (t is ProviderTiles) t.provider.dispose();
       setState(() => _fileAvailable = t != null);
     }
+  }
+
+  /// Bandplan for the GPS position, else the map centre (region choice).
+  void _openBandplan() {
+    final p = _pos;
+    if (p != null) {
+      openBandplan(context, dayMode: widget.dayMode, lat: p.latitude, lon: p.longitude);
+      return;
+    }
+    LatLng? c;
+    try {
+      c = _controller.camera.center;
+    } catch (_) {}
+    openBandplan(context, dayMode: widget.dayMode, lat: c?.latitude, lon: c?.longitude, from: 'the map centre');
   }
 
   Widget _sourceMenu() => PopupMenuButton<Object>(
@@ -1190,6 +1205,12 @@ class _MapScreenState extends State<MapScreen> {
                   tooltip: 'Search',
                   icon: Icon(Icons.search, color: _pal.textDim),
                   onPressed: _openSearch,
+                ),
+                IconButton(
+                  key: const ValueKey('mapBandplanButton'),
+                  tooltip: 'Bandplan',
+                  icon: Icon(Icons.settings_input_antenna, color: _pal.textDim),
+                  onPressed: _openBandplan,
                 ),
                 _sourceMenu(),
               ],

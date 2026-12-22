@@ -13,6 +13,7 @@ import 'package:qth_dashboard/planner/planner_app.dart';
 import 'package:qth_dashboard/planner/planner_controller.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/gugik_tiles.dart';
+import 'package:qth_dashboard/widgets/bandplan_screen.dart';
 import 'package:qth_dashboard/widgets/program_guide_screen.dart';
 
 import 'planner_test_support.dart';
@@ -63,6 +64,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('SOTA guide'), findsOneWidget);
     expect(find.byType(Checkbox), findsNothing, reason: 'no reference: nothing to tick');
+  });
+
+  testWidgets('menu: Bandplan opens the reference, region from the map centre', (tester) async {
+    await pump(tester);
+    await openMore(tester, 'Bandplan');
+    await tester.pumpAndSettle();
+    expect(find.byType(BandplanScreen), findsOneWidget);
+    expect(find.textContaining('from the map centre'), findsOneWidget);
+    expect(find.byKey(const ValueKey('bandRow_20m')), findsOneWidget);
   });
 
   testWidgets('aerial photo source: chosen from the menu, persisted, attribution shown', (tester) async {

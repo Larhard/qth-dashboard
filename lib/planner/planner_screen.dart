@@ -34,6 +34,7 @@ import '../utils/formatting.dart' show loadSpeedUnit;
 import '../widgets/activation_filter_chip.dart'
     show RatingFilterChip, ratingFilterIcon, ratingFilterMenuItems, ratingFilterTooltip;
 import '../widgets/pinned_zones_ui.dart';
+import '../widgets/bandplan_screen.dart' show openBandplan;
 import '../widgets/program_guide_screen.dart' show openProgramList;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
@@ -336,6 +337,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   void _onMore(_More m) => switch (m) {
         _More.programGuides => openProgramList(context, dayMode: c.dayMode),
+        _More.bandplan => openBandplan(context,
+            dayMode: c.dayMode, lat: c.currentView.lat, lon: c.currentView.lon, from: 'the map centre'),
         _More.importActivations =>
           importActivations(context, dayMode: c.dayMode, io: widget.activationIo, snack: _safeSnack),
         _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
@@ -613,6 +616,7 @@ class _ShowMenu extends StatelessWidget {
 
 enum _More {
   programGuides('Program guides', Icons.checklist),
+  bandplan('Bandplan', Icons.settings_input_antenna),
   importActivations('Import activations (ADIF / backup)…', Icons.upload_file_outlined),
   exportActivations('Export activations…', Icons.save_alt_outlined),
   licences('Licences & data credits', Icons.info_outline);
@@ -622,7 +626,7 @@ enum _More {
   const _More(this.label, this.icon);
 }
 
-/// Overflow menu: program guides, activation log import / export, licences +
+/// Overflow menu: program guides, bandplan, activation log import / export, licences +
 /// data credits.
 class _MoreMenu extends StatelessWidget {
   final bool dayMode;
@@ -634,7 +638,7 @@ class _MoreMenu extends StatelessWidget {
     final p = Palette.of(dayMode);
     return PopupMenuButton<_More>(
       key: const ValueKey('planner_more_menu'),
-      tooltip: 'Program guides, activations import / export, licences',
+      tooltip: 'Program guides, bandplan, activations import / export, licences',
       icon: Icon(Icons.more_vert, color: p.textSecondary),
       onSelected: onSelected,
       itemBuilder: (_) => [
