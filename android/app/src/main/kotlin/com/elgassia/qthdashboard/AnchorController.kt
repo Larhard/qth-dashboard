@@ -81,8 +81,8 @@ object AnchorController {
         // we're already monitoring this very anchor, keep the LIVE state: re-running
         // the reset would wipe a latched alarm or the muted flag.
         val sameAnchor = active &&
-            Math.abs(this.lat - lat) < 1e-7 &&
-            Math.abs(this.lon - lon) < 1e-7 &&
+            Math.abs(this.lat - lat) < T.SAME_ANCHOR_TOL_DEG &&
+            Math.abs(this.lon - lon) < T.SAME_ANCHOR_TOL_DEG &&
             Math.abs(this.radiusM - coercedRadius) < 0.5
         this.lat = lat; this.lon = lon
         this.radiusM = coercedRadius
@@ -95,6 +95,9 @@ object AnchorController {
         posWarnSinceMs = 0L; posAlarmSinceMs = 0L
         batteryPct = 100; charging = true
         lastFixElapsed = SystemClock.elapsedRealtime()
+        // A new anchor starts SAFE: silence anything the previous state was
+        // sounding, so the siren never plays while the UI shows SAFE.
+        alarm?.stop()
         onStateChanged?.invoke()
     }
 

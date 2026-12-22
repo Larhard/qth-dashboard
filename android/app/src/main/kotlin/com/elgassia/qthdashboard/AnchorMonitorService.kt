@@ -45,6 +45,12 @@ class AnchorMonitorService : Service() {
         const val NOTIF_ID     = 2001
         const val CHANNEL_ID   = "anchor_monitor"
         const val PREFS_NAME   = "anchor_monitor_state"
+
+        /** A saved anchor coordinate, full precision ("<key>_bits"); older
+         *  saves had only the float "<key>". */
+        fun readCoord(p: android.content.SharedPreferences, key: String): Double =
+            if (p.contains("${key}_bits")) java.lang.Double.longBitsToDouble(p.getLong("${key}_bits", 0L))
+            else p.getFloat(key, 0f).toDouble()
     }
 
     private var locManager: LocationManager? = null
@@ -82,8 +88,8 @@ class AnchorMonitorService : Service() {
                 val p = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 if (!p.getBoolean("active", false)) { stopSelf(); return START_NOT_STICKY }
                 startMonitoring(
-                    p.getFloat("lat", 0f).toDouble(),
-                    p.getFloat("lon", 0f).toDouble(),
+                    readCoord(p, "lat"),
+                    readCoord(p, "lon"),
                     p.getFloat("radius", 50f).toDouble(),
                     p.getFloat("warnFrac", 0.80f).toDouble(),
                     persist = false)
@@ -122,6 +128,8 @@ class AnchorMonitorService : Service() {
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
             .putBoolean("active", true)
             .putFloat("lat", lat.toFloat()).putFloat("lon", lon.toFloat())
+            .putLong("lat_bits", java.lang.Double.doubleToRawLongBits(lat))
+            .putLong("lon_bits", java.lang.Double.doubleToRawLongBits(lon))
             .putFloat("radius", r.toFloat()).putFloat("warnFrac", wf.toFloat())
             .apply()
 

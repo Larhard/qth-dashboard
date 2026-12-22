@@ -34,6 +34,12 @@ object Tuning {
         // real drag is never missed; clearly-broken fixes are still rejected).
         const val POS_GATE_FLOOR_M = 50.0
 
+        // start() with an anchor this close to the one being monitored (≈ 1 m) is
+        // the SAME drop re-delivered (app restore, service restart): the live state
+        // (a latched or muted alarm) is kept. Coordinates were once persisted as
+        // floats (≈ 0.4 m error), so an exact comparison wrongly reset the state.
+        const val SAME_ANCHOR_TOL_DEG = 1e-5
+
         // The out-of-range condition must persist this long before escalating, so a
         // lone spurious fix can't raise (or latch) a false alarm.
         const val POS_WARN_DEBOUNCE_MS = 4_000L

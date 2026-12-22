@@ -30,8 +30,8 @@ class BootReceiver : BroadcastReceiver() {
 
         val svc = Intent(context, AnchorMonitorService::class.java).apply {
             this.action = AnchorMonitorService.ACTION_START
-            putExtra("lat",      prefs.getFloat("lat", 0f).toDouble())
-            putExtra("lon",      prefs.getFloat("lon", 0f).toDouble())
+            putExtra("lat",      AnchorMonitorService.readCoord(prefs, "lat"))
+            putExtra("lon",      AnchorMonitorService.readCoord(prefs, "lon"))
             putExtra("radius",   prefs.getFloat("radius", 50f).toDouble())
             putExtra("warnFrac", prefs.getFloat("warnFrac", 0.80f).toDouble())
         }
