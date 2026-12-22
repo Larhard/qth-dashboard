@@ -179,6 +179,143 @@ class RefTable {
     return (_Builder.columns(b.takeBytes(), starts, ends, lats, lons, header)..run(null)).table();
   }
 
+  // ── Binary index (web planner table cache, S22) ─────────────────────────────
+
+  /// Version of the [binaryParts] layout. Bump on ANY change to it (or to
+  /// what [_Builder] derives from the bytes): cached binaries of another
+  /// version are never read (the cache key carries it, and [fromBinary]
+  /// checks it).
+  static const binaryFormatVersion = 1;
+  static const _binMagic = 0x54425251; // "QRBT" little-endian
+  static const _binHeaderWords = 8;
+
+  /// The table's derived index — everything [fromBytes] computes from the
+  /// file except the file itself — as a few byte views, ready to be stored
+  /// as one blob (concatenated in order; see [toBinary]). Views of the
+  /// table's own arrays, so no copy is made here; only the 32-byte header,
+  /// the header record and the grid's flat row list are new.
+  ///
+  /// Layout (host byte order — little-endian on every supported platform; a
+  /// mismatch fails the magic check), all sections 8-byte aligned:
+  /// header words [magic, format, rows n, file length, cells m, record
+  /// length h (-1: no [header]), 0, 0] · record (UTF-8, h bytes, padded) ·
+  /// row starts Int32[n] · row ends Int32[n] · lats Float64[n] ·
+  /// lons Float64[n] · cell keys Int32[m] (ascending) · cell offsets
+  /// Int32[m+1] · cell rows Int32[n].
+  List<Uint8List> binaryParts() {
+    final n = length;
+    final keys = Int32List.fromList(_grid.keys.toList()..sort());
+    final offsets = Int32List(keys.length + 1);
+    final rows = Int32List(n);
+    var at = 0;
+    for (var c = 0; c < keys.length; c++) {
+      offsets[c] = at;
+      final cell = _grid[keys[c]]!;
+      rows.setRange(at, at + cell.length, cell);
+      at += cell.length;
+    }
+    offsets[keys.length] = at;
+    final h = header;
+    final record = h == null ? null : utf8.encode('${h.categoryId}\t${h.date.toIso8601String()}\t${h.count}');
+    final head = Int32List(_binHeaderWords)
+      ..[0] = _binMagic
+      ..[1] = binaryFormatVersion
+      ..[2] = n
+      ..[3] = _data.length
+      ..[4] = keys.length
+      ..[5] = record?.length ?? -1;
+    Uint8List pad(int len) => Uint8List((8 - len % 8) % 8);
+    Uint8List u8(TypedData d) => Uint8List.sublistView(d);
+    return [
+      u8(head),
+      if (record != null) ...[record, pad(record.length)],
+      u8(_start),
+      u8(_end), // starts + ends = 8n bytes: lats stay 8-byte aligned
+      u8(lats),
+      u8(lons),
+      u8(keys),
+      u8(offsets),
+      u8(rows),
+    ];
+  }
+
+  /// [binaryParts] as one buffer.
+  Uint8List toBinary() {
+    final b = BytesBuilder(copy: false);
+    for (final p in binaryParts()) {
+      b.add(p);
+    }
+    return b.takeBytes();
+  }
+
+  /// The table [fromBytes] would build from [data], restored from [bin]
+  /// (written by [binaryParts] for exactly these bytes) without parsing:
+  /// the arrays are views into [bin], only the grid's map (one entry per
+  /// occupied 1° cell, a few thousand) is built. Null — never a throw — when
+  /// [bin] is short, corrupt, of another [binaryFormatVersion] or doesn't fit
+  /// [data]'s length. Keeps both buffers; don't modify them afterwards.
+  ///
+  /// It cannot tell same-length files apart: the caller keys the stored
+  /// binary on the file's content hash.
+  static RefTable? fromBinary(Uint8List bin, Uint8List data) {
+    try {
+      return _fromBinary(bin, data);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static RefTable? _fromBinary(Uint8List bin, Uint8List data) {
+    if (bin.lengthInBytes < _binHeaderWords * 4) return null;
+    // Typed views need aligned offsets; a blob read back fresh starts at 0.
+    if (bin.offsetInBytes % 8 != 0) bin = Uint8List.fromList(bin);
+    final buf = bin.buffer, base = bin.offsetInBytes;
+    final head = buf.asInt32List(base, _binHeaderWords);
+    if (head[0] != _binMagic || head[1] != binaryFormatVersion) return null;
+    final n = head[2], dataLen = head[3], m = head[4], h = head[5];
+    if (n < 0 || m < 0 || h < -1 || dataLen != data.length) return null;
+    int pad8(int x) => (x + 7) & ~7;
+    var at = _binHeaderWords * 4;
+    final recAt = at;
+    if (h >= 0) at += pad8(h);
+    final startsAt = at, endsAt = at + 4 * n;
+    at = endsAt + 4 * n;
+    final latsAt = at, lonsAt = at + 8 * n;
+    final keysAt = lonsAt + 8 * n, offsAt = keysAt + 4 * m, rowsAt = offsAt + 4 * (m + 1);
+    if (rowsAt + 4 * n != bin.lengthInBytes) return null;
+
+    RefFileHeader? header;
+    if (h >= 0) {
+      final p = utf8.decode(Uint8List.sublistView(bin, recAt, recAt + h)).split('\t');
+      if (p.length != 3) return null;
+      header = RefFileHeader(p[0], DateTime.parse(p[1]), int.parse(p[2]));
+    }
+    final starts = buf.asInt32List(base + startsAt, n), ends = buf.asInt32List(base + endsAt, n);
+    // Every row must be a whole line of [data] (cheap; catches an index that
+    // doesn't belong to these bytes even when the lengths agree).
+    for (var i = 0; i < n; i++) {
+      final s = starts[i], e = ends[i];
+      if (s < 0 || e <= s || e > dataLen) return null;
+      if (s > 0 && data[s - 1] != 0x0A) return null;
+      if (e < dataLen && data[e] != 0x0A && data[e] != 0x0D) return null;
+    }
+    final keys = buf.asInt32List(base + keysAt, m), offs = buf.asInt32List(base + offsAt, m + 1);
+    final rows = buf.asInt32List(base + rowsAt, n);
+    if (offs[0] != 0 || offs[m] != n) return null;
+    final grid = <int, Int32List>{};
+    for (var c = 0; c < m; c++) {
+      final from = offs[c], to = offs[c + 1];
+      if (to <= from || (c > 0 && keys[c] <= keys[c - 1])) return null;
+      grid[keys[c]] = Int32List.sublistView(rows, from, to);
+    }
+    for (var i = 0; i < n; i++) {
+      final r = rows[i];
+      if (r < 0 || r >= n) return null;
+    }
+    return RefTable._(data, starts, ends, buf.asFloat64List(base + latsAt, n), buf.asFloat64List(base + lonsAt, n),
+        grid, header);
+  }
+
   static int _indexOf(Uint8List b, int byte, int from, int to) {
     for (var i = from; i < to; i++) {
       if (b[i] == byte) return i;

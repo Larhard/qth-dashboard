@@ -1,15 +1,19 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:get_storage/get_storage.dart';
 
+import '../config/tuning.dart';
 import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
 import '../refdata/playgrounds.dart';
 import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
 import 'ref_storage.dart';
+import 'ref_table_cache.dart';
+import 'web_table_cache.dart';
 
 /// Where a program's data currently comes from.
 enum RefOrigin { bundled, downloaded }
@@ -118,10 +122,29 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
       // No bundled references in this build (fetch_refs not run) — that's fine.
     }
     _storage = _storageOverride ?? await RefStorage.open();
+    _tableCache = _tableCacheOverride ?? WebTableCache.open();
     await _dropStalePacks();
   }
 
   RefStorage? _storageOverride;
+
+  /// Web planner: built tables kept in the browser (null on the phone, and
+  /// on web where Cache Storage is unavailable). See [_webTable].
+  RefTableCache? _tableCache, _tableCacheOverride;
+  Duration _tableCacheWriteDelay = TableCacheTuning.writeDelay;
+
+  /// Test hooks: tables restored from [_tableCache] / parsed and then
+  /// written to it.
+  @visibleForTesting
+  int tableCacheHits = 0, tableCacheWrites = 0;
+
+  /// Test seam: route bundled loads through [cache] (the web path) and write
+  /// after [writeDelay]; also for a later [init]. Null: back to the default.
+  @visibleForTesting
+  void debugUseTableCache(RefTableCache? cache, {Duration writeDelay = TableCacheTuning.writeDelay}) {
+    _tableCache = _tableCacheOverride = cache;
+    _tableCacheWriteDelay = writeDelay;
+  }
 
   /// Test seam: use [s] (e.g. a fake) instead of the app-support directory;
   /// also for a later [init].
@@ -211,10 +234,11 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
       } else {
         if (_bundled[c] == null) return null; // only packs, and they were skipped
         final bytes = await _bundledBytes(c);
-        if (kIsWeb) {
+        if (kIsWeb || _tableCache != null) {
           // Web has no isolates (compute() would block the page for ~1 s on
-          // SOTA): parse in short slices on the main thread instead.
-          table = await RefTable.fromBytesAsync(bytes);
+          // SOTA): restore the table from the browser's table cache, or parse
+          // in short slices on the main thread.
+          table = await _webTable(c, bytes);
         } else if (playground) {
           final d = await compute(playgroundTableFromBytes, bytes);
           (table, restricted) = (d.table, d.restricted);
@@ -241,6 +265,40 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
       if (usePacks && sources.useBundled) return _load(c, skipPacks: true);
       return null;
     }
+  }
+
+  /// Web: [c]'s table from the bundled [bytes]. A table cached by an earlier
+  /// visit for exactly these bytes is restored without parsing
+  /// ([RefTable.fromBinary]); otherwise (miss, corrupt entry, other format
+  /// version, no cache) the bytes are parsed in time slices and the result is
+  /// written to the cache [_tableCacheWriteDelay] later — never awaited by
+  /// the load, so it doesn't compete with the cluster index built next.
+  Future<RefTable> _webTable(PoiCategory c, Uint8List bytes) async {
+    final cache = _tableCache;
+    final sw = Stopwatch()..start();
+    final key = cache == null ? null : await cache.keyFor(c.id, bytes);
+    final tKey = sw.elapsedMilliseconds;
+    if (key != null) {
+      final bin = await cache!.read(key);
+      final tRead = sw.elapsedMilliseconds;
+      final t = bin == null ? null : RefTable.fromBinary(bin, bytes);
+      if (kIsWeb) {
+        debugPrint('[table cache] ${c.id}: ${t != null ? 'hit' : bin == null ? 'miss' : 'unusable entry'} '
+            '(hash ${tKey}ms, read ${tRead - tKey}ms, restore ${sw.elapsedMilliseconds - tRead}ms)');
+      }
+      if (t != null) {
+        tableCacheHits++;
+        return t;
+      }
+    }
+    final t = await RefTable.fromBytesAsync(bytes);
+    if (key != null && !t.isEmpty) {
+      Timer(_tableCacheWriteDelay, () {
+        tableCacheWrites++;
+        cache!.write(c.id, key, t.binaryParts());
+      });
+    }
+    return t;
   }
 
   Future<Uint8List> _bundledBytes(PoiCategory c) async {

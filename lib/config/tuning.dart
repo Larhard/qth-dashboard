@@ -525,3 +525,25 @@ abstract final class InZoneTuning {
   /// Entry alert SnackBar duration.
   static const Duration alertDuration = Duration(seconds: 4);
 }
+
+/// Web planner: cache of built reference tables in the browser's Cache
+/// Storage (S22, `lib/services/web_table_cache*.dart`), so a reload restores
+/// SOTA / POTA / playgrounds from a binary index instead of re-parsing the
+/// TSV. Phone: not used (tables parse in a background isolate).
+abstract final class TableCacheTuning {
+  /// Cache Storage name. Bump the suffix to drop every stored table (old
+  /// names are deleted on the next write); a change of the binary layout is
+  /// covered by `RefTable.binaryFormatVersion` in the entry keys instead.
+  static const String cacheName = 'qth-ref-tables-v1';
+
+  /// Prefix shared by all [cacheName] versions (stale ones are deleted).
+  static const String cacheNamePrefix = 'qth-ref-tables-';
+
+  /// Path (relative to the page) under which entries are keyed.
+  static const String keyPath = 'qth-ref-tables/';
+
+  /// A freshly parsed table is written to the cache this long after its load
+  /// finished — not in the load's critical path, and after the cluster index
+  /// that follows it (one-shot timer per parsed table, web only).
+  static const Duration writeDelay = Duration(seconds: 3);
+}

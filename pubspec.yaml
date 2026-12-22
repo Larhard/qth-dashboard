@@ -25,6 +25,7 @@ dependencies:
   crypto: ^3.0.6           # SHA-256 of downloaded offline maps (map_download_service)
   file_selector: ^1.1.0     # web planner: open/save GPX via the browser
   http: ^1.7.0              # online playground lookup (Overpass) — web-safe, already used by flutter_map
+  web: ^1.1.1               # web planner only: Cache Storage + SubtleCrypto for the table cache (web_table_cache_web.dart)
 
 dev_dependencies:
   flutter_test:
