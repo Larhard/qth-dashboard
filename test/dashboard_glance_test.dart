@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -362,6 +363,63 @@ void main() {
       expect(MarkerKind.mob.shape, MarkerShape.diamond);
       expect(MarkerKind.nav.shape, MarkerShape.square);
       expect(MarkerKind.poi.shape, MarkerShape.circle);
+    });
+
+    group('markers at (nearly) the same bearing stay visible', () {
+      BearingMarker mk(MarkerKind k, double deg) =>
+          (bearingDeg: deg, color: Colors.red, sizeScale: k.sizeScale, shape: k.shape);
+      double dist(double r, double a, double b) {
+        final d = ((a - b).abs() % 360) * math.pi / 180;
+        return 2 * r * math.sin(d / 2).abs();
+      }
+
+      for (final dial in [96.0, 84.0]) {
+        final ringR = BearingRingPainter.ringRadius(dial);
+        final r = BearingRingPainter.markerRadius(dial);
+        final outline = math.max(2.0, dial * 0.028);
+        final cases = <String, List<BearingMarker>>{
+          'POI 182 + MOB 180 (the screenshot)': [mk(MarkerKind.poi, 182), mk(MarkerKind.mob, 180)],
+          'all three at 180': [mk(MarkerKind.poi, 180), mk(MarkerKind.nav, 180), mk(MarkerKind.mob, 180)],
+          'across north: nav 359, POI 1, MOB 0': [mk(MarkerKind.nav, 359), mk(MarkerKind.poi, 1), mk(MarkerKind.mob, 0)],
+          'nav 90 + POI 92': [mk(MarkerKind.poi, 92), mk(MarkerKind.nav, 90)],
+        };
+        cases.forEach((name, ms) {
+          test('$name, dial $dial: no overlap, MOB exact, nudges small', () {
+            final placed = placeMarkers(ms, ringR, r, outline + 1);
+            expect(placed.length, ms.length);
+            expect(placed.last.marker.sizeScale, ms.map((m) => m.sizeScale).reduce(math.max),
+                reason: 'most important painted last (on top)');
+            expect(placed.last.shownDeg, placed.last.marker.bearingDeg, reason: 'top priority keeps its bearing');
+            for (var i = 0; i < placed.length; i++) {
+              for (var j = i + 1; j < placed.length; j++) {
+                final a = placed[i], b = placed[j];
+                final need = markerExtent(a.marker.shape, r * a.marker.sizeScale) +
+                    markerExtent(b.marker.shape, r * b.marker.sizeScale) + outline;
+                expect(dist(ringR, a.shownDeg, b.shownDeg), greaterThanOrEqualTo(need),
+                    reason: '${a.marker.shape} vs ${b.marker.shape}');
+              }
+              final off = ((placed[i].shownDeg - placed[i].marker.bearingDeg + 540) % 360) - 180;
+              expect(off.abs(), lessThan(90), reason: 'nudge stays near the true bearing');
+            }
+          });
+        });
+      }
+
+      test('markers far apart are not moved', () {
+        final ms = [mk(MarkerKind.poi, 300), mk(MarkerKind.nav, 90), mk(MarkerKind.mob, 180)];
+        for (final p in placeMarkers(ms, 36, 8, 3)) {
+          expect(p.shownDeg, p.marker.bearingDeg);
+        }
+      });
+
+      testWidgets('dial paints stacked markers without error', (t) async {
+        final ms = [mk(MarkerKind.poi, 180), mk(MarkerKind.nav, 181), mk(MarkerKind.mob, 180)];
+        await t.pumpWidget(Center(
+            child: SizedBox.square(
+                dimension: 96,
+                child: CustomPaint(painter: BearingRingPainter(primaryHeading: 0, markers: ms, dayMode: false)))));
+        expect(t.takeException(), isNull);
+      });
     });
 
     test('markers are big enough to see at a glance', () {

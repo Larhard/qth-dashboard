@@ -63,6 +63,61 @@ void paintMarkerShape(Canvas canvas, Offset c, double r, MarkerShape shape, Pain
   }
 }
 
+/// Radius of the circle that encloses [shape] drawn by [paintMarkerShape]
+/// with "radius" [r] (outline not included).
+double markerExtent(MarkerShape shape, double r) => switch (shape) {
+      MarkerShape.circle => r,
+      MarkerShape.square => r * 0.9 * math.sqrt2,
+      MarkerShape.diamond => r * 1.25,
+    };
+
+/// A marker as drawn: [shownDeg] equals the marker's bearing unless it had
+/// to be nudged along the ring to stay clear of a more important marker
+/// (then a leader line points back at the true bearing).
+typedef PlacedMarker = ({BearingMarker marker, double shownDeg});
+
+/// Places [markers] on a ring of radius [ringR] so no two overlap (S26).
+/// The most important marker (largest sizeScale: MOB > nav > POI) keeps its
+/// exact bearing; each next one keeps its bearing if it is clear, else moves
+/// along the ring by the smallest whole-degree step, preferring the side it
+/// already lies on. Clear = centre distance ≥ both enclosing radii + [gap].
+/// Returned least important first (paint order: MOB ends on top). Pure; a
+/// handful of markers, so cost is negligible — and [BearingRingPainter]
+/// still caches the result per marker list.
+List<PlacedMarker> placeMarkers(List<BearingMarker> markers, double ringR, double baseR, double gap) {
+  final byPriority = [...markers]..sort((a, b) => b.sizeScale.compareTo(a.sizeScale));
+  final placed = <({BearingMarker marker, double shownDeg, double ext})>[];
+  double chord(double d1, double d2) => 2 * ringR * math.sin(((d1 - d2) * math.pi / 180).abs() / 2).abs();
+  double signedDiff(double a, double b) => ((a - b + 540) % 360) - 180;
+  for (final m in byPriority) {
+    final ext = markerExtent(m.shape, baseR * m.sizeScale);
+    bool clear(double deg) => placed.every((p) => chord(deg, p.shownDeg) >= ext + p.ext + gap);
+    var shown = m.bearingDeg;
+    if (!clear(shown)) {
+      // Nudge away from the nearest marker already on the ring.
+      var nearest = placed.first;
+      for (final p in placed) {
+        if (signedDiff(m.bearingDeg, p.shownDeg).abs() < signedDiff(m.bearingDeg, nearest.shownDeg).abs()) {
+          nearest = p;
+        }
+      }
+      final pref = signedDiff(m.bearingDeg, nearest.shownDeg) < 0 ? -1.0 : 1.0;
+      search:
+      for (var step = 1; step <= 180; step++) {
+        for (final sign in [pref, -pref]) {
+          final c = (m.bearingDeg + sign * step) % 360;
+          if (clear(c)) {
+            shown = c;
+            break search;
+          }
+        }
+      }
+    }
+    placed.add((marker: m, shownDeg: shown, ext: ext));
+  }
+  return [for (final p in placed.reversed) (marker: p.marker, shownDeg: p.shownDeg)];
+}
+
 /// The marker shape as a small inline icon, placed next to the matching
 /// dashboard row's name so ring marker ↔ row is obvious.
 class MarkerGlyph extends StatelessWidget {
@@ -269,15 +324,45 @@ class BearingRingPainter extends CustomPainter {
     // Solid shape per target type + a black outline that separates it from
     // the ring and the letters (black is valid in the pure-red night palette).
     final dotR = markerRadius(s);
+    final outlineW = math.max(2.0, s * 0.028);
     final outline = Paint()
       ..color = Colors.black
       ..style = PaintingStyle.stroke
-      ..strokeWidth = math.max(2.0, s * 0.028);
-    // Least important first, so MOB ends on top.
-    final ordered = [...markers]..sort((a, b) => a.sizeScale.compareTo(b.sizeScale));
-    for (final m in ordered) {
-      paintMarkerShape(canvas, at(m.bearingDeg, ringR), dotR * m.sizeScale, m.shape, Paint()..color = m.color, outline);
+      ..strokeWidth = outlineW;
+    // Markers at (nearly) the same bearing would hide each other: nudge the
+    // less important ones along the ring; a leader line from the true bearing
+    // (small dot on the ring) keeps them honest. Least important first.
+    final placed = _placed(s, ringR, dotR, outlineW);
+    final leaderW = math.max(2.0, s * 0.025);
+    for (final p in placed) {
+      if (p.shownDeg == p.marker.bearingDeg) continue;
+      final from = at(p.marker.bearingDeg, ringR);
+      final to = at(p.shownDeg, ringR);
+      canvas.drawLine(from, to, Paint()..color = Colors.black..strokeWidth = leaderW + outlineW..strokeCap = StrokeCap.round);
+      canvas.drawLine(from, to, Paint()..color = p.marker.color..strokeWidth = leaderW..strokeCap = StrokeCap.round);
+      canvas.drawCircle(from, leaderW * 1.4, Paint()..color = p.marker.color);
+      canvas.drawCircle(from, leaderW * 1.4, outline);
     }
+    for (final p in placed) {
+      final m = p.marker;
+      paintMarkerShape(canvas, at(p.shownDeg, ringR), dotR * m.sizeScale, m.shape, Paint()..color = m.color, outline);
+    }
+  }
+
+  // Placement depends only on the marker list and the dial size: computed
+  // once per marker update (the list is rebuilt only when targets move), not
+  // per compass-rate repaint.
+  static List<BearingMarker>? _cacheFor;
+  static double _cacheS = -1;
+  static List<PlacedMarker> _cache = const [];
+
+  List<PlacedMarker> _placed(double s, double ringR, double dotR, double outlineW) {
+    if (!identical(_cacheFor, markers) || _cacheS != s) {
+      _cacheFor = markers;
+      _cacheS = s;
+      _cache = placeMarkers(markers, ringR, dotR, outlineW + 1);
+    }
+    return _cache;
   }
 
   static const _halfPi    = 1.5707963267948966;
