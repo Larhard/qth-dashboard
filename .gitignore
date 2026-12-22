@@ -105,6 +105,10 @@ android/key.properties       # release signing credentials — NEVER commit
 # Playground data build cache (tool output, regenerated)
 /.playgrounds_cache/
 
+# Park/lake zone builder (tool/park_zones): planet/extract downloads, osmium
+# intermediates, logs (outputs go to dist/park-zones/, already ignored).
+/.park_zones_cache/
+
 # Safety net: large generated/downloaded data must never be committed
 *.osm.pbf
 *.mbtiles

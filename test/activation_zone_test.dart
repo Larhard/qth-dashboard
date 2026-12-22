@@ -270,12 +270,22 @@ void main() {
       ];
       expect(chooseParkBoundary(pl, lat: 50.05, lon: 20.05, ref: 'PL-0910', name: 'Tatrzański National Park')?.osmIds,
           ['relation/7']);
-      // Two named elements both containing the point → ambiguous.
+      // Two equally named, equally ranked elements of different shapes both containing the point → ambiguous.
       final dup = [
         ...els,
-        ParkElement('way', 999, const {'name': 'Big Forest National Park'}, els.firstWhere((e) => e.id == 100).polygons),
+        const ParkElement('relation', 999, {'name': 'Big Forest National Park', 'boundary': 'protected_area'}, [
+          ParkPolygon([49.9, 19.9, 49.9, 20.3, 50.3, 20.3, 50.3, 19.9])
+        ]),
       ];
       expect(chooseParkBoundary(dup, lat: 50.05, lon: 20.05, ref: 'X', name: 'Big Forest National Park'), isNull);
+      // The same outline mapped twice (a way and the relation) is one park: the relation.
+      final twice = [
+        ...els,
+        ParkElement('way', 998, const {'name': 'Big Forest National Park', 'boundary': 'national_park'},
+            els.firstWhere((e) => e.id == 100).polygons),
+      ];
+      expect(chooseParkBoundary(twice, lat: 50.05, lon: 20.05, ref: 'X', name: 'Big Forest National Park')?.osmIds,
+          ['relation/100']);
       // Nothing at all.
       expect(chooseParkBoundary(const [], lat: 0, lon: 0, ref: 'X', name: 'Y', refKey: 'k'), isNull);
       expect(parseParkElements('{"elements":[]}'), isEmpty);

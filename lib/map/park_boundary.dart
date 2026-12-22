@@ -9,16 +9,22 @@
 ///  1. elements tagged with the reference code (`osmRefKeys` in
 ///     activation_zone.dart, e.g. `communication:amateur_radio:pota=US-0001`)
 ///     — all of them (a park may be mapped as several areas);
-///  2. else an element whose name (`name`, `name:en`, `official_name`, …)
-///     matches the reference's name and that contains the reference point —
-///     exactly one, several are ambiguous;
+///  2. else the best-named element (`name`, `name:*`, `official_name`, …;
+///     names stating different designations never match) that contains the
+///     reference point — several equally good are ambiguous unless they are
+///     one area mapped twice;
 ///  3. else the nearest such named element within [ZoneTuning.parkNameNearM].
+/// The rules are refdata/park_match.dart, shared with the PC build of the
+/// precomputed zones (docs/park-zones.md).
 library;
 
 import 'dart:convert';
 import 'dart:math' as math;
 
 import '../config/tuning.dart';
+import '../refdata/park_match.dart';
+
+export '../refdata/park_match.dart' show normaliseParkName, parkNamesMatch;
 
 /// One polygon as interleaved `[lat0, lon0, lat1, lon1, …]` open rings.
 class ParkPolygon {
@@ -262,57 +268,6 @@ double distanceToBoundaryM(List<ParkPolygon> polys, double lat, double lon) {
   return best;
 }
 
-const _nameKeys = ['name', 'name:en', 'official_name', 'alt_name', 'short_name', 'int_name', 'loc_name'];
-
-/// Every name of [tags]: [_nameKeys] plus all `name:<lang>` variants
-/// (program lists mix languages: POTA's "Tatrzański National Park" is
-/// OSM's `name:pl` "Tatrzański Park Narodowy").
-Iterable<String> _namesOf(Map<String, String> tags) sync* {
-  for (final e in tags.entries) {
-    if (_nameKeys.contains(e.key) || e.key.startsWith('name:') || e.key.startsWith('official_name:')) {
-      yield e.value;
-    }
-  }
-}
-
-/// Generic words of protected-area names (several languages), ignored when
-/// comparing the distinctive part of two names.
-const _genericParkWords = {
-  'national', 'park', 'parks', 'nature', 'natural', 'reserve', 'preserve', 'area', 'areas', 'protected',
-  'conservation', 'wildlife', 'refuge', 'state', 'regional', 'landscape', 'forest', 'recreation', 'the',
-  'of', 'and', 'site', 'monument', 'historic', 'historical', 'marine', 'sanctuary', 'natura', '2000',
-  'narodowy', 'krajobrazowy', 'rezerwat', 'przyrody', 'obszar', 'chronionego', 'krajobrazu', 'nationalpark',
-  'naturpark', 'naturschutzgebiet', 'landschaftsschutzgebiet', 'biosphärenreservat', 'parc', 'naturel',
-  'régional', 'réserve', 'naturelle', 'parco', 'nazionale', 'naturale', 'regionale', 'parque', 'nacional',
-  'reserva', 'národní', 'národný', 'chráněná', 'krajinná', 'oblast', 'nemzeti', 'národného', 'nationaal',
-  'nasjonalpark', 'kansallispuisto', 'de', 'del', 'des', 'la', 'le', 'du', 'di', 'der', 'die', 'das', 'y',
-  'et', 'und', 'i',
-};
-
-Set<String> _distinctiveWords(String s) =>
-    normaliseParkName(s).split(' ').where((w) => w.isNotEmpty && !_genericParkWords.contains(w)).toSet();
-
-final _nonWord = RegExp(r'[^\p{L}\p{N}]+', unicode: true);
-
-String normaliseParkName(String s) => s.toLowerCase().replaceAll(_nonWord, ' ').trim();
-
-/// Same name; or one contains the other as whole words (the shorter at least
-/// 8 characters — "Park" alone never matches); or, ignoring generic words
-/// ("National Park", "Park Narodowy", "Nationalpark"…), the distinctive
-/// words of one are all in the other and include a word of at least 5
-/// letters ("Tatrzański National Park" = "Tatrzański Park Narodowy").
-bool parkNamesMatch(String a, String b) {
-  final x = normaliseParkName(a), y = normaliseParkName(b);
-  if (x.isEmpty || y.isEmpty) return false;
-  if (x == y) return true;
-  final (s, l) = x.length <= y.length ? (x, y) : (y, x);
-  if (s.length >= 8 && ' $l '.contains(' $s ')) return true;
-  final dx = _distinctiveWords(a), dy = _distinctiveWords(b);
-  if (dx.isEmpty || dy.isEmpty) return false;
-  final (ds, dl) = dx.length <= dy.length ? (dx, dy) : (dy, dx);
-  return dl.containsAll(ds) && ds.any((w) => w.length >= 5);
-}
-
 bool _tagMatches(ParkElement e, String key, String ref) {
   final v = e.tags[key];
   if (v == null) return false;
@@ -321,7 +276,9 @@ bool _tagMatches(ParkElement e, String key, String ref) {
 }
 
 /// Picks the park of reference [ref] named [name] at ([lat], [lon]) from
-/// [elements] (see the library doc), or null when none matches or the match
+/// [elements] (see the library doc; the rules are the shared matcher
+/// [chooseZoneCandidate] of refdata/park_match.dart, also used by the PC
+/// build of the precomputed zones), or null when none matches or the match
 /// is ambiguous.
 ParkMatch? chooseParkBoundary(
   List<ParkElement> elements, {
@@ -338,49 +295,70 @@ ParkMatch? chooseParkBoundary(
     for (final e in elements)
       if (seen.add('${e.type}/${e.id}')) e,
   ];
-  if (refKey != null) {
-    final tagged = [
-      for (final e in els)
-        if (_tagMatches(e, refKey, ref)) e,
-    ];
-    if (tagged.isNotEmpty) {
-      return ParkMatch([for (final e in tagged) ...e.polygons], 'tag',
-          [for (final e in tagged) '${e.type}/${e.id}'], tagged.first.tags['name']);
+  final v = chooseZoneCandidate<ParkElement>(
+    els,
+    refName: name,
+    tagged: (e) => refKey != null && _tagMatches(e, refKey, ref),
+    names: (e) => parkNamesOf(e.tags),
+    contains: (e) => e.polygons.any((p) => polygonContains(p, lat, lon)),
+    distanceM: (e) => distanceToBoundaryM(e.polygons, lat, lon),
+    nameNearM: nameNearM,
+    rank: (e) => parkElementRank(e.type, e.tags),
+    sameShape: (a, b) => parkShapesAlike(a.polygons, b.polygons),
+  );
+  if (!v.matched) return null;
+  final how = v.kind == ZoneVerdictKind.tag ? 'tag' : 'name';
+  return ParkMatch([for (final e in v.picked) ...e.polygons], how, [for (final e in v.picked) '${e.type}/${e.id}'],
+      v.picked.first.tags['name']);
+}
+
+/// The same area mapped twice (a way and a relation, a park and a reserve
+/// with one outline): areas within 2 % and bounding boxes within
+/// max(30 m, 1 % of the extent) on every side.
+bool parkShapesAlike(List<ParkPolygon> a, List<ParkPolygon> b) {
+  final x = _shapeStats(a), y = _shapeStats(b);
+  if (x == null || y == null) return false;
+  final big = math.max(x.area, y.area);
+  if (big <= 0 || (x.area - y.area).abs() > 0.02 * big) return false;
+  final ky = 110574.0, kx = 111320 * math.cos((x.s + x.n) / 2 * math.pi / 180);
+  final extent = math.max((x.n - x.s) * ky, (x.e - x.w) * kx);
+  final tol = math.max(30, 0.01 * extent);
+  return ((x.s - y.s) * ky).abs() <= tol &&
+      ((x.n - y.n) * ky).abs() <= tol &&
+      ((x.w - y.w) * kx).abs() <= tol &&
+      ((x.e - y.e) * kx).abs() <= tol;
+}
+
+({double area, double s, double w, double n, double e})? _shapeStats(List<ParkPolygon> polys) {
+  var s = 90.0, n = -90.0, w = 180.0, e = -180.0;
+  for (final p in polys) {
+    for (var i = 0; i + 1 < p.outer.length; i += 2) {
+      s = math.min(s, p.outer[i]);
+      n = math.max(n, p.outer[i]);
+      w = math.min(w, p.outer[i + 1]);
+      e = math.max(e, p.outer[i + 1]);
     }
   }
-  if (normaliseParkName(name).isEmpty) return null;
-  final named = [
-    for (final e in els)
-      if (_namesOf(e.tags).any((n) => parkNamesMatch(n, name))) e,
-  ];
-  if (named.isEmpty) return null;
-  final containing = [
-    for (final e in named)
-      if (e.polygons.any((p) => polygonContains(p, lat, lon))) e,
-  ];
-  ParkElement? pick;
-  if (containing.length == 1) {
-    pick = containing.single;
-  } else if (containing.length > 1) {
-    return null; // ambiguous
-  } else {
-    var bestD = double.infinity;
-    var tie = false;
-    for (final e in named) {
-      final d = distanceToBoundaryM(e.polygons, lat, lon);
-      if (d > nameNearM) continue;
-      if ((d - bestD).abs() < 1) {
-        tie = true;
-      } else if (d < bestD) {
-        bestD = d;
-        pick = e;
-        tie = false;
-      }
+  if (s > n) return null;
+  final ky = 110574.0, kx = 111320 * math.cos((s + n) / 2 * math.pi / 180);
+  double ringArea(List<double> r) {
+    var a2 = 0.0;
+    final c = r.length ~/ 2;
+    for (var i = 0; i < c; i++) {
+      final j = (i + 1) % c;
+      a2 += (r[2 * i + 1] - w) * kx * (r[2 * j] - s) * ky - (r[2 * j + 1] - w) * kx * (r[2 * i] - s) * ky;
     }
-    if (tie) return null;
+    return a2.abs() / 2;
   }
-  if (pick == null) return null;
-  return ParkMatch(pick.polygons, 'name', ['${pick.type}/${pick.id}'], pick.tags['name']);
+
+  var area = 0.0;
+  for (final p in polys) {
+    area += ringArea(p.outer);
+    for (final h in p.holes) {
+      area -= ringArea(h);
+    }
+  }
+  return (area: area, s: s, w: w, n: n, e: e);
 }
 
 /// Douglas–Peucker on an open ring (local metres), keeping at least a
