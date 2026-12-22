@@ -112,8 +112,22 @@ class BandplanScreen extends StatefulWidget {
   /// Tests inject; default [BandplanService.instance].
   final BandplanService? service;
 
+  /// A band id ("20m") opened (and scrolled to) on start; unknown ids are
+  /// ignored. From the web planner's address (/bandplan?band=20m).
+  final String? initialBand;
+
+  /// Region 1–3 shown instead of the automatic / chosen one (not saved).
+  final int? region;
+
   const BandplanScreen(
-      {super.key, required this.dayMode, this.lat, this.lon, this.from = 'your position', this.service});
+      {super.key,
+      required this.dayMode,
+      this.lat,
+      this.lon,
+      this.from = 'your position',
+      this.service,
+      this.initialBand,
+      this.region});
 
   @override
   State<BandplanScreen> createState() => _BandplanScreenState();
@@ -127,6 +141,10 @@ class _BandplanScreenState extends State<BandplanScreen> {
   final _open = <String>{};
   bool _showAll = false;
 
+  /// The row of [BandplanScreen.initialBand], scrolled into view once.
+  final _initialRow = GlobalKey();
+  bool _initialDone = false;
+
   @override
   void initState() {
     super.initState();
@@ -134,7 +152,24 @@ class _BandplanScreenState extends State<BandplanScreen> {
     _svc.config.addListener(_onConfig);
   }
 
-  Future<ResolvedBandplan> _resolve() => _svc.resolve(lat: widget.lat, lon: widget.lon, from: widget.from);
+  Future<ResolvedBandplan> _resolve() =>
+      _svc.resolve(lat: widget.lat, lon: widget.lon, from: widget.from, region: widget.region);
+
+  /// First build with data: opens [BandplanScreen.initialBand] (showing the
+  /// other bands if it is outside the licence) and scrolls to it.
+  void _applyInitialBand(ResolvedBandplan r) {
+    if (_initialDone) return;
+    _initialDone = true;
+    final id = widget.initialBand;
+    final b = id == null ? null : r.plan.bandById(id);
+    if (b == null) return;
+    _open.add(b.id);
+    if (!r.view.available(b)) _showAll = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = _initialRow.currentContext;
+      if (ctx != null) Scrollable.ensureVisible(ctx, alignment: 0.1);
+    });
+  }
 
   void _onConfig() {
     if (mounted) setState(() { _future = _resolve(); });
@@ -172,6 +207,7 @@ class _BandplanScreenState extends State<BandplanScreen> {
           }
           final r = snap.data;
           if (r == null) return Center(child: CircularProgressIndicator(color: p.textDim));
+          _applyInitialBand(r);
           return _body(r);
         },
       ),
@@ -289,8 +325,7 @@ class _BandplanScreenState extends State<BandplanScreen> {
     final quick = v.quickCentres(b);
     final emg = v.emergencyCentres(b);
     final dim = available ? null : p.textDim;
-    return [
-      InkWell(
+    final row = InkWell(
         key: ValueKey('bandRow_${b.id}'),
         onTap: () => setState(() => open ? _open.remove(b.id) : _open.add(b.id)),
         child: ConstrainedBox(
@@ -322,7 +357,9 @@ class _BandplanScreenState extends State<BandplanScreen> {
             ]),
           ),
         ),
-      ),
+      );
+    return [
+      if (b.id == widget.initialBand) KeyedSubtree(key: _initialRow, child: row) else row,
       if (open) _BandDetail(key: ValueKey('bandDetail_${b.id}'), band: b, view: v, dayMode: widget.dayMode),
     ];
   }

@@ -180,8 +180,15 @@ class PlannerController extends ChangeNotifier {
     _pendingView = null;
     if (v == null) return;
     final valid = decodePlannerView(encodePlannerView(v));
-    if (valid != null) _store.write(viewKey, encodePlannerView(valid));
+    if (valid != null) {
+      _store.write(viewKey, encodePlannerView(valid));
+      if (!_disposed) settledView.value = valid;
+    }
   }
+
+  /// The view after the camera came to rest (set with each save above, so
+  /// the same one-shot debounce drives the address bar's /map?lat=…).
+  final ValueNotifier<PlannerView?> settledView = ValueNotifier(null);
 
   // ── POI categories ────────────────────────────────────────────────────────
 
@@ -235,6 +242,61 @@ class PlannerController extends ChangeNotifier {
 
   /// Completes when every queued category load has finished (tests).
   Future<void> get idle => _queue;
+
+  // ── Reference lookup (web address /poi/<program>/<ref>) ──────────────────
+
+  /// Reference [ref] (matched like [poiRefId]: trimmed, ASCII letter case
+  /// ignored) as POIs.
+  ///
+  /// With [program]: that program's entry only (its layer is switched on).
+  /// Without (a hand-typed /poi/<ref>): every reference program with data —
+  /// one code can exist in several (GMA + HEMA, ZLOTA + WWFF…), so nothing
+  /// is guessed: the shown layers are scanned, the others loaded once to
+  /// look (a scan is ~10 ms for the largest table) and freed again; the
+  /// caller switches on the layer the user picks ([setEnabled]).
+  Future<List<PoiHit>> findRefs(String ref, {String? program}) async {
+    final want = {ref.trim()};
+    PoiHit? inSource(PoiCategory c, PoiSource? s) {
+      final table = switch (s) { RefPoiSource(:final table) => table, _ => null };
+      if (table == null) return null;
+      final rows = table.rowsWithRefsIgnoreCase(want);
+      if (rows.isEmpty) return null;
+      final r = table.row(rows.first);
+      return PoiHit.ref(c, r, r.lat, r.lon);
+    }
+
+    final available = data.categories.where((c) => c.isReference).toList();
+    if (program != null) {
+      final p = PoiCategory.byId(program);
+      if (p == null || !available.contains(p)) return const [];
+      setEnabled(p, true);
+      await idle;
+      if (_disposed) return const [];
+      final hit = inSource(p, _sources[p]);
+      return hit == null ? const [] : [hit];
+    }
+    await idle;
+    final hits = <PoiHit>[];
+    for (final c in available) {
+      if (_disposed) return const [];
+      PoiSource? src = _sources[c];
+      final loadedHere = src == null && !_enabled.contains(c);
+      if (src == null && !loadedHere) continue; // enabled but failed / empty
+      if (loadedHere) {
+        try {
+          src = await data.load(c);
+        } catch (e) {
+          debugPrint('[planner] ${c.id} failed: $e');
+        }
+      }
+      final hit = inSource(c, src);
+      if (hit != null) hits.add(hit);
+      // Kept only while switched on (a picked one is switched on by the
+      // caller and served from the reference cache again).
+      if (loadedHere && !_enabled.contains(c)) data.unload(c);
+    }
+    return hits;
+  }
 
   // ── Selection / add mode ──────────────────────────────────────────────────
 
@@ -328,6 +390,7 @@ class PlannerController extends ChangeNotifier {
   void dispose() {
     flushView();
     _disposed = true;
+    settledView.dispose();
     super.dispose();
   }
 }

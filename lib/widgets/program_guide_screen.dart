@@ -452,7 +452,11 @@ class _ProgramGuideScreenState extends State<ProgramGuideScreen> {
 class ProgramListScreen extends StatefulWidget {
   final bool dayMode;
   final ProgramGuideService? service;
-  const ProgramListScreen({super.key, required this.dayMode, this.service});
+
+  /// Opens a program's guide (the web planner routes it to /guides/<id>);
+  /// default: pushes [ProgramGuideScreen].
+  final ValueChanged<PoiCategory>? onOpen;
+  const ProgramListScreen({super.key, required this.dayMode, this.service, this.onOpen});
 
   @override
   State<ProgramListScreen> createState() => _ProgramListScreenState();
@@ -505,9 +509,11 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: p.textDim, height: 1.3)),
                     trailing: Icon(Icons.chevron_right, color: p.textDim),
-                    onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
-                        builder: (_) =>
-                            ProgramGuideScreen(category: c, dayMode: widget.dayMode, service: widget.service))),
+                    onTap: () => widget.onOpen != null
+                        ? widget.onOpen!(c)
+                        : Navigator.of(context).push(MaterialPageRoute<void>(
+                            builder: (_) =>
+                                ProgramGuideScreen(category: c, dayMode: widget.dayMode, service: widget.service))),
                   ),
             ],
           );

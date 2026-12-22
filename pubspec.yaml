@@ -9,6 +9,8 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_web_plugins:   # web planner: plain-path addresses (usePathUrlStrategy)
+    sdk: flutter
   geolocator: ^14.0.2
   flutter_compass: ^0.8.0
   get_storage: ^2.1.1   # pure Dart, no Android plugin → no KGP issues

@@ -105,11 +105,15 @@ class BandplanService {
   /// The plan for the current settings and position ([from] names where
   /// the position comes from). An automatic choice made from a position is
   /// remembered as the region to use when there is none.
-  Future<ResolvedBandplan> resolve({double? lat, double? lon, String from = 'your position'}) async {
+  /// [region] (1–3, e.g. from a planner address) is shown instead, without
+  /// changing the settings.
+  Future<ResolvedBandplan> resolve({double? lat, double? lon, String from = 'your position', int? region}) async {
     final idx = await index();
     var c = config.value;
-    final r = resolveRegion(c, lat: lat, lon: lon, from: from);
-    if (c.region == 0 && lat != null && lon != null && c.lastRegion != r.region) {
+    final r = region != null
+        ? (region: region, reason: 'Region $region (from the address)')
+        : resolveRegion(c, lat: lat, lon: lon, from: from);
+    if (region == null && c.region == 0 && lat != null && lon != null && c.lastRegion != r.region) {
       setConfig(c = c.copyWith(lastRegion: r.region));
     }
     var entry = idx.forRegion(r.region);

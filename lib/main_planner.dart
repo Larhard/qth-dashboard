@@ -4,6 +4,10 @@
 ///
 ///   flutter build web --release -t lib/main_planner.dart   (scripts/build_web.*)
 ///
+/// Addresses are plain paths (/bandplan, /poi/sota/SP/TA-010, /map?lat=…;
+/// lib/planner/planner_routes.dart); the server answers those paths with
+/// index.html (deploy/nginx/qth.conf, docs/hosting.md).
+///
 /// Keep this import graph web-safe: no dart:io, no platform channels, no
 /// flutter_compass / geolocator-driven screens, no flutter_map_mbtiles.
 library;
@@ -11,6 +15,7 @@ library;
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show BrowserContextMenu;
 import 'package:flutter/widgets.dart';
+import 'package:flutter_web_plugins/url_strategy.dart' show usePathUrlStrategy;
 import 'package:get_storage/get_storage.dart';
 
 import 'planner/planner_app.dart';
@@ -22,6 +27,7 @@ import 'services/reference_service.dart';
 import 'services/waypoint_service.dart';
 
 Future<void> main() async {
+  usePathUrlStrategy(); // /bandplan, not /#/bandplan (no-op off the web)
   WidgetsFlutterBinding.ensureInitialized();
   registerDataLicences(); // map / data credits on the licences page (More menu)
   // Right-click on the map adds a waypoint instead of the browser menu.

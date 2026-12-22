@@ -1,21 +1,28 @@
 /// The web planner app shell: theme (same black / Palette look as the phone
-/// app, day or strict-red night) around [PlannerScreen].
+/// app, day or strict-red night) and the address router (planner_router.dart:
+/// the map [PlannerScreen] with the bandplan / program guide screens above
+/// it, bookmarkable plain-path addresses).
 library;
 
 import 'package:flutter/material.dart';
 
 import '../map/basemap_layer.dart';
 import '../map/tile_cache/tile_cache_backend.dart' show TileCacheAdmin;
+import '../models/poi_category.dart';
 import '../services/activation_zone_service.dart' show ActivationZoneService;
 import '../services/offline_bridge.dart' show OfflineBridge;
 import '../services/pinned_zones_service.dart' show PinnedZones;
 import '../theme/material_theme.dart';
 import '../theme/palette.dart';
+import '../widgets/bandplan_screen.dart' show BandplanScreen;
+import '../widgets/program_guide_screen.dart' show ProgramGuideScreen, ProgramListScreen;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
+import 'planner_history.dart';
+import 'planner_router.dart';
 import 'planner_screen.dart';
 
-class PlannerApp extends StatelessWidget {
+class PlannerApp extends StatefulWidget {
   final PlannerController controller;
 
   /// Test hook: basemap loader for "Basemap only" (defaults to the bundled one).
@@ -37,6 +44,10 @@ class PlannerApp extends StatelessWidget {
   /// the platform's, IndexedDB in the browser).
   final TileCacheAdmin? tileCache;
 
+  /// The browser's Back (default: `window.history.back()` on the web, none
+  /// elsewhere); tests inject a fake browser history.
+  final VoidCallback? Function() historyBack;
+
   const PlannerApp(
       {super.key,
       required this.controller,
@@ -45,24 +56,80 @@ class PlannerApp extends StatelessWidget {
       this.zoneService,
       this.pinnedZones,
       this.offline,
-      this.tileCache});
+      this.tileCache,
+      this.historyBack = browserHistoryBack});
+
+  @override
+  State<PlannerApp> createState() => _PlannerAppState();
+}
+
+class _PlannerAppState extends State<PlannerApp> {
+  PlannerController get c => widget.controller;
+
+  late final PlannerRouterDelegate _router = PlannerRouterDelegate(
+    historyBack: widget.historyBack(),
+    buildMap: (_) => PlannerScreen(
+        controller: c,
+        nav: _router,
+        basemapStore: widget.basemapStore,
+        activationIo: widget.activationIo,
+        zoneService: widget.zoneService,
+        pinnedZones: widget.pinnedZones,
+        offline: widget.offline,
+        tileCache: widget.tileCache),
+    screensFor: _screens,
+  );
+
+  /// The screens above the map for an address (bandplan, program guides).
+  List<PlannerScreenPage> _screens(PlannerLocation l) {
+    switch (l) {
+      case BandplanLocation(:final band, :final region):
+        final v = c.currentView;
+        return [
+          (
+            key: const ValueKey('planner_bandplan'),
+            child: BandplanScreen(
+                key: ValueKey(l),
+                dayMode: c.dayMode,
+                lat: v.lat,
+                lon: v.lon,
+                from: 'the map centre',
+                initialBand: band,
+                region: region),
+          ),
+        ];
+      case GuidesLocation(:final program):
+        final cat = program == null ? null : PoiCategory.byId(program);
+        return [
+          (
+            key: const ValueKey('planner_guides'),
+            child: ProgramListScreen(
+                dayMode: c.dayMode, onOpen: (cat) => _router.go(GuidesLocation(program: cat.id))),
+          ),
+          if (cat != null)
+            (key: ValueKey('planner_guide_${cat.id}'), child: ProgramGuideScreen(category: cat, dayMode: c.dayMode)),
+        ];
+      case MapLocation() || PoiLocation() || SearchLocation() || UnknownLocation():
+        return const [];
+    }
+  }
+
+  @override
+  void dispose() {
+    _router.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: controller,
-      builder: (context, _) => MaterialApp(
+      listenable: c,
+      builder: (context, _) => MaterialApp.router(
         title: 'QTH Planner',
         debugShowCheckedModeBanner: false,
-        theme: plannerTheme(controller.dayMode),
-        home: PlannerScreen(
-            controller: controller,
-            basemapStore: basemapStore,
-            activationIo: activationIo,
-            zoneService: zoneService,
-            pinnedZones: pinnedZones,
-            offline: offline,
-            tileCache: tileCache),
+        theme: plannerTheme(c.dayMode),
+        routerDelegate: _router,
+        routeInformationParser: const PlannerRouteParser(),
       ),
     );
   }

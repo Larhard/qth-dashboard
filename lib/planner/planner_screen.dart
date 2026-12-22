@@ -46,6 +46,7 @@ import 'planner_activations.dart';
 import 'planner_controller.dart';
 import 'planner_gpx.dart';
 import 'planner_offline.dart';
+import 'planner_router.dart';
 import 'planner_search.dart';
 import 'planner_widgets.dart';
 import 'poi_details.dart';
@@ -71,7 +72,13 @@ class PlannerScreen extends StatefulWidget {
       this.pinnedZones,
       this.overlapFinder,
       this.offline,
-      this.tileCache});
+      this.tileCache,
+      this.nav});
+
+  /// The address router (planner_router.dart): opens POI details / search /
+  /// screens from the address and keeps the address in step with the map.
+  /// Null: no addresses (the screens are pushed directly).
+  final PlannerNavigation? nav;
 
   /// The online-tile cache behind "Map tile cache…" (default: the platform's,
   /// IndexedDB in the browser; none → no menu entry).
@@ -96,7 +103,15 @@ class PlannerScreen extends StatefulWidget {
 class _PlannerScreenState extends State<PlannerScreen> {
   final _map = MapController();
   bool? _panelOpen; // null → decided by window width on first build
-  late final PlannerView _startView = widget.controller.initialView;
+  late final PlannerView _startView;
+  final _searchKey = GlobalKey<PlannerSearchBoxState>();
+
+  /// The address last acted on (own navigation sets it first, so only
+  /// addresses from outside — first load, Back / Forward — are applied).
+  PlannerLocation? _applied;
+
+  /// The POI whose details sheet is open.
+  PoiHit? _sheetHit;
 
   // Click detection on the map (Add mode / right-click), see _onPointerUp.
   Offset? _downPos;
@@ -156,6 +171,17 @@ class _PlannerScreenState extends State<PlannerScreen> {
   @override
   void initState() {
     super.initState();
+    final l = widget.nav?.location;
+    if (l is MapLocation && l.hasView) {
+      _startView = (lat: l.lat!, lon: l.lon!, zoom: l.zoom!);
+      c.viewChanged(l.lat!, l.lon!, l.zoom!); // saved like a pan: the next visit opens here
+    } else {
+      _startView = c.initialView;
+    }
+    widget.nav?.addListener(_onNav);
+    c.settledView.addListener(_onSettled);
+    // The first address (POI, search, unknown…) once the map is laid out.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _onNav());
     _lifecycle; // create the listener
     _offline?.updates.addListener(_onOfflineUpdate);
     _offline?.refreshStatus();
@@ -175,6 +201,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   @override
   void dispose() {
+    widget.nav?.removeListener(_onNav);
+    c.settledView.removeListener(_onSettled);
     c.removeListener(_syncZone);
     _pins.removeListener(_onPins);
     _zone.dispose();
@@ -184,6 +212,128 @@ class _PlannerScreenState extends State<PlannerScreen> {
     c.flushView();
     _map.dispose();
     super.dispose();
+  }
+
+  // ── Address (planner_router.dart) ─────────────────────────────────────────
+
+  void _onNav() {
+    final nav = widget.nav;
+    if (nav == null || !mounted) return;
+    final l = nav.location;
+    if (l == _applied) return;
+    _applied = l;
+    _apply(nav, l);
+  }
+
+  /// Shows an address that came from outside (first load, Back / Forward).
+  Future<void> _apply(PlannerNavigation nav, PlannerLocation l) async {
+    // Leaving a POI's address closes its details (not under a screen page).
+    if (_sheetHit != null && l is! PoiLocation && l is! BandplanLocation && l is! GuidesLocation) _closeSheet();
+    switch (l) {
+      case MapLocation():
+        // Back / Forward to a map entry does not move the map (closing a POI
+        // or search goes back too, and must not jump away from what was
+        // just shown): the entry takes the current view instead.
+        final v = c.currentView;
+        final now = MapLocation.at(v.lat, v.lon, v.zoom);
+        if (l.hasView && now != null && now != l) _replace(nav, now);
+      case PoiLocation():
+        await _openRef(nav, l);
+      case SearchLocation():
+        await c.idle; // search the layers being loaded too
+        if (!mounted || nav.location != l) return;
+        final box = _searchKey.currentState;
+        if (box != null && box.text != l.query) box.search(l.query);
+      case UnknownLocation(:final uri):
+        _snack('Unknown address: ${uri.path}');
+        _replace(nav, const MapLocation());
+      case BandplanLocation() || GuidesLocation():
+        break; // pages of the router
+    }
+  }
+
+  void _replace(PlannerNavigation nav, PlannerLocation l) {
+    _applied = l;
+    nav.replace(l);
+  }
+
+  void _go(PlannerNavigation nav, PlannerLocation l) {
+    _applied = l;
+    nav.go(l);
+  }
+
+  /// /poi/<program>/<ref>: centre the reference and open its details. A
+  /// hand-typed /poi/<ref> (no program) is looked up in every program: one
+  /// → its full address (replaceState); several → the user picks; none →
+  /// a note. Never guessed.
+  Future<void> _openRef(PlannerNavigation nav, PoiLocation l) async {
+    final open = _sheetHit;
+    if (open != null && open.isRef && poiRefId(open.ref!.ref) == poiRefId(l.ref) &&
+        (l.program == null || l.program == open.category.id)) {
+      return; // already showing it
+    }
+    final hits = await c.findRefs(l.ref, program: l.program);
+    if (!mounted || nav.location != l) return;
+    if (hits.isEmpty) {
+      final p = l.program == null ? null : PoiCategory.byId(l.program!);
+      _snack('Reference ${l.ref} not found${p == null ? '' : ' in ${p.tag}'}');
+      _replace(nav, const MapLocation());
+      return;
+    }
+    final hit = hits.length == 1 ? hits.single : await _chooseProgram(l.ref, hits);
+    if (!mounted || nav.location != l) return;
+    if (hit == null) {
+      _replace(nav, const MapLocation()); // chooser dismissed
+      return;
+    }
+    final canonical = PoiLocation(hit.ref!.ref, program: hit.category.id);
+    if (l.program == null) {
+      c.setEnabled(hit.category, true);
+      _replace(nav, canonical);
+    }
+    if (_sheetHit != null) _closeSheet();
+    final z = c.currentView.zoom;
+    _flyTo(hit.lat, hit.lon, z < PlannerTuning.flyToZoom ? PlannerTuning.flyToZoom : z);
+    _showPoi(hit, at: l.program == null ? canonical : l);
+  }
+
+  /// The same code in several programs (e.g. GMA and HEMA): which one.
+  Future<PoiHit?> _chooseProgram(String ref, List<PoiHit> hits) {
+    final p = Palette.of(c.dayMode);
+    return showDialog<PoiHit>(
+      context: context,
+      builder: (ctx) => SimpleDialog(
+        key: const ValueKey('poi_program_chooser'),
+        title: Text('$ref is in ${hits.length} programs', style: TextStyle(color: p.textPrimary, fontSize: 18)),
+        children: [
+          for (final h in hits)
+            SimpleDialogOption(
+              key: ValueKey('poi_program_${h.category.id}'),
+              onPressed: () => Navigator.pop(ctx, h),
+              child: Text('${h.category.label} — ${h.label}', style: TextStyle(color: p.textPrimary)),
+            ),
+        ],
+      ),
+    );
+  }
+
+  /// Pops the POI details (and anything opened from them) down to the map page.
+  void _closeSheet() {
+    _sheetHit = null;
+    Navigator.of(context).popUntil((r) => r.settings is Page);
+  }
+
+  /// The camera came to rest: a map address follows it (replaceState).
+  void _onSettled() {
+    final nav = widget.nav, v = c.settledView.value;
+    if (nav == null || v == null || !mounted) return;
+    final l = nav.location;
+    if (l is! MapLocation) return; // POI / search / screens keep their address
+    final m = MapLocation.at(v.lat, v.lon, v.zoom);
+    if (m == null || m == l) return;
+    // "/" stays "/" until the map is moved away from where it opened.
+    if (!l.hasView && m == MapLocation.at(_startView.lat, _startView.lon, _startView.zoom)) return;
+    _replace(nav, m);
   }
 
   // ── Map interaction ───────────────────────────────────────────────────────
@@ -231,8 +381,17 @@ class _PlannerScreenState extends State<PlannerScreen> {
     _showPoi(hit);
   }
 
-  /// The phone's detail sheet (rules, points, reference link) + "Add as waypoint".
-  void _showPoi(PoiHit hit) {
+  /// The phone's detail sheet (rules, points, reference link) + "Add as
+  /// waypoint". A reference gets its address (/poi/<ref>, a history entry;
+  /// [at]: already there); closing the sheet goes back.
+  void _showPoi(PoiHit hit, {PoiLocation? at}) {
+    final nav = widget.nav;
+    PoiLocation? loc = at;
+    if (nav != null && hit.isRef && loc == null) {
+      loc = PoiLocation(hit.ref!.ref, program: hit.category.id);
+      _go(nav, loc);
+    }
+    _sheetHit = hit;
     c.selectPoi(hit);
     showPlannerPoiDetails(context,
         hit: hit,
@@ -257,7 +416,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
       } catch (_) {}
       _flyTo(hit.lat, hit.lon, zoomToShowRadius(hit.lat, r, px));
     }).whenComplete(() {
+      if (identical(_sheetHit, hit)) _sheetHit = null;
       if (c.selectedPoi == hit) c.selectPoi(null);
+      // Closed in the app (not by Back / a new address): leave its address.
+      if (loc != null && mounted && nav!.location == loc) nav.close();
     });
   }
 
@@ -346,6 +508,23 @@ class _PlannerScreenState extends State<PlannerScreen> {
     return r;
   }
 
+  /// A search was run: its address (/search?q=…; a new entry, then rewritten
+  /// by further searches).
+  void _onQuery(String q) {
+    final nav = widget.nav, text = q.trim();
+    if (nav == null || text.isEmpty) return;
+    final l = SearchLocation(text);
+    nav.location is SearchLocation ? _replace(nav, l) : _go(nav, l);
+  }
+
+  /// The search was cleared: the address becomes the map's again.
+  void _onSearchCleared() {
+    final nav = widget.nav;
+    if (nav == null || nav.location is! SearchLocation) return;
+    final v = c.currentView;
+    _replace(nav, MapLocation.at(v.lat, v.lon, v.zoom) ?? const MapLocation());
+  }
+
   void _pickResult(SearchResult r) {
     _flyTo(r.lat, r.lon, r.zoom);
     if (r.hit != null) _showPoi(r.hit!);
@@ -391,9 +570,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
   // ── Activations ───────────────────────────────────────────────────────────
 
   void _onMore(_More m) => switch (m) {
-        _More.programGuides => openProgramList(context, dayMode: c.dayMode),
-        _More.bandplan => openBandplan(context,
-            dayMode: c.dayMode, lat: c.currentView.lat, lon: c.currentView.lon, from: 'the map centre'),
+        _More.programGuides => widget.nav != null
+            ? _go(widget.nav!, const GuidesLocation())
+            : openProgramList(context, dayMode: c.dayMode),
+        _More.bandplan => widget.nav != null
+            ? _go(widget.nav!, const BandplanLocation())
+            : openBandplan(context,
+                dayMode: c.dayMode, lat: c.currentView.lat, lon: c.currentView.lon, from: 'the map centre'),
         _More.importActivations =>
           importActivations(context, dayMode: c.dayMode, io: widget.activationIo, snack: _safeSnack),
         _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
@@ -610,7 +793,13 @@ class _PlannerScreenState extends State<PlannerScreen> {
           top: 10,
           left: 10,
           width: 360,
-          child: PlannerSearchBox(dayMode: c.dayMode, onSearch: _search, onPick: _pickResult),
+          child: PlannerSearchBox(
+              key: _searchKey,
+              dayMode: c.dayMode,
+              onSearch: _search,
+              onPick: _pickResult,
+              onQuery: _onQuery,
+              onCleared: _onSearchCleared),
         ),
         if (c.addMode)
           Positioned(

@@ -30,6 +30,16 @@
   var SHA_HEADER = 'x-qth-sha256';
   var POOL = 8; // parallel downloads (1 059 small zone files; HTTP/2 multiplexes them)
   var EXT_RE = /^https:\/\/(fonts\.gstatic\.com\/|www\.gstatic\.com\/flutter-canvaskit\/)/;
+  // The planner's own addresses (S28): navigations to them get index.html.
+  // = plannerRoutePrefixes in lib/planner/planner_routes.dart (and the nginx
+  // location in deploy/nginx/qth.conf); test/planner_routes_test.dart checks.
+  var ROUTE_RE = /^(map|poi|bandplan|guides|search)(\/|$)/;
+
+  /* The file a same-scope navigation is answered with, or null (not ours). */
+  function navigationFile(rel) {
+    if (rel === '' || rel === 'index.html' || ROUTE_RE.test(rel)) return 'index.html';
+    return null;
+  }
 
   function hex(buf) {
     var b = new Uint8Array(buf), s = '';
@@ -249,8 +259,14 @@
       if (req.url.indexOf(scope) !== 0) return;
       var rel = url.pathname.slice(new URL(scope).pathname.length);
       if (rel === 'qth_sw.js' || rel === MANIFEST || rel.indexOf('maps/') === 0 || rel.indexOf('__qth_offline/') === 0) return;
-      if (req.mode === 'navigate' && rel !== '' && rel !== 'index.html') return;
-      if (rel === '') rel = 'index.html';
+      if (req.mode === 'navigate') {
+        // /, /index.html and the planner's addresses (/bandplan, /poi/…):
+        // this version's index.html, also offline. Other pages: the network.
+        rel = navigationFile(rel);
+        if (rel === null) return;
+      } else if (rel === '') {
+        rel = 'index.html';
+      }
       event.respondWith(fromVersion(version, key(scope, rel), req));
     } else if (EXT_RE.test(req.url)) {
       event.respondWith(fromExt(req));
@@ -261,7 +277,8 @@
     VPREFIX: VPREFIX, META: META, EXT: EXT, PREFIX: PREFIX, MANIFEST: MANIFEST,
     wantedFiles: wantedFiles, readState: readState, writeState: writeState, readManifest: readManifest,
     syncVersion: syncVersion, prune: prune, cacheExt: cacheExt, dropOtherVersions: dropOtherVersions,
-    installVersion: installVersion, handleFetch: handleFetch, sha256: sha256
+    installVersion: installVersion, handleFetch: handleFetch, sha256: sha256,
+    navigationFile: navigationFile, ROUTE_RE: ROUTE_RE
   };
   self.qthOfflineCore = core;
 

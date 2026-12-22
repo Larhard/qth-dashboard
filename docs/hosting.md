@@ -197,7 +197,8 @@ Options in the file, commented out:
 site): build with `--base-href /qth/` and, in `qth.conf`, serve it with
 `location /qth/ { alias /home/qth/web/; }` instead of `root` (your root's
 `web/`, with the trailing slash). Adjust the `map $uri` patterns if `/maps/`
-moves too.
+moves too, and the planner's address location (§3.3) to
+`location ~ ^/qth/(map|poi|bandplan|guides|search)(/|$) { rewrite ^ /qth/index.html last; }`.
 
 ## 3. Deploy the web planner
 
@@ -341,7 +342,9 @@ Groups that are not kept still load from the network when online.
   Cache Storage cache `qth-offline-v-<version>`, so a file from another deploy
   is never kept. Only then is the service worker `web/qth_sw.js` registered.
 - The worker serves that build's files from its own version's cache
-  (cache-first), and everything else is left alone: map tiles (the page's
+  (cache-first); a page opened at one of the planner's addresses (`/bandplan`,
+  `/poi/…`, §3.3) gets that version's `index.html`, so bookmarks open offline
+  too. Everything else is left alone: map tiles (the page's
   own IndexedDB tile cache handles them, `docs/tile-cache.md`), Overpass,
   `/maps/`, `qth_sw.js`, `offline_manifest.json`. Google Fonts files the page
   used are kept too (`qth-offline-ext`). Part A's table cache
@@ -378,6 +381,62 @@ localStorage; `?offline-dev=0` clears it). To test offline: build with
 make it available offline, stop the server and reload. DevTools →
 Application → Service workers / Cache storage shows the state; "Clear site
 data" or the dialog's **Remove offline data** resets it.
+
+### 3.3 Addresses (bookmarks) and updating an existing server
+
+Each part of the planner has its own plain address, so it can be bookmarked,
+shared or opened in a new tab:
+
+| address | opens |
+|---|---|
+| `/` | the map where it was last left |
+| `/map?lat=49.23&lon=19.98&z=12` | the map at that place and zoom; panning keeps the address current (rewritten ~0.6 s after the map stops, no new history entry per pan) |
+| `/poi/<program>/<ref>`, e.g. `/poi/sota/SP/TA-010` | the map on that reference with its details open. The program id comes first because one code can exist in several programs (about 2 100 codes do, e.g. GMA + HEMA, or ZLOTA + WWFF at different places); the reference keeps its `/`, other special characters are percent-encoded (`/poi/wwff/W%20X`); letter case does not matter. A hand-typed `/poi/SP/TA-010` without a program is looked up in every program: found in one → opened and the address rewritten to the full form; in several → a short list to pick from; in none → "not found" |
+| `/bandplan`, `/bandplan?band=20m&region=r1` | the bandplan; `band` opens that band, `region` (`r1`–`r3`) shows that region's plan without changing the settings |
+| `/guides`, `/guides/sota` | the program guides, or one program's guide |
+| `/search?q=Turbacz` | the map search with that query |
+
+Opening a screen or a POI adds a browser history entry; closing it in the app
+goes back; the browser's Back / Forward move between them. An address the
+planner does not know under these prefixes (e.g. `/bandplan/x`) opens the
+map with a short "Unknown address" note, an unknown reference says so the
+same way; any other path is the server's plain 404.
+
+**Server side.** nginx answers ONLY these prefixes with `index.html`
+(`location ~ ^/(map|poi|bandplan|guides|search)(/|$)` in `qth.conf`, with the
+same security headers and CSP as every other page and `no-cache` like
+`/index.html`). Every other missing path is still a real 404 — a missing
+`/assets/…` file must never come back as an HTML page, or the planner's
+table cache and offline manifest would misread it. The prefix list lives in
+`lib/planner/planner_routes.dart` (`plannerRoutePrefixes`) and is repeated in
+`qth.conf` and in the offline worker (`web/qth_offline.js`);
+`test/planner_routes_test.dart` fails when they differ. Other static hosts
+need the same rule (serve `index.html` for those five prefixes only), or the
+addresses work only when opened from inside the planner.
+
+**Updating an existing server** (installed before addresses existed; the old
+`qth.conf` 404s `/bandplan`). Update nginx first: the new config also works
+with the old planner, so the order is safe.
+```bash
+# On the PC (Git Bash, repo root): render for your domain (and --root, §1.1)
+bash deploy/render-server-config.sh --domain YOUR.DOMAIN --out server-config-new
+scp server-config-new/qth.conf qth@YOUR.DOMAIN:
+```
+```bash
+# On the server
+sudo cp /etc/nginx/sites-available/qth.conf /etc/nginx/sites-available/qth.conf.bak-$(date +%F)
+sudo cp /home/qth/qth.conf /etc/nginx/sites-available/qth.conf
+sudo nginx -t && sudo systemctl reload nginx
+# check: 200 + text/html for an address, 404 for a missing file
+curl -sI https://YOUR.DOMAIN/bandplan | head -1
+curl -sI https://YOUR.DOMAIN/assets/nope.json | head -1
+```
+If `nginx -t` fails, put the backup back
+(`sudo cp /etc/nginx/sites-available/qth.conf.bak-… /etc/nginx/sites-available/qth.conf`)
+and reload. Keep the backup outside `sites-enabled/` (nginx loads every file
+there). Then deploy the planner as usual (§3). If you edited your installed
+`qth.conf` by hand, compare it with the new one (`diff`) and carry your
+changes over instead of overwriting them.
 
 ## 4. Publish map and POI packs
 

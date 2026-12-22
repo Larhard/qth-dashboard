@@ -153,13 +153,20 @@ class PlannerSearchBox extends StatefulWidget {
   final bool dayMode;
   final Future<List<SearchResult>> Function(String query) onSearch;
   final ValueChanged<SearchResult> onPick;
-  const PlannerSearchBox({super.key, required this.dayMode, required this.onSearch, required this.onPick});
+
+  /// A query was submitted (the planner puts it in the address).
+  final ValueChanged<String>? onQuery;
+
+  /// The box was cleared.
+  final VoidCallback? onCleared;
+  const PlannerSearchBox(
+      {super.key, required this.dayMode, required this.onSearch, required this.onPick, this.onQuery, this.onCleared});
 
   @override
-  State<PlannerSearchBox> createState() => _PlannerSearchBoxState();
+  State<PlannerSearchBox> createState() => PlannerSearchBoxState();
 }
 
-class _PlannerSearchBoxState extends State<PlannerSearchBox> {
+class PlannerSearchBoxState extends State<PlannerSearchBox> {
   final _text = TextEditingController();
   List<SearchResult>? _results;
   bool _busy = false;
@@ -170,7 +177,21 @@ class _PlannerSearchBoxState extends State<PlannerSearchBox> {
     super.dispose();
   }
 
-  Future<void> _submit(String q) async {
+  /// The text in the box.
+  String get text => _text.text;
+
+  /// Puts [q] in the box and searches it (from the address /search?q=…).
+  Future<void> search(String q) {
+    setState(() => _text.text = q);
+    return _run(q);
+  }
+
+  Future<void> _submit(String q) {
+    widget.onQuery?.call(q);
+    return _run(q);
+  }
+
+  Future<void> _run(String q) async {
     if (_busy) return;
     setState(() => _busy = true);
     final List<SearchResult> r;
@@ -218,10 +239,13 @@ class _PlannerSearchBoxState extends State<PlannerSearchBox> {
                     : IconButton(
                         tooltip: 'Clear',
                         icon: Icon(Icons.close, color: p.textDim, size: 18),
-                        onPressed: () => setState(() {
-                          _text.clear();
-                          _results = null;
-                        }),
+                        onPressed: () {
+                          setState(() {
+                            _text.clear();
+                            _results = null;
+                          });
+                          widget.onCleared?.call();
+                        },
                       ),
               ),
               onChanged: (_) => setState(() {}),
