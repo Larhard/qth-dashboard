@@ -270,6 +270,169 @@ void main() {
       expect(res[0].entry.flags & ParkZone.flagHoles, isNot(0));
       expect(res[1].match, ParkZoneMatch.none);
     });
+
+    test('bays and lagoons count as lakes: by name, by containment, with the band; rivers still excluded', () async {
+      // Proof-run misses (Poland): Zalew Wiślany and Zatoka Pucka are natural=bay.
+      final wislany = _ref('llota', 'LLPL-0002', 'Zalew Wiślany', 54.4, 19.6, kind: ZoneRefKind.lake, zoneM: 200);
+      final unnamed = _ref('llota', 'LLPL-0900', 'Somewhere Bay', 54.7, 18.5, kind: ZoneRefKind.lake, zoneM: 200);
+      final harbour = _ref('llota', 'LLPL-0901', 'Port Basin', 54.8, 18.4, kind: ZoneRefKind.lake, zoneM: 200);
+      final lagoon = _ref('zlota', 'ZLL/1068', 'Te Awatuiau Lagoon', -46.7, 168.4, kind: ZoneRefKind.lake, zoneM: 500);
+      final river = _ref('llota', 'LLPL-0902', 'Odra', 55.2, 18.2, kind: ZoneRefKind.lake, zoneM: 200);
+      final calls = <List<int>>[];
+      final res = await _run([wislany, unnamed, harbour, lagoon, river], [
+        _feature('relation', 20, {'natural': 'bay', 'name': 'Zalew Wiślany', 'name:ru': 'Калининградский залив'}, [
+          [_sq(54.41, 19.6, 0.05)]
+        ]),
+        // An unnamed bay holding two points; a harbour basin (water) inside it holds one of them.
+        _feature('way', 21, {'natural': 'bay'}, [
+          [_sq(54.75, 18.45, 0.15)]
+        ]),
+        _feature('way', 22, {'natural': 'water', 'water': 'basin'}, [
+          [_sq(54.8, 18.4, 0.01)]
+        ]),
+        _feature('way', 23, {'natural': 'water', 'water': 'lagoon', 'name': 'Te Awatuiau Lagoon'}, [
+          [_sq(-46.7, 168.4, 0.02)]
+        ]),
+        _feature('way', 24, {'natural': 'water', 'water': 'river'}, [
+          [_sq(55.2, 18.2, 0.01)]
+        ]),
+      ], buffer: (jobs) async {
+        calls.add([for (final j in jobs) j.meters]);
+        return [for (final j in jobs) j.polys];
+      });
+      expect(res[0].match, ParkZoneMatch.name);
+      expect(res[0].entry.osmIds.map((e) => '$e'), ['relation/20']);
+      expect(res[0].entry.zoneMeters, 200);
+      expect(res[0].entry.flags & ParkZone.flagLakeBand, isNot(0));
+      expect(res[1].match, ParkZoneMatch.contains);
+      expect(res[1].entry.osmIds.map((e) => '$e'), ['way/21']);
+      expect(res[2].match, ParkZoneMatch.contains); // the basin, not "several contain the point"
+      expect(res[2].entry.osmIds.map((e) => '$e'), ['way/22']);
+      expect(res[3].match, ParkZoneMatch.name);
+      expect(res[3].entry.zoneMeters, 500);
+      expect(res[4].match, ParkZoneMatch.none); // a river never by containment
+      expect(calls.single..sort(), [200, 200, 200, 500]);
+      expect(isWaterElement({'natural': 'bay'}), isTrue);
+      expect(isContainableWater({'natural': 'bay'}), isTrue);
+      expect(isContainableWater({'natural': 'water', 'water': 'lagoon'}), isTrue);
+      expect(isContainableWater({'waterway': 'riverbank'}), isFalse);
+      expect(isBroadWater({'natural': 'bay'}), isTrue);
+      expect(isBroadWater({'natural': 'water'}), isFalse);
+    });
+
+    test('protection tags: designation conflicts, agreement, Natura 2000 by tags; the scan keeps the keys', () async {
+      // The reference states Natura 2000; the element's name does not, its tags say nature reserve.
+      final n2k = _ref('pota', 'PL-0532', 'Źródliska Wisłoki Natura 2000', 49.5, 21.2);
+      // Two elements "Jezioro Orchowe" contain the point: the one tagged as a reserve wins.
+      final nr = _ref('pota', 'PL-0028', 'Jezioro Orchowe Nature Reserve', 51.49, 23.57);
+      // Natura 2000 by tags: a short distinctive word, site-kind words ignored.
+      final gaja = _ref('wwff', 'SPFF-9999', 'Natura 2000 Gaja specjalny obszar ochrony', 52.0, 17.0);
+      final gajaUntagged = _ref('wwff', 'SPFF-9998', 'Natura 2000 Gaja specjalny obszar ochrony', 53.0, 17.0);
+      // Proof-run regressions of a first version (Poland): the class of a
+      // landscape park must not override its name ...
+      final poleski = _ref('wwff', 'SPFF-0014', 'Poleski National Park', 51.43, 23.30);
+      final kielecki = _ref('pota', 'PL-0791', 'Kielecki Protected Landscape Area', 50.85, 20.55);
+      // ... and the habitat site ("Ostoja") is not the bird site ("Puszcza") of the same area.
+      final ostoja = _ref('pota', 'PL-0829', 'Ostoja Napiwodzko-Ramucka Natura 2000', 53.55, 20.95);
+      final res = await _run([n2k, nr, gaja, gajaUntagged, poleski, kielecki, ostoja], [
+        _feature('relation', 1, {'boundary': 'protected_area', 'protect_class': '4', 'protection_title': 'Rezerwat przyrody',
+          'name': 'Źródliska Wisłoki'}, [
+          [_sq(49.5, 21.2, 0.01)]
+        ]),
+        _feature('relation', 2, {'boundary': 'protected_area', 'protect_class': '19', 'name': 'Jezioro Orchowe'}, [
+          [_sq(51.49, 23.57, 0.004)]
+        ]),
+        _feature('relation', 3, {'boundary': 'protected_area', 'protect_class': '4', 'name': 'Jezioro Orchowe'}, [
+          [_sq(51.49, 23.57, 0.006)]
+        ]),
+        _feature('relation', 4,
+            {'boundary': 'protected_area', 'protect_class': '97', 'protection_title': 'Obszar Natura 2000', 'name': 'Gaja'}, [
+          [_sq(52.0, 17.0, 0.02)]
+        ]),
+        _feature('relation', 5, {'boundary': 'protected_area', 'name': 'Gaja'}, [
+          [_sq(53.0, 17.0, 0.02)]
+        ]),
+        _feature('relation', 6, {'boundary': 'national_park', 'protect_class': '2', 'protection_title': 'National Park',
+          'name': 'Poleski Park Narodowy'}, [
+          [_sq(51.43, 23.30, 0.05)]
+        ]),
+        _feature('relation', 7, {'boundary': 'protected_area', 'leisure': 'nature_reserve', 'protect_class': '5',
+          'name': 'Poleski Park Krajobrazowy'}, [
+          [_sq(51.43, 23.30, 0.2)]
+        ]),
+        _feature('relation', 8, {'boundary': 'protected_area', 'protect_class': '5',
+          'name': 'Chęcińsko-Kielecki Park Krajobrazowy'}, [
+          [_sq(50.85, 20.55, 0.1)]
+        ]),
+        _feature('relation', 9, {'boundary': 'protected_area', 'protect_class': '97', 'protection_title': 'Natura 2000',
+          'name': 'Puszcza Napiwodzko-Ramucka'}, [
+          [_sq(53.55, 20.95, 0.1)]
+        ]),
+      ]);
+      expect(res[0].match, ParkZoneMatch.none);
+      expect(res[1].entry.osmIds.map((e) => '$e'), ['relation/3']);
+      expect(res[2].match, ParkZoneMatch.name);
+      expect(res[2].entry.osmIds.map((e) => '$e'), ['relation/4']);
+      expect(res[3].match, ParkZoneMatch.none);
+      expect(res[4].entry.osmIds.map((e) => '$e'), ['relation/6']);
+      expect(res[5].match, ParkZoneMatch.none);
+      expect(res[6].match, ParkZoneMatch.none);
+      // The scan keeps the protection keys for the matcher.
+      expect(nr.cands.first.tags['protect_class'], isNotNull);
+      expect(gaja.cands.single.tags['protection_title'], 'Obszar Natura 2000');
+    });
+
+    test('designations from protection tags', () {
+      String d(Map<String, String> t) => '${parkTagDesignations(t)}';
+      expect(d({'boundary': 'protected_area', 'protect_class': '97', 'protection_title': 'Obszar Natura 2000'}),
+          'stated {n2k}, by class {n2k}');
+      expect(parkTagDesignations({'protection_title': 'Special Area of Conservation'}).stated, {'n2k'});
+      expect(parkTagDesignations({'protection_title': 'obszar specjalnej ochrony ptaków'}).stated, {'n2k'});
+      expect(parkTagDesignations({'site': 'natura2000'}).stated, {'n2k'});
+      expect(parkTagDesignations({'ref:natura2000': 'PLH020041'}).stated, {'n2k'});
+      expect(parkTagDesignations({'protection_title': 'Nature Reserve & Natura 2000'}).stated, {'nr', 'n2k'});
+      expect(parkTagDesignations({'designation': 'landscape_park'}).stated, {'lp'});
+      expect(d({'protection_title': 'Rezerwat przyrody', 'protect_class': '5'}), 'stated {nr}, by class {lp, pla, nlc, np}');
+      expect(parkTagDesignations({'protection_title': 'Rezerwat przyrody', 'protect_class': '5'}).withName({}), {'nr'});
+      expect(parkTagDesignations({'protect_class': '5'}).withName({}), {'lp', 'pla', 'nlc', 'np'});
+      expect(parkTagDesignations({'protect_class': '5'}).withName({'lp'}), {'lp'}); // the name wins over the class
+      expect(parkTagDesignations({'boundary': 'national_park'}).byClass, {'np'});
+      expect(parkTagDesignations({'protect_class': '2'}).byClass, {'np'});
+      expect(parkTagDesignations({'protect_class': '1a'}).byClass, {'nr'});
+      // Polish ecological sites: leisure=nature_reserve, class 19 — no designation.
+      expect(d({'leisure': 'nature_reserve', 'protect_class': '19', 'protection_title': 'Environmental use'}),
+          '${TagDesignations.none}');
+      expect(parkTagDesignations({'leisure': 'nature_reserve'}), same(TagDesignations.none));
+      // Scores with tags.
+      const n2k = TagDesignations({'n2k'}, {});
+      expect(parkNameScore('Uroczyska Puszczy Solskiej', 'Uroczyska Puszczy Solskiej Natura 2000'), 6);
+      expect(
+          parkNameScore('Uroczyska Puszczy Solskiej', 'Uroczyska Puszczy Solskiej Natura 2000',
+              tagDesignations: parkTagDesignations({'protect_class': '5'})),
+          0);
+      expect(parkNameScore('Uroczyska Puszczy Solskiej', 'Uroczyska Puszczy Solskiej Natura 2000', tagDesignations: n2k), 7);
+      expect(
+          parkNameScore('Jezioro Orchowe', 'Jezioro Orchowe Nature Reserve',
+              tagDesignations: parkTagDesignations({'protect_class': '4'})),
+          7);
+      expect(parkNameScore('Gaja', 'Natura 2000 Gaja specjalny obszar ochrony'), 0);
+      expect(parkNameScore('Gaja', 'Natura 2000 Gaja specjalny obszar ochrony', tagDesignations: n2k), 7);
+      expect(
+          parkNameScore('Puszcza Napiwodzko-Ramucka', 'Ostoja Napiwodzko-Ramucka Natura 2000', tagDesignations: n2k), 0);
+      expect(
+          parkNameScore('Poleski Park Krajobrazowy', 'Poleski National Park',
+              tagDesignations: parkTagDesignations({'protect_class': '5'})),
+          0);
+      expect(parkNameScore('Dolina Baryczy', 'Dolina Baryczy PLH020041'), greaterThan(0)); // code = Natura 2000
+      expect(parkNameScore('Dolina Baryczy Landscape Park', 'Dolina Baryczy PLH020041'), 0);
+      // UK national parks are protect_class 5: no conflict.
+      expect(
+          parkNameScore('Peak District', 'Peak District National Park',
+              tagDesignations: parkTagDesignations({'boundary': 'national_park', 'protect_class': '5'})),
+          greaterThan(0));
+      // Bays are water words.
+      expect(parkNameScore('Zatoka Pucka', 'Pucka Bay'), 6);
+    });
   });
 
   group('lake band (GEOS in the qth-offline-maps:1 image)', () {

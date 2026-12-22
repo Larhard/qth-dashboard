@@ -38,9 +38,15 @@ class ZoneVerdict<T> {
 ///    twice ([sameShape]: the best [rank]ed one is taken);
 /// 3. [water] only: else an element that contains the point whatever its
 ///    name ([containable], e.g. not a river) — exactly one (or duplicates);
+///    a [broadWater] element (a bay: its outline is partly an arbitrary
+///    closing line across open water) only when no other water contains it;
 /// 4. else the best-named element nearest to the point ([distanceM]) within
 ///    [nameNearM] (two within 1 m of each other are ambiguous unless
 ///    duplicates).
+///
+/// [designations] gives what an element's protection tags state
+/// ([parkTagDesignations]); names are then scored with them
+/// (see [parkNameScore]).
 ZoneVerdict<T> chooseZoneCandidate<T>(
   List<T> els, {
   required String refName,
@@ -51,8 +57,10 @@ ZoneVerdict<T> chooseZoneCandidate<T>(
   double nameNearM = 1000,
   bool water = false,
   bool Function(T)? containable,
+  bool Function(T)? broadWater,
   int Function(T)? rank,
   bool Function(T, T)? sameShape,
+  TagDesignations Function(T)? designations,
 }) {
   final tags = [
     for (final e in els)
@@ -66,8 +74,9 @@ ZoneVerdict<T> chooseZoneCandidate<T>(
     if (!hasName) break;
     var best = 0;
     var bn = '';
+    final d = designations?.call(e) ?? TagDesignations.none;
     for (final n in names(e)) {
-      final s = parkNameScore(n, refName);
+      final s = parkNameScore(n, refName, tagDesignations: d);
       if (s > best) {
         best = s;
         bn = normaliseParkName(n);
@@ -127,10 +136,17 @@ ZoneVerdict<T> chooseZoneCandidate<T>(
         : ZoneVerdict(ZoneVerdictKind.name, [pick]);
   }
   if (water) {
-    final inside = [
+    var inside = [
       for (final e in els)
         if ((containable?.call(e) ?? true) && contains(e)) e,
     ];
+    if (inside.length > 1 && broadWater != null) {
+      final narrow = [
+        for (final e in inside)
+          if (!broadWater(e)) e,
+      ];
+      if (narrow.isNotEmpty) inside = narrow;
+    }
     if (inside.isNotEmpty) {
       final pick = single(inside, byScore: false);
       return pick == null
@@ -208,6 +224,8 @@ final Set<String> genericZoneWords = {
     'stawy', 'zalew', 'zbiornik', 'wodny', 'retencyjny', 'reservoir', 'embalse', 'represa', 'barragem',
     'presa', 'pond', 'pool', 'loch', 'lough', 'llyn', 'étang', 'tarn', 'mere', 'vodní', 'nádrž', 'meer',
     'plas', 'sjön', 'sjø', 'järvi', 'vatn', 'vatnet', 'gölü', 'ozero', 'озеро', 'water', 'waters',
+    // bays (matched like lakes)
+    'bay', 'zatoka', 'bucht', 'baie', 'bahia', 'zaliv',
     // articles, prepositions
     'de', 'del', 'des', 'la', 'le', 'du', 'di', 'der', 'die', 'das', 'y', 'et', 'und', 'i', 'el', 'los', 'las',
     'lo', 'a', 'w', 'nad', 'na', 'ex',
@@ -254,27 +272,110 @@ String normaliseParkName(String s) => foldDiacritics(s).replaceAll(_nonWord, ' '
 Set<String> _distinctiveWords(String normalised) =>
     normalised.split(' ').where((w) => w.isNotEmpty && !genericZoneWords.contains(w)).toSet();
 
-/// Designations named in protected-area names (folded, normalised phrases).
-/// Two names that both state one and state different ones never match
+/// Designations named in protected-area names and in the protection tags
+/// `protection_title` / `designation` (folded, normalised phrases). Two
+/// names that both state one and state different ones never match
 /// ("Poleski Protected Landscape Area" ≠ "Poleski Park Narodowy").
 const _designations = <String, List<String>>{
   'np': ['national park', 'park narodowy', 'nationalpark', 'parc national', 'parco nazionale', 'parque nacional',
     'narodni park', 'nemzeti park', 'kansallispuisto', 'nasjonalpark', 'narodny park'],
-  'lp': ['landscape park', 'park krajobrazowy'],
+  'lp': ['landscape park', 'park krajobrazowy', 'parkow krajobrazowych'],
   'pla': ['protected landscape area', 'obszar chronionego krajobrazu', 'landschaftsschutzgebiet',
     'chranena krajinna oblast'],
   'nr': ['nature reserve', 'rezerwat', 'naturschutzgebiet', 'reserve naturelle', 'riserva naturale',
-    'reserva natural'],
-  'n2k': ['natura 2000'],
-  'nlc': ['nature and landscape complex', 'zespol przyrodniczo krajobrazowy'],
+    'reserva natural', 'prirodna rezervacia', 'prirodni rezervace'],
+  'n2k': ['natura 2000', 'natura2000', 'special area of conservation', 'special protection area',
+    'special protected area', 'site of community importance', 'specjalny obszar ochrony',
+    'obszar specjalnej ochrony', 'obszar specjalne ochrony', 'dyrektywa ptasia', 'dyrektywa siedliskowa'],
+  'nlc': ['nature and landscape complex', 'zespol przyrodniczo krajobrazowy', 'landscape nature protected complex'],
 };
+
+/// A Natura 2000 site code as a word ("PLH020041", "DE4450401").
+final _natura2000Code = RegExp(r'(?:^| )[a-z]{2}[a-z0-9][0-9]{6}(?= |$)');
 
 Set<String> _designationsOf(String normalised) {
   final padded = ' $normalised ';
   return {
     for (final e in _designations.entries)
       if (e.value.any((p) => padded.contains(' $p '))) e.key,
+    if (_natura2000Code.hasMatch(normalised)) 'n2k',
   };
+}
+
+/// Words of Natura 2000 site names that say what kind of site it is, not
+/// which ("Gaja – specjalny obszar ochrony"): ignored when a Natura 2000
+/// reference is compared with an element TAGGED as one. Not "Ostoja",
+/// "Puszcza", "ptasi": in Poland they tell a habitat site from the bird
+/// site of the same area ("Ostoja Napiwodzko-Ramucka" PLH280052 ≠ "Puszcza
+/// Napiwodzko-Ramucka" PLB280007).
+final Set<String> _natura2000Words = {
+  for (final w in const ['specjalny', 'specjalnej', 'specjalne', 'ochrony', 'special', 'protection', 'protected',
+    'conservation', 'community', 'importance'])
+    foldDiacritics(w),
+};
+
+/// Tag keys [parkTagDesignations] reads (the build's tag whitelist keeps them).
+bool isParkDesignationKey(String k) =>
+    k == 'protect_class' ||
+    k == 'protection_title' ||
+    k == 'designation' ||
+    k == 'site' ||
+    k == 'boundary' ||
+    k.startsWith('natura2000') ||
+    k.startsWith('ref:natura2000');
+
+/// What an element's protection tags say about its designation (keys of
+/// [_designations]: np, lp, pla, nr, n2k, nlc).
+class TagDesignations {
+  /// Stated: `protection_title`, `designation` and `site` read as phrases
+  /// ("Obszar Natura 2000", "Rezerwat przyrody", `landscape_park`,
+  /// `site=natura2000` …), and Natura 2000 for any `natura2000*` /
+  /// `ref:natura2000` key. Counted together with the element's name.
+  final Set<String> stated;
+
+  /// From `boundary=national_park` and `protect_class` (2 national park;
+  /// 1, 1a, 1b, 4 reserve; 5 protected landscape — landscape park, protected
+  /// landscape area, nature-and-landscape complex, or a national park as in
+  /// the UK; 97 international, in Europe Natura 2000). Broad: used only when
+  /// neither [stated] nor the name says anything. Other classes and
+  /// `leisure=nature_reserve` (in Poland also every ecological site) say
+  /// nothing.
+  final Set<String> byClass;
+  const TagDesignations(this.stated, this.byClass);
+  static const none = TagDesignations({}, {});
+
+  /// The designations of an element whose name states [named].
+  Set<String> withName(Set<String> named) {
+    final g = {...named, ...stated};
+    return g.isEmpty ? byClass : g;
+  }
+
+  @override
+  String toString() => 'stated $stated, by class $byClass';
+}
+
+/// The designations of an element's protection tags ([TagDesignations]).
+TagDesignations parkTagDesignations(Map<String, String> tags) {
+  final stated = <String>{};
+  for (final k in const ['protection_title', 'designation', 'site']) {
+    final v = tags[k];
+    if (v != null) stated.addAll(_designationsOf(normaliseParkName(v)));
+  }
+  if (tags.keys.any((k) => k.startsWith('natura2000') || k.startsWith('ref:natura2000'))) stated.add('n2k');
+  final byClass = <String>{};
+  if (tags['boundary'] == 'national_park') byClass.add('np');
+  switch ((tags['protect_class'] ?? '').trim().toLowerCase()) {
+    case '2':
+      byClass.add('np');
+    case '1' || '1a' || '1b' || '4':
+      byClass.add('nr');
+    case '5':
+      byClass.addAll(const ['lp', 'pla', 'nlc', 'np']);
+    case '97':
+      byClass.add('n2k');
+  }
+  if (stated.isEmpty && byClass.isEmpty) return TagDesignations.none;
+  return TagDesignations(stated, byClass);
 }
 
 /// How well two names match, 0 (not at all) to 9: twice the kind of match —
@@ -283,15 +384,32 @@ Set<String> _designationsOf(String normalised) {
 /// same name — plus 1 when both state the same designation ("Jezioro Orchowe
 /// Nature Reserve" prefers "Rezerwat Jezioro Orchowe" to "Jezioro Orchowe").
 /// Names stating different designations never match. See [parkNamesMatch].
-int parkNameScore(String a, String b) {
+///
+/// [tagDesignations]: what the protection tags of the element named [a] say
+/// ([parkTagDesignations]). Stated ones count as if [a] stated them too;
+/// the broad protect_class ones only when nothing is stated (so a name
+/// "… Park Krajobrazowy" stays a landscape park whatever its class). A
+/// reference whose name states a designation never matches an element whose
+/// tags say only others ("X Natura 2000" ≠ an element "X" tagged as a
+/// reserve), and agreement raises the score. A Natura 2000 reference and an
+/// element tagged Natura 2000 also ignore words naming the kind of site
+/// ("specjalny obszar ochrony", "Special Area of Conservation" …).
+int parkNameScore(String a, String b, {TagDesignations tagDesignations = TagDesignations.none}) {
   final x = normaliseParkName(a), y = normaliseParkName(b);
   if (x.isEmpty || y.isEmpty) return 0;
   if (x == y) return 8;
-  final gx = _designationsOf(x), gy = _designationsOf(y);
+  final gx = tagDesignations.withName(_designationsOf(x)), gy = _designationsOf(y);
   final both = gx.isNotEmpty && gy.isNotEmpty;
   if (both && gx.intersection(gy).isEmpty) return 0;
   final bonus = both ? 1 : 0;
-  final dx = _distinctiveWords(x), dy = _distinctiveWords(y);
+  var dx = _distinctiveWords(x), dy = _distinctiveWords(y);
+  final taggedN2k = tagDesignations.stated.contains('n2k') ||
+      (tagDesignations.stated.isEmpty && tagDesignations.byClass.contains('n2k'));
+  if (taggedN2k && gx.contains('n2k') && gy.contains('n2k')) {
+    bool keep(String w) => !_natura2000Words.contains(w) && !_natura2000Code.hasMatch(w);
+    dx = dx.where(keep).toSet();
+    dy = dy.where(keep).toSet();
+  }
   final strong = dx.isNotEmpty && dy.isNotEmpty;
   final (ds, dl) = dx.length <= dy.length ? (dx, dy) : (dy, dx);
   if (strong && ds.length == dl.length && dl.containsAll(ds)) {

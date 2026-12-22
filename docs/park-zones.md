@@ -76,6 +76,21 @@ output holds for a reference (match, OSM ids, parts, points, area, bbox).
    extraction directly.
 3. *build* — minutes; always redone.
 
+**Build stage only, from a cached extraction** (after a matcher change,
+e.g. S18c). Pass the same source as `--pbf`: its extract markers match, so
+stages 1–2 are skipped and only the build runs (the planet given with
+`--pbf` is never deleted by the tool; delete it by hand when done). For the
+world run of 2026-12-22 (planet-261214), once its container has finished:
+```powershell
+.\tool\park_zones\make_park_zones.ps1 --pbf /repo/.park_zones_cache/planet-261214.osm.pbf --index-type sparse_file_array,/cache/node-locations.idx --log .park_zones_cache/world.log
+```
+It must log `extract: up to date (/cache/planet-261214-parks.geojsonseq …)`
+— if it starts `osmium tags-filter` instead, the extract inputs differ
+(stop it and compare `/cache/planet-261214-parks.geojsonseq.done.json`).
+For Poland: the proof-run command of above. Should a program lose more
+than 10 % of its matched zones the publish is refused; check the report
+and add `--allow-shrink` if the loss is intended.
+
 **Expected duration (world, this PC):** download ≈ 2.5 h at ~11 MB/s,
 md5 ≈ 10 min, osmium filter + export ≈ 3–4 h (bind-mount reads), scan +
 match + lake buffer + publish ≈ 30 min: about 6–7 h in all.
@@ -92,6 +107,41 @@ whole build from the cached extract 64 s. Output 14 chunks, 1.5 MB
 | WWFF (SP) | 3348 | 0 | 1862 | – | 1485 | 1 | 56 % |
 | LLOTA (PL) | 988 | 0 | 802 | 177 | 9 | 0 | 99 % |
 
+**S18c rerun** (bays + protection tags; the Poland extract redone with
+`natural=bay` in the filter, 4 min; build from it 93 s while the world
+extract was running on the same disk):
+
+| program | refs | tag | name | contains | none | ambiguous | matched | before |
+|---|---|---|---|---|---|---|---|---|
+| POTA (PL) | 3031 | 1 | 1722 | – | 1308 | 0 | 56.8 % | 57.2 % |
+| WWFF (SP) | 3348 | 0 | 1851 | – | 1496 | 1 | 55.3 % | 55.6 % |
+| LLOTA (PL) | 988 | 0 | 805 | 177 | 6 | 0 | 99.4 % | 99.1 % |
+
+30 references changed, every one checked: LLOTA gained Zatoka Pucka
+(relation 8277360, 416 km² with the band), Zatoka Pucka Zewnętrzna
+("Zewnętrzna Zatoka Pucka") and Zalew Kamieński (all `natural=bay`);
+POTA/WWFF gained 3 (Las Bielański ×2 — the reserve is tagged "Nature
+Reserve & Natura 2000"; Łęgi Czarnej Strugi — the reserve carries
+`ref:natura2000`) and lost 24 that were wrong: protected-landscape-area or
+nature-and-landscape-complex references that had taken the Natura 2000
+site of the same name (Dolina Noteci, Puszcza Notecka, Biedrusko, Góry
+Bardzkie, Wzgórza Strzelińskie, Dolina Zwoleńki — each of these was drawn
+for both the PLA and the Natura 2000 reference before; the Natura 2000
+references keep it), Natura 2000 references that had taken a nature
+reserve of the same name (Źródliska Wisłoki, Lubogoszcz, Mechowiska
+Zęblewskie / Sulęczyńskie, Świdwie) or a protected landscape area (Dolina
+Pilicy), and "Ostoja Nowodworska Nature Reserve", which is the Natura 2000
+site PLH140043 in OSM. A first version that let `protect_class=5` override
+the element's name was caught by this rerun (SPFF-0014 Poleski National
+Park went to Poleski *Park Krajobrazowy*; PLA references took landscape
+parks) and is a test now. Natura 2000 matching by tags gained nothing new
+in Poland (only ~115 Natura 2000 areas are mapped in OSM here, and the
+references to them already matched by name). Still none: Zalew Wiślany
+and Zatoka Gdańska — both are `natural=bay` multipolygons (relations
+8140878, 8259509) that cross into Russian waters, so the Geofabrik
+Poland clip leaves them incomplete and osmium cannot build the polygon;
+the planet has them whole, so the world run should match them.
+
 Checked against reality: PL-0910 Tatrzański PN 210.4 km² (official 211.6),
 PL-1110 / SPFF-0001 Babiogórski PN 33.7 km² (33.9), SPFF-0002 Białowieski PN
 104.4 km² (105.2), SPFF-0016 Słowiński PN 320.9 km², SPFF-0060 Łomżyński PK
@@ -101,7 +151,8 @@ Zalew Szczeciński, Zalew Soliński (by containment) as expected. The POTA /
 WWFF misses are almost all Natura 2000 sites and protected landscape areas
 that are not mapped in OSM in Poland (e.g. "Puszcza Goleniowska" exists
 only as a forest, "Beskid Mały" only as a mountain range — correctly not
-matched); LLOTA misses are bays and lagoons (`natural=bay`, not water).
+matched); LLOTA misses were bays and lagoons (`natural=bay`, not water;
+counted as lakes since S18c, below).
 
 ## 2. Method
 
@@ -114,7 +165,7 @@ country picks the download region (§4).
 **OSM candidates** (stage 2 filter + stage 3 scan). Ways and relations with
 `boundary` or `leisure` = `protected_area`, `national_park`,
 `nature_reserve`, `park`; with lakes in scope also `natural=water`,
-`landuse=reservoir`, `waterway=riverbank`, `water=*`; and every element
+`natural=bay`, `landuse=reservoir`, `waterway=riverbank`, `water=*`; and every element
 carrying a program's code key `communication:amateur_radio:<program>`
 (e.g. `communication:amateur_radio:pota=PL-0910`). The scanner decodes only
 the properties of each line, reads the bounding box straight from the
@@ -141,20 +192,63 @@ in `lib/map/park_boundary.dart`; anything unclear yields no zone):
    Natura 2000, nature-and-landscape complex; several languages), and **no
    match at all when they state different ones** ("Poleski Protected
    Landscape Area" is not "Poleski Park Narodowy"; "… Natura 2000" is not
-   the "Park Krajobrazowy …" around it). Several equally good candidates
+   the "Park Krajobrazowy …" around it). **Protection tags**
+   (`parkTagDesignations`, since S18c): *stated* — `protection_title`,
+   `designation` and `site` read as phrases ("Obszar Natura 2000",
+   "specjalny obszar ochrony siedlisk", "Special Area of Conservation",
+   "Rezerwat przyrody", `landscape_park`, `site=natura2000`, …) and any
+   `natura2000*` / `ref:natura2000` key — count as if the element's name
+   stated them too; *by class* — `boundary=national_park` and
+   `protect_class` (2 national park; 1, 1a, 1b, 4 reserve; 5 protected
+   landscape: landscape park, protected landscape area,
+   nature-and-landscape complex, or a national park as in the UK; 97
+   Natura 2000) — are broad and count only when neither the name nor a
+   stated tag says anything (a "Poleski Park Krajobrazowy" of class 5 stays
+   a landscape park, not a possible national park). Other classes and
+   `leisure=nature_reserve` say nothing (in Poland ~7400 ecological sites
+   are `leisure=nature_reserve` + `protect_class=19`). So a reference
+   stating a designation never takes an element whose tags say only others
+   ("Dolina Noteci Protected Landscape Area" ≠ the Natura 2000 site "Dolina
+   Noteci", `protection_title=Natura 2000`; "Źródliska Wisłoki Natura 2000"
+   ≠ the reserve "Źródliska Wisłoki", `protection_title=Rezerwat
+   przyrody`), tag agreement earns the bonus (and the 4-letter relaxation)
+   like name agreement, and a Natura 2000 reference (its name says "Natura
+   2000", "specjalny obszar ochrony", a site code such as `PLH020041`, …)
+   compared with an element tagged Natura 2000 also ignores the words
+   naming the kind of site ("specjalny obszar ochrony", "Special Area of
+   Conservation" …: "Natura 2000 Gaja specjalny obszar ochrony" = "Gaja").
+   "Ostoja", "Puszcza", "ptasi" are *not* ignored: they tell the habitat
+   site from the bird site of one area ("Ostoja Napiwodzko-Ramucka"
+   PLH280052 ≠ "Puszcza Napiwodzko-Ramucka" PLB280007). The live lookup
+   uses the same rules. Several equally good candidates
    are *ambiguous* unless they are one area mapped twice — the same outline
    (areas within 2 %, bounding boxes within max(30 m, 1 %)) or the same name
    with a strictly better-ranked element (protected area / national park >
    nature reserve > park; relation > way) — then that one is taken.
 3. **contains** (lakes only) — the one water body that contains the point,
    whatever its name; rivers and canals (`water=river|canal|…`,
-   `waterway=riverbank`) never match this way.
+   `waterway=riverbank`) never match this way. A bay (`natural=bay`) counts
+   only when no other water body contains the point (a harbour basin or
+   lagoon inside it wins).
 4. **name, nearest** — else the best-named element nearest to the point
    within 1 km (`ZoneTuning.parkNameNearM`); two within 1 m of each other
    → *ambiguous* (unless one area mapped twice).
 
 Verdicts `none` / `ambiguous` are stored too (so the app knows not to look
 further), with the reason in the run report.
+
+**Bays and lagoons** count as lakes for LLOTA and ZLOTA lakes (decision of
+2026-12-22: the Poland misses were Zalew Wiślany, Zatoka Pucka … mapped as
+`natural=bay`; lagoons are `natural=water` + `water=lagoon`, water anyway).
+A bay is matched by name like a lake and by containment (rule 3) only as an
+area: osmium exports only closed ways and multipolygons as polygons, so an
+unclosed bay way (a line along the coast) never reaches the matcher. Bay
+names are compared with "Zatoka", "Bay", "Bucht", "Baie", "Bahía", "Zaliv"
+as generic water words. *Approximation:* the band is grown around the bay's
+whole outline, i.e. the coast **and** the closing line OSM draws across the
+open sea (or across the mouth of the lagoon); the zone therefore also
+reaches N m out to sea beyond that line. It never cuts land that is within
+N m of the real shore, so it only errs on the generous side, over water.
 
 **Lake band.** The matched water polygons are pre-simplified (5 m) and grown
 by the band width with GEOS (`tool/park_zones/buffer_zones.py`, GDAL/OGR, in

@@ -303,6 +303,7 @@ ParkMatch? chooseParkBoundary(
     contains: (e) => e.polygons.any((p) => polygonContains(p, lat, lon)),
     distanceM: (e) => distanceToBoundaryM(e.polygons, lat, lon),
     nameNearM: nameNearM,
+    designations: (e) => parkTagDesignations(e.tags),
     rank: (e) => parkElementRank(e.type, e.tags),
     sameShape: (a, b) => parkShapesAlike(a.polygons, b.polygons),
   );

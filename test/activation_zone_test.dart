@@ -286,6 +286,23 @@ void main() {
       ];
       expect(chooseParkBoundary(twice, lat: 50.05, lon: 20.05, ref: 'X', name: 'Big Forest National Park')?.osmIds,
           ['relation/100']);
+      // Protection tags count too (S18c): a Natura 2000 reference never takes
+      // an element tagged as a protected landscape, whatever its name says.
+      final poly = els.firstWhere((e) => e.id == 100).polygons;
+      final lp = [
+        ParkElement('relation', 50, const {'name': 'Uroczyska Solskie', 'boundary': 'protected_area', 'protect_class': '5'},
+            poly),
+      ];
+      expect(chooseParkBoundary(lp, lat: 50.05, lon: 20.05, ref: 'X', name: 'Uroczyska Solskie Natura 2000'), isNull);
+      expect(chooseParkBoundary(lp, lat: 50.05, lon: 20.05, ref: 'X', name: 'Uroczyska Solskie')?.osmIds,
+          ['relation/50']);
+      final n2k = [
+        ParkElement('relation', 51,
+            const {'name': 'Uroczyska Solskie', 'boundary': 'protected_area', 'protection_title': 'Obszar Natura 2000'},
+            poly),
+      ];
+      expect(chooseParkBoundary(n2k, lat: 50.05, lon: 20.05, ref: 'X', name: 'Uroczyska Solskie Natura 2000')?.osmIds,
+          ['relation/51']);
       // Nothing at all.
       expect(chooseParkBoundary(const [], lat: 0, lon: 0, ref: 'X', name: 'Y', refKey: 'k'), isNull);
       expect(parseParkElements('{"elements":[]}'), isEmpty);

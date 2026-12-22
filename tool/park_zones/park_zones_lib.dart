@@ -286,11 +286,24 @@ bool _keepTag(String k) =>
     k == 'water' ||
     k == 'waterway' ||
     k == 'landuse' ||
+    isParkDesignationKey(k) ||
     k.startsWith('communication:amateur_radio:');
 
-/// Water body: natural=water (any water=*), landuse=reservoir, waterway=riverbank.
+/// Water body: natural=water (any water=*, lagoons included), natural=bay,
+/// landuse=reservoir, waterway=riverbank.
 bool isWaterElement(Map<String, String> t) =>
-    t['natural'] == 'water' || t['landuse'] == 'reservoir' || t['waterway'] == 'riverbank' || t.containsKey('water');
+    t['natural'] == 'water' ||
+    t['natural'] == 'bay' ||
+    t['landuse'] == 'reservoir' ||
+    t['waterway'] == 'riverbank' ||
+    t.containsKey('water');
+
+/// A bay: its outline is the coast plus a closing line drawn across open
+/// water, so it is matched by containment only when no other water body
+/// contains the point (a harbour basin, a lagoon mapped as water).
+/// osmium exports only closed ways and multipolygons as areas, so an
+/// unclosed bay way never reaches the matcher.
+bool isBroadWater(Map<String, String> t) => t['natural'] == 'bay';
 
 /// Rivers and canals are matched by name only, never just because the
 /// reference point lies in them.
@@ -405,9 +418,10 @@ class ParkScanner {
     if (near.isEmpty && tagged.isEmpty) return;
     final names = parkNamesOf(tags).toList();
     final containable = water && isContainableWater(tags);
+    final des = near.isEmpty ? TagDesignations.none : parkTagDesignations(tags);
     final named = <RefPoint>[
       for (final r in near)
-        if (names.any((n) => parkNamesMatch(n, r.name))) r,
+        if (names.any((n) => parkNameScore(n, r.name, tagDesignations: des) > 0)) r,
     ];
     final inside = <RefPoint>[
       if (containable)
@@ -649,6 +663,8 @@ RefMatch matchRef(RefPoint r, {ParkZoneParams params = const ParkZoneParams()}) 
     nameNearM: params.nameNearM.toDouble(),
     water: r.kind == ZoneRefKind.lake,
     containable: (e) => isContainableWater(e.tags),
+    broadWater: (e) => isBroadWater(e.tags),
+    designations: (e) => parkTagDesignations(e.tags),
     rank: (e) => parkElementRank(e.type, e.tags),
     sameShape: (a, b) => parkShapesAlike(a.polygons, b.polygons),
   );
