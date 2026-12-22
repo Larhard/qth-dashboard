@@ -204,6 +204,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
       final r = await _dl.enqueue(job);
       if (r.warning != null) {
         _snackTo(messenger, r.warning!);
+      } else if (r.replacedOlder != null) {
+        _snackTo(messenger, 'Replaced the older version of ${r.replacedOlder} in the download list.');
       } else if (r.queued) {
         _snackTo(messenger, 'Queued: ${job.name} (number ${r.position} in the list)');
       }
@@ -475,7 +477,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
       DownloadPhase.installing => 'Installing…',
       DownloadPhase.paused => 'Paused · ${_amount(job, s.done, s.total)}'
           '${waiting > 0 ? '\nResume to continue — $waiting more waiting' : ''}',
-      DownloadPhase.failed => 'Failed: ${s.error ?? 'unknown error'}',
+      DownloadPhase.failed => 'Failed: ${s.error ?? 'unknown error'}'
+          '${s.networkError && waiting > 0 ? '\nThe list waits — Retry to continue ($waiting more waiting)' : ''}',
       DownloadPhase.done => 'Installed',
       DownloadPhase.idle => '',
     };
@@ -519,7 +522,16 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
   List<Widget> _queueRows() {
     final q = _dl.queue.value;
     var pos = 0;
+    final retryable = q.where((e) => e.state == QueueState.failed && e.retryable).length;
     return [
+      if (retryable > 1)
+        Padding(
+          key: const ValueKey('downloadRetryAll'),
+          padding: const EdgeInsets.fromLTRB(16, 4, 12, 0),
+          child: Align(
+              alignment: Alignment.centerRight,
+              child: _textButton('Retry all $retryable failed', _dl.retryAllFailed, primary: true)),
+        ),
       for (final e in q)
         _box(
           key: ValueKey('downloadQueued_${e.job.key}'),

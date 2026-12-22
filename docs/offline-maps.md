@@ -288,7 +288,12 @@ list is not added twice; one that is already installed asks "Download it
 again?" (a newer catalogue version of a region counts as an update, not a
 duplicate). If a download fails while others wait, it stays in the list as
 **Failed** with **Retry** (continues from the data already on disk) and
-**Remove** (deletes its partial data), and the next one starts. **Pause**
+**Remove** (deletes its partial data), and the next one starts (**Retry all**
+when several failed). A lost connection (no signal, timeout, server busy —
+HTTP 429 / 5xx) is not the download's fault: the list then waits, like a
+pause, and **Retry** continues it and the rest, so one dropped signal never
+fails the whole list. A newer catalogue version of a region or POI pack
+replaces an older one still in the list. **Pause**
 stops the whole queue until **Resume**. The list is saved: after the app was
 closed or killed, nothing starts by itself — the screen shows the interrupted
 (or first waiting) download as paused, and **Resume** continues it and then

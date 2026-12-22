@@ -11,10 +11,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/models/map_catalog.dart';
+import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/refdata/poi_pack.dart';
 import 'package:qth_dashboard/services/download_http.dart';
 import 'package:qth_dashboard/services/map_download_service.dart';
 import 'package:qth_dashboard/services/offline_map_service.dart';
 import 'package:qth_dashboard/services/ortho_downloader.dart';
+import 'package:qth_dashboard/services/poi_pack_updater.dart';
 
 /// In-memory server; a URL with a gate waits for it before answering.
 class _Http implements DownloadHttp {
@@ -22,12 +25,19 @@ class _Http implements DownloadHttp {
   final gates = <String, Completer<void>>{};
   final requests = <String>[];
 
+  /// URLs that fail like a lost connection, or answer a fixed status.
+  final offline = <String>{};
+  final status = <String, int>{};
+
   @override
   Future<DownloadResponse> get(Uri url, {int rangeStart = 0}) async {
     final u = url.toString();
     requests.add(u);
     final g = gates[u];
     if (g != null) await g.future;
+    if (offline.contains(u)) throw const SocketException('network unreachable');
+    final st = status[u];
+    if (st != null) return DownloadResponse(statusCode: st, body: const Stream.empty());
     final d = files[u];
     if (d == null) return DownloadResponse(statusCode: 404, body: const Stream.empty());
     final from = rangeStart > 0 && rangeStart < d.length ? rangeStart : 0;
@@ -81,6 +91,8 @@ void main() {
   late Directory work;
   late List<String> installs; // installed contents, in install order
   late Set<String> installedFiles;
+  late List<String> packInstalls;
+  Object? installError;
   int? free;
 
   MapDownloadService svc() => MapDownloadService(
@@ -88,7 +100,15 @@ void main() {
         workDir: () async => work,
         freeBytes: (_) async => free,
         installedMapFiles: () => installedFiles,
+        poiInstaller: (c, id, path, {sha256 = ''}) async {
+          packInstalls.add(id);
+          return InstalledPoiPack(
+              id: id, categoryId: c.id, date: DateTime.utc(2027, 3, 1), count: 1, bytes: 1, version: 2027030112);
+        },
         installer: (path, {required displayName, fallbackAttribution}) async {
+          final e = installError;
+          installError = null;
+          if (e != null) throw e;
           installs.add(File(path).readAsStringSync());
           File(path).deleteSync();
           final f = 'map_${installs.length}.mbtiles';
@@ -102,6 +122,8 @@ void main() {
     work = Directory('${root.path}/w${n++}')..createSync(recursive: true);
     installs = [];
     installedFiles = {};
+    packInstalls = [];
+    installError = null;
     free = null;
     await GetStorage().erase();
   });
@@ -379,5 +401,204 @@ void main() {
     await expectLater(again.startRegion(b),
         throwsA(isA<MapDownloadException>().having((e) => e.message, 'm', contains('is paused'))));
     expect(GetStorage().read<Map>(MapDownloadService.jobKey)?['name'], 'Region a');
+  });
+
+  group('review fixes (S23)', () {
+    test('1: a lost connection does not fail the rest of the list: it waits like a pause, Retry continues', () async {
+      final s = svc();
+      final a = serve('a', gate: true), b = serve('b'), c = serve('c');
+      http.offline.add('https://x/a.mbtiles');
+      final ra = await s.enqueue(s.regionJob(a));
+      final rb = await s.enqueue(s.regionJob(b));
+      http.gates['https://x/a.mbtiles']!.complete();
+      final oa = await ra.result;
+      expect(oa.error, contains('No connection'));
+      expect(s.status.value.phase, DownloadPhase.failed);
+      expect(s.status.value.networkError, isTrue);
+      expect(s.status.value.job?.name, 'Region a', reason: 'stays the active job');
+      expect([for (final q in s.queue.value) (q.job.name, q.state)], [('Region b', QueueState.waiting)]);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(http.requests.where((u) => u.contains('/b.')), isEmpty, reason: 'B was not tried (and failed)');
+      expect(s.queues, isTrue, reason: 'new jobs wait behind the connection failure');
+      final rc = await s.enqueue(s.regionJob(c));
+      expect(rc.queued, isTrue);
+
+      http.offline.clear(); // signal back: Retry the active job continues the list
+      expect(await s.resume(), isA<OfflineMapInfo>());
+      await Future.wait([rb.result, rc.result]);
+      expect(installs, ['MAP-a', 'MAP-b', 'MAP-c']);
+    });
+
+    test('1: HTTP 503 / 429 count as the connection; HTTP 404 is the job (parked, the list goes on)', () async {
+      final s = svc();
+      final a = serve('a', gate: true), b = serve('b'), c = serve('c');
+      http.status['https://x/a.mbtiles'] = 503;
+      final ra = await s.enqueue(s.regionJob(a));
+      await s.enqueue(s.regionJob(b));
+      http.gates['https://x/a.mbtiles']!.complete();
+      expect((await ra.result).error, contains('busy'));
+      expect(s.status.value.networkError, isTrue);
+      expect(s.queue.value.single.state, QueueState.waiting);
+      await s.cancel(); // B is shown paused
+      expect(s.status.value.job?.name, 'Region b');
+
+      http.status['https://x/c.mbtiles'] = 404;
+      final rb = s.resume();
+      final rc = await s.enqueue(s.regionJob(c));
+      await rb;
+      expect((await rc.result).error, contains('404'));
+      expect(s.status.value.networkError, isFalse);
+      expect(isTransientDownloadError(const MapDownloadException('x')), isFalse);
+      expect(isTransientDownloadError(const MapDownloadNetworkException('x')), isTrue);
+      expect(isTransientDownloadError(const SocketException('x')), isTrue);
+    });
+
+    test('1: Retry all failed re-runs every retryable failed entry', () async {
+      final s = svc();
+      final a = serve('a', gate: true), b = serve('b'), c = serve('c'), d = serve('d');
+      http.status['https://x/b.mbtiles'] = 404;
+      http.status['https://x/c.mbtiles'] = 404;
+      final ra = await s.enqueue(s.regionJob(a));
+      final rb = await s.enqueue(s.regionJob(b));
+      final rc = await s.enqueue(s.regionJob(c));
+      final rd = await s.enqueue(s.regionJob(d));
+      http.gates['https://x/a.mbtiles']!.complete();
+      await Future.wait([ra.result, rb.result, rc.result, rd.result]);
+      await idle(s);
+      expect(s.queue.value.where((q) => q.state == QueueState.failed), hasLength(2));
+      http.status.clear();
+      s.retryAllFailed();
+      await until(() => installs.length == 4);
+      expect(installs, ['MAP-a', 'MAP-d', 'MAP-b', 'MAP-c']);
+      await idle(s);
+      expect(s.queue.value, isEmpty);
+    });
+
+    test('2: the Settings POI-pack update queues its packs behind a running download and installs them', () async {
+      final s = svc();
+      final a = serve('a', gate: true);
+      MapCatalogPoiPack pack(String id) {
+        final data = utf8.encode('PACK-$id');
+        http.files['https://x/$id.tsv'] = Uint8List.fromList(data);
+        return MapCatalogPoiPack(
+          id: id,
+          category: 'playground',
+          name: 'Pack $id',
+          bounds: const MapBounds(-10, 35, 40, 71),
+          format: 'tsv',
+          count: 1,
+          version: 2027030112,
+          attribution: '© OSM',
+          updated: '2027-03-01',
+          bytes: data.length,
+          sha256: _sha(data),
+          parts: [MapCatalogPart(url: 'https://x/$id.tsv', bytes: data.length, sha256: _sha(data))],
+        );
+      }
+
+      final ra = await s.enqueue(s.regionJob(a)); // a region download runs
+      final plan = PoiPackUpdatePlan(PoiCategory.playground, 2, [pack('p1'), pack('p2')]);
+      final done = PoiPackUpdater(downloads: s).install(plan);
+      await until(() => s.queue.value.length == 2);
+      expect([for (final q in s.queue.value) q.job.name], ['Pack p1', 'Pack p2']);
+      http.gates['https://x/a.mbtiles']!.complete();
+      final packs = await done;
+      await ra.result;
+      expect([for (final p in packs) p.id], ['p1', 'p2']);
+      expect(packInstalls, ['p1', 'p2']);
+      expect(installs, ['MAP-a']);
+    });
+
+    test('3: a job that failed for good is not "in the list": its button works again', () async {
+      final s = svc();
+      final a = serve('a');
+      installError = const OfflineMapException('This is a vector MBTiles file (pbf).');
+      final ra = await s.enqueue(s.regionJob(a));
+      expect((await ra.result).error, contains('vector'));
+      expect((s.status.value.phase, s.status.value.retryable), (DownloadPhase.failed, false));
+      expect(s.listedAs(s.regionJob(a)), DownloadDuplicate.none);
+      final again = await s.enqueue(s.regionJob(a));
+      expect((await again.result).installed, isA<OfflineMapInfo>());
+      expect(s.queue.value, isEmpty, reason: 'the old final failure is not parked next to the new job');
+    });
+
+    test('4: a parked older catalogue version is replaced by the new version', () async {
+      final s = svc();
+      final a = serve('a', gate: true), b = serve('b');
+      http.status['https://x/b.mbtiles'] = 404;
+      final c = serve('c', gate: true);
+      final ra = await s.enqueue(s.regionJob(a));
+      final rb = await s.enqueue(s.regionJob(b));
+      await s.enqueue(s.regionJob(c));
+      http.gates['https://x/a.mbtiles']!.complete();
+      await ra.result;
+      await rb.result; // B (old version) parked as failed; C runs (gated)
+      expect(s.queue.value.single.job.name, 'Region b');
+      final newer = _region('b', utf8.encode('MAP-b'), updated: '2027-06-01');
+      expect(s.listedAs(s.regionJob(newer)), DownloadDuplicate.none);
+      expect(s.listedAs(s.regionJob(_region('b', utf8.encode('MAP-b')))), DownloadDuplicate.queued,
+          reason: 'the same version still counts');
+      http.status.clear();
+      final rn = await s.enqueue(s.regionJob(newer));
+      expect(rn.replacedOlder, 'Region b');
+      expect([for (final q in s.queue.value) (q.job.updated, q.state)], [('2027-06-01', QueueState.waiting)]);
+      http.gates['https://x/c.mbtiles']!.complete();
+      expect((await rn.result).installed, isA<OfflineMapInfo>());
+      expect(installs, ['MAP-a', 'MAP-c', 'MAP-b']);
+    });
+
+    test('5: the warning uses the start-time formula (largest part of a multi-part map) and counts unknown sizes',
+        () async {
+      final s = svc();
+      final a = serve('a', gate: true);
+      final ra = await s.enqueue(s.regionJob(a)); // 5 bytes
+      final link = await s.enqueue(s.linkJob('https://x/l.mbtiles')); // unknown size
+      final multi = MapCatalogRegion(
+        id: 'm',
+        name: 'Region m',
+        bounds: const MapBounds(19, 49, 20, 50),
+        minZoom: 6,
+        maxZoom: 12,
+        format: 'png',
+        attribution: '',
+        bytes: 2000,
+        sha256: 'ab' * 32,
+        parts: [
+          for (var i = 0; i < 2; i++) MapCatalogPart(url: 'https://x/m$i', bytes: 1000, sha256: 'ab' * 32),
+        ],
+      );
+      // 5 + 2000 = 2005 fits in 2500; + the 1000-byte part next to the output does not.
+      free = MapDownloadTuning.freeSpaceMarginBytes + 2500;
+      final w = await s.spaceWarning(s.regionJob(multi));
+      expect(w, contains('plus 1 download of unknown size'));
+      expect(w, contains('3.0 kB'));
+      free = MapDownloadTuning.freeSpaceMarginBytes + 3100;
+      expect(await s.spaceWarning(s.regionJob(multi)), isNull);
+      s.pause();
+      http.gates['https://x/a.mbtiles']!.complete();
+      await ra.result;
+      await s.remove(s.queue.value.single.job.key);
+      expect((await link.result).phase, DownloadPhase.idle);
+    });
+
+    test('6: Resume tapped while Cancel deletes the files does not start the cancelled job', () async {
+      final s = svc();
+      final a = serve('a', gate: true), b = serve('b');
+      final ra = await s.enqueue(s.regionJob(a));
+      await s.enqueue(s.regionJob(b));
+      s.pause();
+      http.gates['https://x/a.mbtiles']!.complete();
+      await ra.result;
+      final before = http.requests.length;
+      final cancelling = s.cancel();
+      expect(s.status.value.job?.name, isNot('Region a'), reason: 'cleared before the first await');
+      expect(GetStorage().read(MapDownloadService.jobKey), isNull);
+      expect(await s.resume(), isNull);
+      await cancelling;
+      expect(http.requests.length, before);
+      expect(s.status.value.job?.name, 'Region b');
+      expect(s.status.value.phase, DownloadPhase.paused);
+      expect(work.listSync().where((f) => f.path.contains('region_a')), isEmpty);
+    });
   });
 }

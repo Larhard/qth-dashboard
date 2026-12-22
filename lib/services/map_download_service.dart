@@ -110,6 +110,7 @@ class MapDownloadService {
   final _waiters = <String, Completer<DownloadOutcome>>{};
 
   bool _running = false;
+  bool _cancelling = false;
   bool _cancelRequested = false;
   bool _deleteOnStop = false;
   DownloadHttp? _http;
@@ -347,6 +348,7 @@ class MapDownloadService {
   /// installed: an [OfflineMapInfo] (maps) or an [InstalledPoiPack] (POI
   /// packs), or null.
   Future<Object?> resume() async {
+    if (_cancelling) return null; // its files are being deleted
     restore();
     final job = status.value.job;
     if (job == null) return null;
@@ -357,7 +359,12 @@ class MapDownloadService {
 
   /// True when [enqueue] would queue (a download runs or is paused) instead
   /// of starting at once — the screen's buttons then say "Queue".
-  bool get queues => _running || status.value.phase == DownloadPhase.paused;
+  bool get queues {
+    final s = status.value;
+    return _running ||
+        s.phase == DownloadPhase.paused ||
+        (s.phase == DownloadPhase.failed && s.networkError && s.job != null);
+  }
 
   /// Identity used for duplicates: the same region / POI pack, link URL, or
   /// aerial area + zoom range.
@@ -390,16 +397,30 @@ class MapDownloadService {
   }
 
   /// Like [duplicateOf] without the installed check (cheap: per list row).
+  ///
+  /// A job that finished or failed for good no longer counts. A queued
+  /// entry of an OLDER catalogue version (region / POI pack `updated`) does
+  /// not count either: [enqueue] replaces it with the new version.
   DownloadDuplicate listedAs(DownloadJob job) {
     _loadQueue();
     final id = identity(job);
     final s = status.value;
-    if (s.job != null && s.phase != DownloadPhase.done && identity(s.job!) == id) return DownloadDuplicate.active;
+    final finished = s.phase == DownloadPhase.done || (s.phase == DownloadPhase.failed && !s.retryable);
+    if (s.job != null && !finished && identity(s.job!) == id) return DownloadDuplicate.active;
     for (final q in queue.value) {
-      if (identity(q.job) == id) return DownloadDuplicate.queued;
+      if (_blocks(q, job, id)) return DownloadDuplicate.queued;
     }
     return DownloadDuplicate.none;
   }
+
+  /// Queue entry [q] is the same download as [job] (identity [id]).
+  static bool _blocks(QueuedDownload q, DownloadJob job, String id) =>
+      identity(q.job) == id &&
+      !(q.state == QueueState.failed && !q.retryable) &&
+      !_isOtherVersion(q.job, job);
+
+  static bool _isOtherVersion(DownloadJob a, DownloadJob b) =>
+      (a.kind == JobKind.region || a.kind == JobKind.poi) && a.updated != b.updated;
 
   Map<String, String> _installedRecords() {
     final raw = _store.read<Map>(installedKey);
@@ -431,16 +452,36 @@ class MapDownloadService {
     }
     final warning = await spaceWarning(job);
     _checkNotListed(job); // the state may have changed during the await
+    // Same download already in the list as another catalogue version, or
+    // as a failure for good: the new job replaces it ("Replaced …").
+    final id = identity(job);
+    final replaced = [for (final q in queue.value) if (identity(q.job) == id) q];
+    String? replacedName;
+    if (replaced.isNotEmpty) {
+      _setQueue([for (final q in queue.value) if (identity(q.job) != id) q]);
+      for (final q in replaced) {
+        _waiters.remove(q.job.key)?.complete(DownloadOutcome(job: q.job, phase: DownloadPhase.idle));
+        if (q.job.key != job.key) {
+          unawaited(_deleteFiles(q.job).catchError((_) {}));
+        } else {
+          // Same file stem (region / pack key): the new version starts afresh.
+          await _deleteFiles(q.job).catchError((_) {});
+        }
+      }
+      if (replaced.any((q) => _isOtherVersion(q.job, job))) replacedName = replaced.first.job.name;
+    }
     final waiter = Completer<DownloadOutcome>();
     _waiters[job.key] = waiter;
     if (queues) {
       _setQueue([...queue.value, QueuedDownload(job: job)]);
       final position = queue.value.where((q) => q.state == QueueState.waiting).length;
-      return EnqueueResult(queued: true, position: position, warning: warning, result: waiter.future);
+      return EnqueueResult(
+          queued: true, position: position, warning: warning, result: waiter.future, replacedOlder: replacedName);
     }
-    _parkFailedActive();
+    _parkFailedActive(keepFinal: false);
     unawaited(_drive(job).then<void>((_) {}, onError: (_) {}));
-    return EnqueueResult(queued: false, position: 0, warning: warning, result: waiter.future);
+    return EnqueueResult(
+        queued: false, position: 0, warning: warning, result: waiter.future, replacedOlder: replacedName);
   }
 
   void _checkNotListed(DownloadJob job) {
@@ -456,20 +497,25 @@ class MapDownloadService {
   /// its own start-time check then reports it). Each job is still checked
   /// when it starts.
   Future<String?> spaceWarning(DownloadJob job) async {
-    var total = _needBytes(job);
-    var others = 0;
+    final jobs = <DownloadJob>[job];
     final s = status.value;
-    if (s.job != null && s.job!.key != job.key && (s.active || s.phase == DownloadPhase.paused)) {
-      total += _needBytes(s.job!);
-      others++;
+    if (s.job != null && s.job!.key != job.key && (s.active || s.phase == DownloadPhase.paused || queues)) {
+      jobs.add(s.job!);
     }
     for (final q in queue.value) {
-      if (q.state == QueueState.waiting && q.job.key != job.key) {
-        total += _needBytes(q.job);
-        others++;
-      }
+      if (q.state == QueueState.waiting && q.job.key != job.key) jobs.add(q.job);
     }
-    if (others == 0) return null;
+    if (jobs.length == 1) return null;
+    // The jobs run (and are installed) one after another: all of them stay on
+    // the phone, plus the scratch room of the largest single job.
+    var total = 0, scratch = 0, unknown = 0;
+    for (final j in jobs) {
+      final (rest, extra) = _need(j);
+      if (_sizeUnknown(j)) unknown++;
+      total += rest;
+      if (extra > scratch) scratch = extra;
+    }
+    total += scratch;
     final int? free;
     try {
       final dir = await _workDir();
@@ -479,14 +525,22 @@ class MapDownloadService {
       return null;
     }
     if (free == null || total + MapDownloadTuning.freeSpaceMarginBytes <= free) return null;
-    return 'The downloads in the list need about ${formatMapBytes(total)} but only ${formatMapBytes(free)} is free — '
-        'the later ones will stop for lack of space. Free some storage or remove a download.';
+    final plus = unknown == 0 ? '' : ' plus $unknown download${unknown == 1 ? '' : 's'} of unknown size';
+    return 'The downloads in the list need about ${formatMapBytes(total)}$plus, but only ${formatMapBytes(free)} '
+        'is free — the later ones will stop for lack of space. Free some storage or remove a download.';
   }
 
-  static int _needBytes(DownloadJob j) {
-    if (j.kind == JobKind.ortho) return (j.bytes * 1.2).round();
-    final r = j.bytes - j.doneHint;
-    return r < 0 ? 0 : r;
+  static bool _sizeUnknown(DownloadJob j) => j.kind != JobKind.ortho && j.bytes <= 0;
+
+  /// Storage a job still needs: (bytes that stay, extra scratch while it
+  /// runs). Same formula as the start-time check ([_checkSpace]): the rest
+  /// of the file plus, for multi-part jobs, the largest part (it sits next to
+  /// the growing output before it is appended); aerial: estimate + 20 %.
+  static (int, int) _need(DownloadJob j) {
+    if (j.kind == JobKind.ortho) return ((j.bytes * 1.2).round(), 0);
+    final remaining = j.bytes - j.doneHint;
+    final largest = j.parts.length > 1 ? j.parts.fold<int>(0, (a, p) => p.bytes > a ? p.bytes : a) : 0;
+    return (remaining < 0 ? 0 : remaining, largest);
   }
 
   /// Retries a failed queue entry: starts it now (continuing from the data on
@@ -504,10 +558,19 @@ class MapDownloadService {
       _setQueue([...rest, QueuedDownload(job: item.job, started: true)]);
     } else {
       _setQueue(rest);
-      _parkFailedActive();
+      _parkFailedActive(keepFinal: false);
       unawaited(_drive(item.job, resuming: true).then<void>((_) {}, onError: (_) {}));
     }
     return waiter.future;
+  }
+
+  /// Retries every retryable failed entry, in list order (the first starts
+  /// when nothing runs, the rest wait behind it).
+  void retryAllFailed() {
+    _loadQueue();
+    for (final q in [...queue.value]) {
+      if (q.state == QueueState.failed && q.retryable) unawaited(retry(q.job.key));
+    }
   }
 
   /// Removes a waiting or failed entry and deletes its partial files.
@@ -534,10 +597,15 @@ class MapDownloadService {
 
   /// A failed active job moves into [queue] (files kept for Retry) so the
   /// next job can start; a failure for good keeps only its message.
-  void _parkFailedActive() {
+  void _parkFailedActive({bool keepFinal = true}) {
     final s = status.value;
     final job = s.job;
     if (_running || job == null || s.phase != DownloadPhase.failed) return;
+    if (!s.retryable && !keepFinal) {
+      // Its message was already on the card; nothing to retry.
+      status.value = const DownloadStatus.idle();
+      return;
+    }
     _setQueue([
       ...queue.value,
       QueuedDownload(
@@ -582,7 +650,10 @@ class MapDownloadService {
       case DownloadPhase.idle: // cancelled while running
         _advance();
       case DownloadPhase.failed:
-        if (queue.value.any((q) => q.state == QueueState.waiting)) {
+        // A connection failure would fail every next job in seconds (with a
+        // burst of messages): the queue waits for Retry, like a pause. Only a
+        // failure of this job (checksum, 404, space, unusable file) parks it.
+        if (!s.networkError && queue.value.any((q) => q.state == QueueState.waiting)) {
           _parkFailedActive();
           _advance();
         }
@@ -617,12 +688,20 @@ class MapDownloadService {
       _cancelRequested = true;
       return; // the running loop cleans up
     }
-    if (job != null) await _deleteFiles(job);
-    await _store.remove(jobKey);
+    // Everything that makes the job resumable goes BEFORE the first await, so
+    // a Resume tapped meanwhile cannot start the job these files belong to.
+    _cancelling = true;
     status.value = const DownloadStatus.idle();
+    unawaited(_store.remove(jobKey));
     if (job != null) _waiters.remove(job.key)?.complete(DownloadOutcome(job: job, phase: DownloadPhase.idle));
-    // The queue was stopped (paused / failed): the next job waits for a tap.
-    _promoteNextPaused();
+    try {
+      if (job != null) await _deleteFiles(job);
+    } finally {
+      _cancelling = false;
+    }
+    // The queue was stopped (paused / failed): the next job waits for a tap
+    // (unless something was started meanwhile).
+    if (!_running && status.value.job == null) _promoteNextPaused();
   }
 
   Future<void> _deleteFiles(DownloadJob job) async {
@@ -687,9 +766,10 @@ class MapDownloadService {
       throw MapDownloadException(e.message);
     } catch (e) {
       final msg = e is MapDownloadException ? e.message : (e is OrthoDownloadException ? e.message : networkMessage(e));
+      final net = isTransientDownloadError(e);
       status.value = status.value.job == job
-          ? status.value.copyWith(phase: DownloadPhase.failed, error: msg, bytesPerSec: 0)
-          : DownloadStatus(job: job, phase: DownloadPhase.failed, error: msg);
+          ? status.value.copyWith(phase: DownloadPhase.failed, error: msg, bytesPerSec: 0, networkError: net)
+          : DownloadStatus(job: job, phase: DownloadPhase.failed, error: msg, networkError: net);
       try {
         await _store.write(jobKey, job.toJson());
       } catch (_) {} // storage itself failing must not hide the real error
@@ -716,14 +796,8 @@ class MapDownloadService {
   }
 
   Future<void> _checkSpace(DownloadJob job, Directory dir) async {
-    final int need;
-    if (job.kind == JobKind.ortho) {
-      need = (job.bytes * 1.2).round();
-    } else {
-      final remaining = job.bytes - job.doneHint;
-      final largest = job.parts.length > 1 ? job.parts.fold<int>(0, (a, p) => p.bytes > a ? p.bytes : a) : 0;
-      need = (remaining < 0 ? 0 : remaining) + largest;
-    }
+    final (rest, extra) = _need(job);
+    final need = rest + extra;
     final free = await _freeBytes(dir.path);
     if (free != null && free < need + MapDownloadTuning.freeSpaceMarginBytes) {
       throw MapDownloadException('Not enough free storage: needs about ${formatMapBytes(need)}, '
@@ -907,9 +981,11 @@ Future<int> downloadToFile({
     throw const MapDownloadException('The file on the server changed — tap Resume to start it again.');
   } else {
     await res.cancel();
-    throw MapDownloadException(res.statusCode == 404
+    final st = res.statusCode;
+    if (st == 429 || st >= 500) throw MapDownloadNetworkException('The server is busy (HTTP $st) — try again later.');
+    throw MapDownloadException(st == 404
         ? 'File not found on the server (HTTP 404).'
-        : 'The server answered HTTP ${res.statusCode}.');
+        : 'The server answered HTTP $st.');
   }
   final remoteSize = res.rangeTotal ?? (res.statusCode == 200 ? res.contentLength : null);
   if (expectedBytes > 0 && remoteSize != null && remoteSize != expectedBytes) {
@@ -941,7 +1017,7 @@ Future<int> downloadToFile({
   // Content-Length) still tells a truncated body from a complete one.
   final want = expectedBytes > 0 ? expectedBytes : total;
   if (want > 0 && have != want) {
-    throw MapDownloadException('Connection closed early ($have of $want bytes) — tap Resume.');
+    throw MapDownloadNetworkException('Connection closed early ($have of $want bytes) — tap Resume.');
   }
   return have;
 }
@@ -1205,6 +1281,10 @@ class DownloadStatus {
   /// False when Resume makes no sense (the file is not a usable map).
   final bool retryable;
 
+  /// The failure was the connection (no signal, timeout, server busy), not
+  /// this job: the queue waits for Retry instead of failing every next job.
+  final bool networkError;
+
   const DownloadStatus({
     required this.job,
     required this.phase,
@@ -1213,6 +1293,7 @@ class DownloadStatus {
     this.bytesPerSec = 0,
     this.error,
     this.retryable = true,
+    this.networkError = false,
   });
 
   const DownloadStatus.idle() : this(job: null, phase: DownloadPhase.idle);
@@ -1226,7 +1307,8 @@ class DownloadStatus {
 
   double? get fraction => total > 0 ? (done / total).clamp(0.0, 1.0) : null;
 
-  DownloadStatus copyWith({DownloadPhase? phase, int? done, int? total, double? bytesPerSec, String? error}) =>
+  DownloadStatus copyWith(
+          {DownloadPhase? phase, int? done, int? total, double? bytesPerSec, String? error, bool? networkError}) =>
       DownloadStatus(
         job: job,
         phase: phase ?? this.phase,
@@ -1235,6 +1317,7 @@ class DownloadStatus {
         bytesPerSec: bytesPerSec ?? this.bytesPerSec,
         error: error ?? (phase == null || phase == DownloadPhase.failed ? this.error : null),
         retryable: retryable,
+        networkError: networkError ?? (phase == null ? this.networkError : false),
       );
 }
 
@@ -1291,7 +1374,12 @@ class EnqueueResult {
   /// Completes when the job settles (never with an error).
   final Future<DownloadOutcome> result;
 
-  const EnqueueResult({required this.queued, required this.position, required this.warning, required this.result});
+  /// Name of an older catalogue version of the same region / POI pack that
+  /// was in the list and was replaced by this job, or null.
+  final String? replacedOlder;
+
+  const EnqueueResult(
+      {required this.queued, required this.position, required this.warning, required this.result, this.replacedOlder});
 }
 
 /// How a job settled: [installed] (OfflineMapInfo / InstalledPoiPack) on
@@ -1311,6 +1399,12 @@ class MapDownloadException implements Exception {
   String toString() => message;
 }
 
+/// A transfer failure caused by the connection or an overloaded server
+/// (HTTP 429 / 5xx, body cut short) — not by the file itself.
+class MapDownloadNetworkException extends MapDownloadException {
+  const MapDownloadNetworkException(super.message);
+}
+
 /// The user paused or cancelled.
 class DownloadCancelled implements Exception {
   const DownloadCancelled();
@@ -1328,6 +1422,19 @@ String linkDisplayName(String url) {
   final u = Uri.tryParse(url);
   final seg = u?.pathSegments.where((s) => s.isNotEmpty).lastOrNull;
   return seg == null || seg.isEmpty ? (u?.host ?? 'map.mbtiles') : Uri.decodeComponent(seg);
+}
+
+/// True for failures of the connection / server rather than of the job:
+/// no signal, timeouts, TLS, HTTP 429 / 5xx, a body cut short, a busy or
+/// unreachable aerial-photo server. The queue then waits instead of moving on.
+bool isTransientDownloadError(Object e) {
+  if (e is MapDownloadNetworkException) return true;
+  if (e is MapDownloadException) return false;
+  if (e is OrthoDownloadException) {
+    // ortho_downloader's connection / throttling messages.
+    return e.message.startsWith('Network problem') || e.message.contains('server is busy');
+  }
+  return e is SocketException || e is HandshakeException || e is TimeoutException || e is HttpException;
 }
 
 /// User-facing text for a network failure.

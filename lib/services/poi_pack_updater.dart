@@ -122,23 +122,28 @@ class PoiPackUpdater {
 
   /// Fetches the catalogue (network) and plans the updates of [c]. Throws
   /// [MapDownloadException] with a user-facing message (offline, no
-  /// catalogue, another download running…).
+  /// catalogue…). A download already running is fine: [install] queues.
   Future<PoiPackUpdatePlan> check(PoiCategory c) async {
-    if (downloads.isRunning) {
-      throw const MapDownloadException('Another download is running — wait for it or cancel it in Offline maps.');
-    }
     final catalog = await downloads.fetchCatalog();
     return planPackUpdates(catalog, c, packs);
   }
 
-  /// Downloads and installs [plan]'s updates one after another. Returns the
-  /// installed packs; fewer than planned when the user paused the download
-  /// (resume it in Offline maps). Throws [MapDownloadException] on failure.
+  /// Queues [plan]'s updates in the offline-download list (after anything
+  /// already in it; they run one at a time) and waits for them. Returns the
+  /// installed packs; fewer than planned when the user paused / removed one
+  /// (resume it in Offline maps). Throws [MapDownloadException] on the first
+  /// failure (the rest stay in the list), or when a pack is already in it.
   Future<List<InstalledPoiPack>> install(PoiPackUpdatePlan plan) async {
-    final out = <InstalledPoiPack>[];
+    final results = <Future<DownloadOutcome>>[];
     for (final e in plan.updates) {
-      final p = await downloads.startPoiPack(e);
-      if (p == null) break; // paused / cancelled
+      results.add((await downloads.enqueue(downloads.poiPackJob(e))).result);
+    }
+    final out = <InstalledPoiPack>[];
+    for (final r in results) {
+      final o = await r;
+      if (o.error != null) throw MapDownloadException(o.error!);
+      final p = o.installed;
+      if (p is! InstalledPoiPack) break; // paused / cancelled / removed
       out.add(p);
     }
     return out;
