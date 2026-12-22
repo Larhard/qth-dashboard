@@ -1,10 +1,13 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 
 import '../models/poi_hit.dart';
+import '../services/in_zone_service.dart';
 import '../utils/formatting.dart';
 import '../utils/text_fit.dart';
 import 'city_section.dart' show CityVariant;
 import 'dashboard_vm.dart';
+import 'in_zone_badge.dart';
 import 'poi_widgets.dart';
 import 'rel_bearing_arrow.dart';
 
@@ -13,11 +16,20 @@ import 'rel_bearing_arrow.dart';
 /// Gestures (same for every POI category): TAP copies the reference's
 /// coordinates (paste into Google Maps / a hiking map), LONG-PRESS cycles the
 /// active categories, the ⓘ button opens the detail sheet with the full rules.
+///
+/// In-zone badge (S24, [InZoneBadge]) in the first row, next to the code:
+/// "IN ZONE" / "EDGE" for this reference, a pinned zone you are in otherwise;
+/// tap = the details (this reference, or the pinned one via [onTapPinnedZone]).
+/// [headingListenable]: when given, the bearing arrow follows it (the section
+/// itself need not rebuild on compass ticks); else [DashboardVm.heading].
 class ReferenceSection extends StatelessWidget {
   final PoiHit hit;
   final DashboardVm vm;
   final DashboardActions actions;
   final CityVariant variant;
+  final InZoneSummary inZone;
+  final void Function(InZoneEntry entry)? onTapPinnedZone;
+  final ValueListenable<double>? headingListenable;
 
   const ReferenceSection({
     super.key,
@@ -25,14 +37,35 @@ class ReferenceSection extends StatelessWidget {
     required this.vm,
     required this.actions,
     required this.variant,
+    this.inZone = InZoneSummary.none,
+    this.onTapPinnedZone,
+    this.headingListenable,
   });
 
   Color get _color => vm.poiColor;
   Color get _subColor => vm.poiSubColor;
 
-  Widget _arrow(double size) => RelBearingArrow(
-      bearingDeg: hit.bearingDeg, heading: vm.heading, color: _color,
-      size: size, dayMode: vm.dayMode);
+  Widget _arrow(double size) {
+    Widget arrow(double heading) => RelBearingArrow(
+        bearingDeg: hit.bearingDeg, heading: heading, color: _color, size: size, dayMode: vm.dayMode);
+    final l = headingListenable;
+    return l == null ? arrow(vm.heading) : ValueListenableBuilder<double>(valueListenable: l, builder: (_, h, __) => arrow(h));
+  }
+
+  /// The in-zone badge, at most [maxWidth] wide; nothing when not in a zone.
+  Widget _badge(double fontSize, double maxWidth) => inZone.isEmpty
+      ? const SizedBox.shrink()
+      : ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: InZoneBadge(
+            summary: inZone,
+            color: _color,
+            dayMode: vm.dayMode,
+            fontSize: fontSize,
+            onTapCurrent: () => actions.showPoiDetails(hit),
+            onTapPinned: onTapPinnedZone,
+          ),
+        );
 
   Widget _info(double size) => GestureDetector(
         onTap: () => actions.showPoiDetails(hit),
@@ -92,6 +125,7 @@ class ReferenceSection extends StatelessWidget {
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 11),
               const SizedBox(width: 8),
               Expanded(child: _refLine(30, 16)),
+              _badge(11, 112),
               _info(20),
             ]),
             Text(hit.name,
@@ -114,6 +148,7 @@ class ReferenceSection extends StatelessWidget {
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 9),
               const SizedBox(width: 6),
               Expanded(child: _refLine(20, 10)),
+              _badge(9, 96),
               _info(16),
             ]),
             Text(hit.name,
@@ -139,6 +174,7 @@ class ReferenceSection extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(fontSize: 12, color: _color, fontWeight: FontWeight.w600)),
           ),
+          _badge(8, 84),
           Text('${hit.bearingDeg.round()}°',
               style: TextStyle(fontSize: 12, color: _subColor,
                   fontFeatures: const [FontFeature.tabularFigures()])),

@@ -1,0 +1,423 @@
+/// Online tile provider over a persistent tile cache ([TileCacheBackend]).
+///
+/// Web-safe (flutter, flutter_map, http only); the phone passes its SQLite
+/// cache, the web uses flutter_map's plain [NetworkTileProvider] instead.
+///
+/// Serving a tile ([resolveTileBytes]):
+/// • fresh cached tile → shown, no request;
+/// • stale cached tile → revalidated (If-None-Match / If-Modified-Since); a
+///   304 refreshes its metadata; offline, an error or no answer within
+///   [TileCacheTuning.revalidateTimeout] → the stale tile is shown, quietly;
+/// • not cached → downloaded and stored (only bytes that look like an image).
+/// A tile that cannot be had at all is drawn from the cache
+/// ([renderFallbackImage]): the nearest cached ancestor (up to
+/// [TileCacheTuning.ancestorLevels] up) cropped and scaled, with any cached
+/// children at z+1 drawn over it — so zooming in or out of a viewed area
+/// offline shows the map, not blanks.
+///
+/// Ancestor fetch ([TileCacheTuning.ancestorFetchHosts] only): after a viewed
+/// tile is downloaded, its missing ancestors are fetched at low priority (only
+/// while no viewed tile is loading, at most
+/// [TileCacheTuning.ancestorFetchConcurrency] at once, deduplicated, cancelled
+/// when the map closes).
+library;
+
+import 'dart:async';
+import 'dart:collection';
+import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:http/http.dart';
+import 'package:http/retry.dart';
+
+import '../../config/tuning.dart';
+import 'tile_cache_backend.dart';
+
+export 'tile_cache_backend.dart' show TileCacheBackend, TileKey;
+
+/// Where the bytes of a tile came from.
+enum TileOrigin { cache, network, revalidated, stale, aborted }
+
+/// True when [b] starts like a PNG, JPEG, WebP or GIF (servers sometimes
+/// answer 200 with an XML / HTML error page — never cached).
+bool looksLikeImage(Uint8List b) {
+  if (b.length < 4) return false;
+  if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true; // PNG
+  if (b[0] == 0xFF && b[1] == 0xD8) return true; // JPEG
+  if (b[0] == 0x47 && b[1] == 0x49 && b[2] == 0x46) return true; // GIF
+  return b.length >= 12 && b[0] == 0x52 && b[1] == 0x49 && b[8] == 0x57 && b[9] == 0x45; // RIFF…WEBP
+}
+
+/// Freshness metadata of a response, via flutter_map's header parser.
+({int staleAtMs, int? lastModifiedMs, String? etag})? _meta(Map<String, String> headers) {
+  try {
+    final m = CachedMapTileMetadata.fromHttpHeaders(headers);
+    return (
+      staleAtMs: m.staleAt.millisecondsSinceEpoch,
+      lastModifiedMs: m.lastModified?.millisecondsSinceEpoch,
+      etag: m.etag,
+    );
+  } catch (_) {
+    return null; // malformed headers: serve, don't cache
+  }
+}
+
+String _httpDate(int ms) {
+  const days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  final d = DateTime.fromMillisecondsSinceEpoch(ms, isUtc: true);
+  String two(int n) => n.toString().padLeft(2, '0');
+  return '${days[d.weekday - 1]}, ${two(d.day)} ${months[d.month - 1]} ${d.year} '
+      '${two(d.hour)}:${two(d.minute)}:${two(d.second)} GMT';
+}
+
+/// Gets the bytes of one tile per the rules in the library comment. Returns
+/// null when neither the network nor the cache has it. Pure of Flutter
+/// decoding, so it is testable with a fake backend and a mock HTTP client.
+/// [ignoreCache]: the cached copy failed to decode — fetch unconditionally.
+Future<({Uint8List bytes, TileOrigin origin})?> resolveTileBytes({
+  required String url,
+  required TileKey key,
+  required Map<String, String> headers,
+  required Client client,
+  required TileCacheBackend backend,
+  Future<void>? abortTrigger,
+  bool ignoreCache = false,
+  Duration revalidateTimeout = TileCacheTuning.revalidateTimeout,
+  int Function()? now,
+}) async {
+  final nowMs = (now ?? () => DateTime.now().millisecondsSinceEpoch)();
+  StoredTile? cached;
+  if (!ignoreCache) {
+    try {
+      cached = await backend.get(key);
+    } catch (_) {}
+    if (cached != null && !cached.isStaleAt(nowMs)) return (bytes: cached.bytes, origin: TileOrigin.cache);
+  }
+
+  // A stale copy waits at most revalidateTimeout for the server.
+  final abort = Completer<void>();
+  abortTrigger?.then((_) {
+    if (!abort.isCompleted) abort.complete();
+  });
+  Timer? timeout;
+  var timedOut = false;
+  if (cached != null) {
+    timeout = Timer(revalidateTimeout, () {
+      timedOut = true;
+      if (!abort.isCompleted) abort.complete();
+    });
+  }
+  try {
+    final req = AbortableRequest('GET', Uri.parse(url), abortTrigger: abort.future)..headers.addAll(headers);
+    if (cached != null) {
+      if (cached.etag case final etag?) req.headers['If-None-Match'] = etag;
+      if (cached.lastModifiedMs case final lm?) req.headers['If-Modified-Since'] = _httpDate(lm);
+    }
+    final resp = await client.send(req);
+    final bytes = await resp.stream.toBytes();
+    if (resp.statusCode == 304 && cached != null) {
+      final m = _meta(resp.headers);
+      if (m != null) backend.put(key, staleAtMs: m.staleAtMs, lastModifiedMs: m.lastModifiedMs, etag: m.etag);
+      return (bytes: cached.bytes, origin: TileOrigin.revalidated);
+    }
+    if (resp.statusCode == 200 && looksLikeImage(bytes)) {
+      final m = _meta(resp.headers);
+      if (m != null) {
+        backend.put(key, staleAtMs: m.staleAtMs, lastModifiedMs: m.lastModifiedMs, etag: m.etag, bytes: bytes);
+      }
+      return (bytes: bytes, origin: TileOrigin.network);
+    }
+    // An error answer: the stale copy beats nothing.
+    if (cached != null) return (bytes: cached.bytes, origin: TileOrigin.stale);
+    return null;
+  } on RequestAbortedException {
+    if (timedOut && cached != null) return (bytes: cached.bytes, origin: TileOrigin.stale);
+    return (bytes: TileProvider.transparentImage, origin: TileOrigin.aborted);
+  } catch (_) {
+    // Offline, DNS failure, connection reset, …
+    if (cached != null) return (bytes: cached.bytes, origin: TileOrigin.stale);
+    return null;
+  } finally {
+    timeout?.cancel();
+  }
+}
+
+/// Draws a missing tile from cached neighbours in the zoom pyramid: the
+/// ancestor's matching sub-square scaled up, then any children over their
+/// quadrants. [decoded] decodes (and may cache) a stored tile's image and
+/// hands over an image this function disposes (a clone when cached). Null
+/// when [fb] is empty. Cost: one picture of ≤ 5 image draws, rasterised by
+/// `toImageSync` (GPU); no work unless a tile is missing.
+Future<ui.Image?> renderFallbackImage(
+  TileKey key,
+  TileFallback fb, {
+  required Future<ui.Image?> Function(TileKey key, StoredTile tile) decoded,
+  int tileSize = 256,
+}) async {
+  if (fb.isEmpty) return null;
+  final ancestor = fb.ancestor;
+  final aImg = ancestor == null
+      ? null
+      : await decoded((source: key.source, z: key.z - fb.dz, x: key.x >> fb.dz, y: key.y >> fb.dz), ancestor);
+  final kids = <(int, int), ui.Image>{};
+  for (final e in fb.children.entries) {
+    final (dx, dy) = e.key;
+    final img = await decoded((source: key.source, z: key.z + 1, x: key.x * 2 + dx, y: key.y * 2 + dy), e.value);
+    if (img != null) kids[e.key] = img;
+  }
+  if (aImg == null && kids.isEmpty) return null;
+
+  final s = tileSize.toDouble();
+  final recorder = ui.PictureRecorder();
+  final canvas = ui.Canvas(recorder);
+  final paint = ui.Paint()..filterQuality = ui.FilterQuality.low;
+  if (aImg != null) {
+    final n = 1 << fb.dz;
+    final sub = aImg.width / n;
+    final ox = key.x & (n - 1), oy = key.y & (n - 1);
+    canvas.drawImageRect(
+        aImg, ui.Rect.fromLTWH(ox * sub, oy * sub, sub, sub), ui.Rect.fromLTWH(0, 0, s, s), paint);
+  }
+  kids.forEach((q, img) {
+    final (dx, dy) = q;
+    canvas.drawImageRect(img, ui.Rect.fromLTWH(0, 0, img.width.toDouble(), img.height.toDouble()),
+        ui.Rect.fromLTWH(dx * s / 2, dy * s / 2, s / 2, s / 2), paint);
+  });
+  final picture = recorder.endRecording();
+  final out = picture.toImageSync(tileSize, tileSize);
+  picture.dispose();
+  aImg?.dispose();
+  for (final i in kids.values) {
+    i.dispose();
+  }
+  return out;
+}
+
+Future<ui.Image> _decode(Uint8List bytes) async {
+  final codec = await ui.instantiateImageCodec(bytes);
+  try {
+    return (await codec.getNextFrame()).image;
+  } finally {
+    codec.dispose();
+  }
+}
+
+/// Network tiles through a persistent cache; one per online source per map
+/// (QthMap keeps it; the [TileLayer] disposes it).
+class CachedTileProvider extends TileProvider {
+  final TileCacheBackend backend;
+  final Client _client;
+  final bool _ownClient;
+
+  /// Fetch missing ancestors of downloaded tiles; null = by host
+  /// ([TileCacheTuning.ancestorFetchHosts]).
+  final bool? ancestorFetch;
+
+  CachedTileProvider({required this.backend, Client? httpClient, this.ancestorFetch, super.headers})
+      : _client = httpClient ?? RetryClient(Client()),
+        _ownClient = httpClient == null {
+    backend.acquire();
+  }
+
+  bool _disposed = false;
+  final _closed = Completer<void>();
+
+  // Decoded tiles for the missing-tile fallback (small LRU).
+  final _images = LinkedHashMap<String, ui.Image>();
+
+  // Ancestor fetch.
+  int _visibleLoading = 0;
+  int _ancestorActive = 0;
+  final _ancestorQueue = Queue<(TileKey, String)>();
+  final _ancestorSeen = <String>{};
+
+  /// Ancestor requests made (tests).
+  @visibleForTesting
+  int ancestorRequests = 0;
+
+  @override
+  bool get supportsCancelLoading => true;
+
+  @override
+  ImageProvider getImageWithCancelLoadingSupport(
+      TileCoordinates coordinates, TileLayer options, Future<void> cancelLoading) {
+    final url = getTileUrl(coordinates, options);
+    final key = (source: Uri.parse(url).host, z: coordinates.z, x: coordinates.x, y: coordinates.y);
+    return CachedTileImageProvider(
+      url: url,
+      key: key,
+      provider: this,
+      abortTrigger: cancelLoading,
+      tileSize: options.tileDimension,
+      urlFor: (k) => getTileUrl(TileCoordinates(k.x, k.y, k.z), options),
+    );
+  }
+
+  bool _fetchAncestorsFor(String host) =>
+      ancestorFetch ?? TileCacheTuning.ancestorFetchHosts.contains(host);
+
+  void _queueAncestors(TileKey k, String Function(TileKey) urlFor) {
+    if (_disposed || !_fetchAncestorsFor(k.source)) return;
+    for (var d = 1; d <= TileCacheTuning.ancestorLevels && k.z - d >= 0; d++) {
+      final a = (source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d);
+      final id = '${a.z}/${a.x}/${a.y}';
+      if (!_ancestorSeen.add(id)) break; // its own ancestors were queued with it
+      _ancestorQueue.add((a, urlFor(a)));
+    }
+    if (_ancestorSeen.length > 4096) _ancestorSeen.clear();
+    _pumpAncestors();
+  }
+
+  void _pumpAncestors() {
+    while (!_disposed &&
+        _visibleLoading == 0 &&
+        _ancestorActive < TileCacheTuning.ancestorFetchConcurrency &&
+        _ancestorQueue.isNotEmpty) {
+      final (k, url) = _ancestorQueue.removeFirst();
+      _ancestorActive++;
+      _fetchAncestor(k, url).whenComplete(() {
+        _ancestorActive--;
+        _pumpAncestors();
+      });
+    }
+  }
+
+  Future<void> _fetchAncestor(TileKey k, String url) async {
+    try {
+      if (await backend.staleAt(k) != null || _disposed) return; // cached (fresh or not)
+      ancestorRequests++;
+      final req = AbortableRequest('GET', Uri.parse(url), abortTrigger: _closed.future)..headers.addAll(headers);
+      final resp = await _client.send(req);
+      final bytes = await resp.stream.toBytes();
+      if (_disposed || resp.statusCode != 200 || !looksLikeImage(bytes)) return;
+      final m = _meta(resp.headers);
+      if (m != null) {
+        backend.put(k, staleAtMs: m.staleAtMs, lastModifiedMs: m.lastModifiedMs, etag: m.etag, bytes: bytes);
+      }
+    } catch (_) {
+      // Best effort: offline, aborted on close, …
+    }
+  }
+
+  Future<ui.Image?> _decodedForFallback(TileKey k, StoredTile t) async {
+    final id = '${k.z}/${k.x}/${k.y}';
+    final hit = _images.remove(id);
+    if (hit != null) {
+      _images[id] = hit; // most recent last
+      return hit.clone();
+    }
+    try {
+      final img = await _decode(t.bytes);
+      if (_disposed) {
+        img.dispose();
+        return null;
+      }
+      _images[id] = img;
+      while (_images.length > TileCacheTuning.fallbackImageCacheSize) {
+        final first = _images.keys.first;
+        _images.remove(first)!.dispose();
+      }
+      return img.clone();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  @override
+  Future<void> dispose() async {
+    if (!_disposed) {
+      _disposed = true;
+      _ancestorQueue.clear();
+      _closed.complete();
+      for (final i in _images.values) {
+        i.dispose();
+      }
+      _images.clear();
+      if (_ownClient) _client.close();
+      backend.release();
+    }
+    super.dispose();
+  }
+}
+
+/// One tile of a [CachedTileProvider]; equal by URL (Flutter's image cache).
+@immutable
+class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
+  final String url;
+  final TileKey key;
+  final CachedTileProvider provider;
+  final Future<void>? abortTrigger;
+  final int tileSize;
+  final String Function(TileKey) urlFor;
+
+  const CachedTileImageProvider({
+    required this.url,
+    required this.key,
+    required this.provider,
+    required this.abortTrigger,
+    required this.tileSize,
+    required this.urlFor,
+  });
+
+  @override
+  Future<CachedTileImageProvider> obtainKey(ImageConfiguration configuration) => SynchronousFuture(this);
+
+  @override
+  ImageStreamCompleter loadImage(CachedTileImageProvider key, ImageDecoderCallback decode) =>
+      OneFrameImageStreamCompleter(_load(), informationCollector: () => [DiagnosticsProperty('URL', url)]);
+
+  void _evict() => scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
+
+  Future<ImageInfo> _load() async {
+    final p = provider;
+    p._visibleLoading++;
+    try {
+      var r = await resolveTileBytes(
+          url: url, key: key, headers: p.headers, client: p._client, backend: p.backend, abortTrigger: abortTrigger);
+      if (r != null && r.origin != TileOrigin.aborted) {
+        try {
+          final img = await _decode(r.bytes);
+          if (r.origin == TileOrigin.stale) _evict(); // try the server again next time
+          if (r.origin == TileOrigin.network) p._queueAncestors(key, urlFor);
+          return ImageInfo(image: img, debugLabel: url);
+        } catch (_) {
+          if (r.origin == TileOrigin.cache) {
+            // Corrupt cached copy: fetch it again (and overwrite it).
+            r = await resolveTileBytes(
+                url: url,
+                key: key,
+                headers: p.headers,
+                client: p._client,
+                backend: p.backend,
+                abortTrigger: abortTrigger,
+                ignoreCache: true);
+            if (r != null && r.origin == TileOrigin.network) {
+              try {
+                return ImageInfo(image: await _decode(r.bytes), debugLabel: url);
+              } catch (_) {}
+            }
+          }
+        }
+      }
+      _evict();
+      if (r?.origin == TileOrigin.aborted) return ImageInfo(image: await _decode(TileProvider.transparentImage));
+      // Missing: draw it from cached ancestors / children.
+      final fb = await p.backend.fallback(key, TileCacheTuning.ancestorLevels);
+      final img = p._disposed ? null : await renderFallbackImage(key, fb, decoded: p._decodedForFallback, tileSize: tileSize);
+      if (img != null) return ImageInfo(image: img, debugLabel: '$url (fallback)');
+      throw NetworkImageLoadException(statusCode: 0, uri: Uri.parse(url));
+    } finally {
+      p._visibleLoading--;
+      p._pumpAncestors();
+    }
+  }
+
+  @override
+  bool operator ==(Object other) => other is CachedTileImageProvider && other.url == url;
+
+  @override
+  int get hashCode => url.hashCode;
+}

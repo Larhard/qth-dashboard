@@ -11,12 +11,11 @@
 /// rebuild only on camera change (gesture / controller move) or new data.
 ///
 /// Online tiles: one [TileProvider] (one HTTP client) per online source for
-/// the life of the map ([onlineTileProvider]); tiles go through flutter_map's
-/// built-in disk cache capped at [MapTuning.onlineTileCacheBytes].
+/// the life of the map ([onlineTileProvider]); on the phone tiles go through
+/// the persistent LRU tile cache (`tile_cache/`, docs/tile-cache.md).
 library;
 
 import 'dart:math' as math;
-import 'dart:typed_data';
 
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -29,12 +28,15 @@ import '../models/waypoint.dart';
 import '../theme/palette.dart';
 import 'activation_zone.dart';
 import 'basemap_layer.dart';
+import 'in_zone_layer.dart';
 import 'map_projection.dart';
 import 'map_tiles.dart';
 import 'nav_layers.dart';
 import 'poi_activation.dart';
 import 'poi_layer.dart';
 import 'poi_source.dart';
+import 'tile_cache/cached_tile_provider.dart';
+import 'tile_cache/platform_tile_cache.dart';
 
 /// A tapped POI cluster.
 class PoiClusterTap {
@@ -288,6 +290,9 @@ class _QthMapState extends State<QthMap> {
         // The common area on top of every zone.
         if (widget.commonArea.isNotEmpty)
           PinnedZonesLayer(shapes: const [], common: widget.commonArea, dayMode: widget.dayMode),
+        // The zone(s) the phone's last fix is in (S24; the planner never sets it).
+        InZoneHighlightLayer(
+            listenable: InZoneHighlight.notifier, drawnPinned: widget.pinnedZones, dayMode: widget.dayMode),
         if (widget.poiSources.isNotEmpty)
           PoiLayer(
               sources: widget.poiSources,
@@ -306,28 +311,17 @@ class _QthMapState extends State<QthMap> {
   }
 }
 
-/// A network tile provider for online sources: tiles go through flutter_map's
-/// built-in disk cache capped at [MapTuning.onlineTileCacheBytes] (native;
-/// no-op on web). Create one per source and keep it (QthMap does).
-TileProvider onlineTileProvider() => NetworkTileProvider(cachingProvider: const _CappedTileCache());
-
-/// flutter_map's shared [BuiltInMapCachingProvider], created on first use (the
-/// first online tile) with our size cap. Lazy so that merely building a map
-/// with an online layer touches no files (and tests need no path provider).
-/// The cap is applied when the cache opens; it may grow past it during a run.
-class _CappedTileCache implements MapCachingProvider {
-  const _CappedTileCache();
-
-  static MapCachingProvider get _cache =>
-      BuiltInMapCachingProvider.getOrCreateInstance(maxCacheSize: MapTuning.onlineTileCacheBytes);
-
-  @override
-  bool get isSupported => _cache.isSupported;
-  @override
-  Future<CachedMapTile?> getTile(String url) => _cache.getTile(url);
-  @override
-  Future<void> putTile({required String url, required CachedMapTileMetadata metadata, Uint8List? bytes}) =>
-      _cache.putTile(url: url, metadata: metadata, bytes: bytes);
+/// A tile provider for online sources. Phone: through the persistent LRU tile
+/// cache ([CachedTileProvider] over `platformTileCache()`; stale tiles shown
+/// offline, missing tiles drawn from cached ancestors / children — see
+/// docs/tile-cache.md). Web: flutter_map's [NetworkTileProvider] without its
+/// own cache (the browser's HTTP cache applies). Create one per source and
+/// keep it (QthMap does; the [TileLayer] disposes it).
+TileProvider onlineTileProvider() {
+  final cache = platformTileCache();
+  return cache == null
+      ? NetworkTileProvider(cachingProvider: const DisabledMapCachingProvider())
+      : CachedTileProvider(backend: cache);
 }
 
 /// Always-visible attribution line (bottom-right, above the system navigation

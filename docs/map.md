@@ -114,6 +114,45 @@ circle ≈ 4 ms, park ∩ summit ∩ 2 circles ≈ 8 ms, park(3000) ∩ park(300
 the common area is recomputed only when the set of shown zones changes (once
 after a reload, not per zone).
 
+## In the activation zone (phone dashboard + map, S24)
+
+"You are in the zone" for the **dashboard POI** (the nearest reference shown on
+the dashboard) and the **pinned zones**.
+
+- **Evaluation** (`lib/map/in_zone.dart`, pure Dart; wired by
+  `lib/services/in_zone_service.dart`): on each foreground GPS fix only (screen
+  on; no timers, nothing while the screen is off). Each zone is prepared once
+  (local metric projection around its bounding box, longitudes unwrapped, so
+  ±180° works); a fix costs a bounding-box check and, near the zone, one pass
+  over its vertices: even-odd point-in-polygon (holes, multipart parks) +
+  distance to the nearest boundary segment; circles exactly (great-circle
+  distance). Summit zones: the precomputed horizontal polygon only — the GPS
+  altitude never blocks anything. Measured (PC, JIT, `test/in_zone_test.dart`):
+  ≈ 40 µs per fix for 12 zones including a 1000-vertex park.
+- **Offline only:** circles, bundled summit zones and park boundaries saved
+  earlier (`parkCacheOnly`) — the dashboard never makes a request. A zone not on
+  the device (e.g. a park never looked up) shows nothing.
+- **Status:** IN ZONE / EDGE (within max(accuracy, 25 m) of the boundary) /
+  nothing; a status changes back only after 5 m more. **Entered** (for the
+  alert) once inside by ≥ the fix's accuracy (at least 5 m), **left** once
+  outside by ≥ accuracy + 10 m, so jitter at the edge does not flap. A zone
+  you are already in when it appears (app start, pinned, becomes the
+  dashboard POI) is not "entered". Tunables: `InZoneTuning`.
+- **Dashboard:** one small badge in the POI section's first row, next to the
+  code (no extra row; it scales down when the row is tight): filled
+  "IN ZONE" / outlined "EDGE" for the dashboard POI; otherwise a pin icon +
+  the code of a pinned zone you are in ("SP/BZ-001 +1" for more); both:
+  "IN ZONE" + pin "+N". Category colour (night: pure red). Tap: the
+  reference's details (like ⓘ). The dashboard rebuilds only when a status
+  changes, not per fix.
+- **Map:** the zone(s) you are in are drawn on top with a thicker outline and
+  a light fill (`Palette.mapZoneInside`; night: pure red) — a pinned zone
+  while pins are shown, the dashboard POI's zone always.
+- **Entry alert** (Settings › Amateur radio › "Activation-zone alert", default
+  **off**): a light haptic + a short SnackBar ("In activation zone: SP/BZ-001")
+  on the dashboard, only while it is in front. No Android notification, no
+  background service.
+
 ## Search (phone map and web planner)
 
 One pure-Dart search, `lib/refdata/poi_search.dart` (web-safe; the planner's
@@ -148,3 +187,9 @@ One pure-Dart search, `lib/refdata/poi_search.dart` (web-safe; the planner's
   **Navigate here** and **Add waypoint** (the long-press name dialog). Back
   (or ✕) closes the search before leaving the map; the last query is kept,
   selected, when the search reopens.
+
+## Online map tiles (phone cache)
+
+Online layers on the phone go through a persistent LRU tile cache (stale tiles
+shown offline, missing tiles drawn from cached lower / higher zooms, size set in
+Settings): see [tile-cache.md](tile-cache.md).

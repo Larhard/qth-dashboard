@@ -164,11 +164,9 @@ abstract final class MapTuning {
   /// negative. Dark ground stays dark, roofs / roads become dim red.
   static const double nightPhotoBrightness = 0.35;
 
-  /// Online tiles (planner / phone online layers) use flutter_map's built-in
-  /// disk cache, capped at this many bytes. It honours the servers' HTTP
-  /// freshness headers, lives in the OS cache directory (the OS may clear it)
-  /// and is trimmed to the cap when the cache opens (the first online tile of
-  /// an app run). Web: no-op (the browser's HTTP cache applies).
+  /// Default size cap of the phone's persistent online-tile cache (LRU,
+  /// SQLite in the app-support directory; user-adjustable in Settings — see
+  /// [TileCacheTuning]). Web: not used (the browser's HTTP cache applies).
   static const int onlineTileCacheBytes = 100 * 1000 * 1000;
 
   /// A filtered POI view (activation filter, rating filter, restricted
@@ -450,4 +448,80 @@ abstract final class ZoneTuning {
   /// Park boundaries looked up online per "Find overlapping" tap (nearest
   /// parks first; one Overpass request each unless cached).
   static const int overlapMaxParks = 3;
+}
+
+/// Persistent LRU cache of online map tiles on the phone (S25,
+/// `lib/map/tile_cache/`, docs/tile-cache.md). Web: not used (browser cache).
+abstract final class TileCacheTuning {
+  /// Default size cap (bytes of tile data). Same as
+  /// [MapTuning.onlineTileCacheBytes].
+  static const int defaultCapBytes = MapTuning.onlineTileCacheBytes;
+
+  /// Caps offered in Settings → Online map cache, in MB (1 MB = 10^6 bytes);
+  /// 0 = Off (nothing stored, cache emptied).
+  static const List<int> capChoicesMb = [0, 50, 100, 250, 500, 1000, 2000];
+
+  /// Over the cap, least recently used tiles are deleted down to this
+  /// fraction of it (one transaction), so eviction does not run per tile.
+  static const double trimToFraction = 0.9;
+
+  /// Eviction reads the LRU index in chunks of this many rows.
+  static const int trimChunk = 512;
+
+  /// Read times are kept in memory and written in one transaction this long
+  /// after the first unwritten read (a one-shot timer in the cache worker,
+  /// armed only by tile activity) and when the last map closes.
+  static const Duration accessFlushDelay = Duration(seconds: 5);
+
+  /// A stale cached tile is revalidated with the server; when no answer comes
+  /// within this time the cached tile is shown instead (offline / weak signal).
+  static const Duration revalidateTimeout = Duration(seconds: 4);
+
+  /// Levels of ancestors (lower zooms) that a viewed tile keeps "in use"
+  /// (LRU) and that the missing-tile fallback looks at (a missing tile is
+  /// drawn from the nearest cached ancestor, scaled up).
+  static const int ancestorLevels = 4;
+
+  /// Ancestor fetch: after a viewed tile is downloaded, its missing ancestors
+  /// (up to [ancestorLevels] up) are fetched at low priority, so zooming out
+  /// of a just-viewed area works offline. ONLY for these hosts: the
+  /// OpenStreetMap tile usage policy forbids "any pre-emptive fetching of tiles
+  /// other than those a user is actively viewing", and OpenTopoMap is a small
+  /// volunteer server — both stay view-only (their zoom-out fallback uses
+  /// tiles the user actually viewed). GUGiK's Geoportal has no access
+  /// restrictions.
+  static const Set<String> ancestorFetchHosts = {'mapy.geoportal.gov.pl'};
+
+  /// Ancestor requests in flight at once (per map).
+  static const int ancestorFetchConcurrency = 2;
+
+  /// Decoded ancestor images kept for the missing-tile fallback (neighbouring
+  /// missing tiles usually share an ancestor).
+  static const int fallbackImageCacheSize = 8;
+}
+
+/// "You are in the activation zone" (S24): dashboard badge, map highlight,
+/// optional entry alert. Evaluated on GPS fixes only (no timers), from zone
+/// shapes already on the device (never a network request).
+abstract final class InZoneTuning {
+  /// EDGE is shown within max(GPS accuracy, this) of the zone boundary.
+  static const double edgeMinM = 25;
+
+  /// Entered (alert) once inside by ≥ the fix's accuracy; left once outside by
+  /// ≥ accuracy + this — GPS jitter at the edge does not flap.
+  static const double exitExtraM = 10;
+
+  /// Accuracies below this (0 from some devices) count as this.
+  static const double minAccuracyM = 5;
+
+  /// A shown status (IN ZONE / EDGE / nothing) changes back only after this
+  /// much more movement.
+  static const double displayHysteresisM = 5;
+
+  /// Map: highlighted zone outline width (px) and fill alpha.
+  static const double mapStrokeWidth = 4;
+  static const double mapFillAlpha = 0.10;
+
+  /// Entry alert SnackBar duration.
+  static const Duration alertDuration = Duration(seconds: 4);
 }

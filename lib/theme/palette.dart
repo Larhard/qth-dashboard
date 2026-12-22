@@ -260,6 +260,8 @@ class Palette {
   Color get mapAttributionText => day ? kDFg2 : kN3;
   Color get mapZoneCommon => day ? kDCityP : kN0;    // common area of pinned zones
   Color get mapZonePin    => day ? kDFg0 : kN1;      // ring around a pinned POI
+  Color get mapZoneInside => day ? kDGps : kN0;      // zone you are in (S24): map outline
+  Color get inZoneOnBadge => Colors.black;           // text on the filled IN ZONE badge
 
   // Band-plan segment fill by type (cw, nb, dig, all, fm, rep, bcn, sat, x).
   Color bandSegment(String type) => switch (type) {

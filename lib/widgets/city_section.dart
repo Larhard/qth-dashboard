@@ -1,9 +1,12 @@
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import '../models/city.dart';
 import '../models/poi_hit.dart';
+import '../services/in_zone_service.dart';
 import '../utils/formatting.dart';
 import '../utils/text_fit.dart';
 import 'dashboard_vm.dart';
+import 'in_zone_badge.dart';
 import 'poi_widgets.dart';
 import 'rel_bearing_arrow.dart';
 
@@ -13,11 +16,17 @@ enum CityVariant { portrait, landscape, compact }
 /// the coordinates, LONG-PRESS cycles the active categories, ⓘ opens the detail
 /// sheet. Three layouts share one widget: full (portrait), landscape, and a
 /// one-line compact row (used while anchoring). Colours/data come from the VM.
+/// A pinned activation zone you are in shows as a small badge in the first
+/// row ([InZoneBadge], S24; tap: its details via [onTapPinnedZone]).
+/// [headingListenable]: see `ReferenceSection`.
 class CitySection extends StatelessWidget {
   final PoiHit hit;
   final DashboardVm vm;
   final DashboardActions actions;
   final CityVariant variant;
+  final InZoneSummary inZone;
+  final void Function(InZoneEntry entry)? onTapPinnedZone;
+  final ValueListenable<double>? headingListenable;
 
   const CitySection({
     super.key,
@@ -25,6 +34,9 @@ class CitySection extends StatelessWidget {
     required this.vm,
     required this.actions,
     required this.variant,
+    this.inZone = InZoneSummary.none,
+    this.onTapPinnedZone,
+    this.headingListenable,
   });
 
   Color get _color => vm.poiColor;
@@ -40,9 +52,26 @@ class CitySection extends StatelessWidget {
         ),
       );
 
-  Widget _arrow(double size) => RelBearingArrow(
-      bearingDeg: hit.bearingDeg, heading: vm.heading, color: _color,
-      size: size, dayMode: vm.dayMode);
+  Widget _arrow(double size) {
+    Widget arrow(double heading) => RelBearingArrow(
+        bearingDeg: hit.bearingDeg, heading: heading, color: _color, size: size, dayMode: vm.dayMode);
+    final l = headingListenable;
+    return l == null ? arrow(vm.heading) : ValueListenableBuilder<double>(valueListenable: l, builder: (_, h, __) => arrow(h));
+  }
+
+  /// Pinned zones only (a city has no zone of its own).
+  Widget _badge(double fontSize, double maxWidth) => inZone.pinned.isEmpty
+      ? const SizedBox.shrink()
+      : ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxWidth),
+          child: InZoneBadge(
+            summary: InZoneSummary(pinned: inZone.pinned),
+            color: _color,
+            dayMode: vm.dayMode,
+            fontSize: fontSize,
+            onTapPinned: onTapPinnedZone,
+          ),
+        );
 
   @override
   Widget build(BuildContext context) => GestureDetector(
@@ -71,6 +100,7 @@ class CitySection extends StatelessWidget {
                       style: TextStyle(fontSize: fs, fontWeight: FontWeight.w700, color: _color));
                 }),
               ),
+              _badge(11, 112),
               _info(20),
             ]),
             Row(children: [
@@ -134,6 +164,7 @@ class CitySection extends StatelessWidget {
               const SizedBox(width: 6),
               Text(_city.country,
                   style: TextStyle(fontSize: 12, color: _subColor.withValues(alpha: 0.7))),
+              _badge(9, 96),
               _info(16),
             ]),
             Row(children: [
@@ -162,6 +193,7 @@ class CitySection extends StatelessWidget {
           Expanded(child: Text(_city.name,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12, color: _color, fontWeight: FontWeight.w600))),
+          _badge(8, 84),
           Text('${hit.bearingDeg.round()}°',
               style: TextStyle(fontSize: 12, color: _subColor,
                   fontFeatures: const [FontFeature.tabularFigures()])),

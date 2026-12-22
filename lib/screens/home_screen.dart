@@ -7,10 +7,12 @@ import 'package:get_storage/get_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:flutter_compass/flutter_compass.dart';
 import '../config/tuning.dart';
+import '../controllers/build_memo.dart';
 import '../controllers/sensor_lifecycle.dart';
 import '../utils/heading_source.dart';
 import '../services/city_service.dart';
 import '../services/declination_service.dart';
+import '../services/in_zone_service.dart';
 import '../services/live_position.dart';
 import '../services/waypoint_service.dart';
 import '../utils/coordinate_utils.dart';
@@ -91,6 +93,13 @@ class _HomeScreenState extends State<HomeScreen>
   int _lastCompassMs = 0;
   // ValueNotifier drives the secondary arrow directly, bypassing setState batching.
   final _compassNotifier = ValueNotifier<double>(0.0);
+  // The primary heading for the POI section's bearing arrow: the section widget
+  // is memoised ([_poiMemo]) so compass ticks rebuild only the arrow.
+  final _headingNotifier = ValueNotifier<double>(0.0);
+  final _poiMemo = MemoWidget();
+  // Category shown while there is no nearest POI (PoiService.current scans the
+  // enabled categories): computed once, invalidated in [_recomputePoi].
+  final _fallbackCategory = LazyValue<PoiCategory>();
 
   // ── Track azimuth ─────────────────────────────────────────────────────────
   // ── Track azimuth ─────────────────────────────────────────────────────────
@@ -299,7 +308,8 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   // POI accent colours — one hue per category (palette.dart); night → red ramp.
-  PoiCategory get _poiCategory => _nearestPoi?.category ?? PoiService.instance.current;
+  PoiCategory get _poiCategory =>
+      _nearestPoi?.category ?? _fallbackCategory.get(() => PoiService.instance.current);
   Color get _poiColor => _pal.poi(_poiCategory);
   Color get _poiSubColor => _pal.poiSub(_poiCategory);
 
@@ -328,6 +338,11 @@ class _HomeScreenState extends State<HomeScreen>
     AnchorService.instance.onStateChanged = _onAnchorStateChanged;
     ReferenceService.instance.revision.addListener(_recomputePoi);
     ActivationService.instance.revision.addListener(_onActivationChange);
+    // In-zone badge / map highlight / entry alert (S24): evaluated on fixes only.
+    InZoneService.instance
+      ..onEntered = _onZoneEntered
+      ..addListener(_onInZoneChanged)
+      ..attach();
     _actions = DashboardActions(
       toggleHeadingArrowMode: _toggleHeadingArrowMode,
       toggleHeadingSource: _toggleHeadingSourceMode,
@@ -370,7 +385,12 @@ class _HomeScreenState extends State<HomeScreen>
     AnchorService.instance.onStateChanged = null;
     ReferenceService.instance.revision.removeListener(_recomputePoi);
     ActivationService.instance.revision.removeListener(_onActivationChange);
+    InZoneService.instance
+      ..removeListener(_onInZoneChanged)
+      ..onEntered = null
+      ..detach();
     _compassNotifier.dispose();
+    _headingNotifier.dispose();
     _sensors.dispose();
     super.dispose();
   }
@@ -461,6 +481,7 @@ class _HomeScreenState extends State<HomeScreen>
         _position = pos;
         _gpsStaleSeconds = 0;
       });
+      if (_screenOn) InZoneService.instance.onFix(pos.latitude, pos.longitude, pos.accuracy);
     }).catchError((_) {});
   }
 
@@ -610,6 +631,11 @@ class _HomeScreenState extends State<HomeScreen>
     } else {
       refresh(() => _position = pos);
     }
+    // In-zone: the dashboard POI's zone + pinned zones (no-op without zones;
+    // listeners are notified only when a shown status changes).
+    InZoneService.instance
+      ..setCurrent(_nearestPoi)
+      ..onFix(pos.latitude, pos.longitude, pos.accuracy);
   }
 
   // Builds the Geolocator settings for the current mode.
@@ -628,7 +654,8 @@ class _HomeScreenState extends State<HomeScreen>
       // MSL (not ellipsoid) altitude: comparable with map / summit heights, which
       // the SOTA activation-zone estimate depends on (the geoid offset is 30-50 m
       // in Central Europe, more than the 25 m zone).
-      useMSLAltitude: true,
+      // Only for the screen-on stream (see [SensorLifecycle.useMslAltitude]).
+      useMSLAltitude: SensorLifecycle.useMslAltitude(background: fg != null),
       distanceFilter: p.distanceFilterM,
       intervalDuration: p.interval,
       foregroundNotificationConfig: fg,
@@ -897,10 +924,30 @@ class _HomeScreenState extends State<HomeScreen>
   // loading / was updated).
   void _recomputePoi() {
     _lastCityCalcPos = null;
+    _fallbackCategory.invalidate(); // enabled categories / data may have changed
     final pos = _position;
     if (pos == null || !mounted) return;
     final poi = PoiService.instance.nearest(pos.latitude, pos.longitude);
     refresh(() => _nearestPoi = poi); // tables load / unload under the map too
+    InZoneService.instance.setCurrent(poi);
+  }
+
+  // ── In activation zone (S24) ──────────────────────────────────────────────
+  // A shown status changed (not per fix): rebuild once.
+  void _onInZoneChanged() => refresh();
+
+  // Entry alert (setting "Activation-zone alert", default off — the service
+  // calls this only when it is on): dashboard in front only, no notification.
+  void _onZoneEntered(InZoneEntry e) {
+    if (!mounted || !_screenOn || covered) return;
+    HapticFeedback.lightImpact();
+    final edge = e.status == InZoneStatus.edge ? ' (near the edge)' : '';
+    _showSnack('In activation zone: ${e.code}$edge', duration: InZoneTuning.alertDuration);
+  }
+
+  void _showPinnedZone(InZoneEntry e) {
+    final pos = _position;
+    _showPoiDetails(pos == null ? e.hit : e.hitFrom(pos.latitude, pos.longitude));
   }
 
   void _copyToClipboard(String text) {
@@ -1515,11 +1562,25 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   // ── POI section + details ───────────────────────────────────────────────────
+  // Memoised on everything the section shows except the heading, which reaches
+  // its bearing arrow through [_headingNotifier]: a compass tick rebuilds the
+  // arrow, not the section (repaint containment, S24-D).
   Widget _poiSection(DashboardVm vm, CityVariant variant) {
     final hit = _nearestPoi!;
-    return hit.isRef
-        ? ReferenceSection(hit: hit, vm: vm, actions: _actions, variant: variant)
-        : CitySection(hit: hit, vm: vm, actions: _actions, variant: variant);
+    _headingNotifier.value = vm.heading; // a descendant listener: allowed during build
+    final inZone = InZoneService.instance.summary;
+    return _poiMemo.get(
+      [hit, variant, vm.dayMode, vm.speedUnit, vm.poiColor, vm.poiSubColor, vm.position, inZone],
+      () => RepaintBoundary(
+        child: hit.isRef
+            ? ReferenceSection(
+                hit: hit, vm: vm, actions: _actions, variant: variant,
+                inZone: inZone, onTapPinnedZone: _showPinnedZone, headingListenable: _headingNotifier)
+            : CitySection(
+                hit: hit, vm: vm, actions: _actions, variant: variant,
+                inZone: inZone, onTapPinnedZone: _showPinnedZone, headingListenable: _headingNotifier),
+      ),
+    );
   }
 
   void _showPoiDetails(PoiHit hit) {

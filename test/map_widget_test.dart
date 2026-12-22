@@ -15,6 +15,8 @@ import 'package:qth_dashboard/map/poi_activation.dart';
 import 'package:qth_dashboard/map/poi_layer.dart';
 import 'package:qth_dashboard/map/poi_source.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/map/tile_cache/cached_tile_provider.dart';
+import 'package:qth_dashboard/map/tile_cache/tile_cache_io.dart';
 import 'package:qth_dashboard/models/activation_log.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_hit.dart';
@@ -471,7 +473,8 @@ void main() {
 
     await pumpMap(tester, map(a, true));
     final p1 = layer().tileProvider;
-    expect(p1, isA<NetworkTileProvider>());
+    // Native (incl. tests): the persistent LRU tile cache; web: NetworkTileProvider.
+    expect(p1, isA<CachedTileProvider>());
     expect(layer().tileBounds, LatLngBounds(const LatLng(-50, -60), const LatLng(-49, -59)));
 
     // GPS-like rebuilds and a night toggle keep the same provider (no new HTTP client).
@@ -491,6 +494,11 @@ void main() {
     expect(identical(layer().tileProvider, p1), isFalse);
     expect(tester.widget<ColorFiltered>(find.byType(ColorFiltered)).colorFilter, nightTileFilter(photo: true));
     expect(tester.takeException(), isNull);
+    // Each provider holds the tile cache while its layer lives; none is left open.
+    expect(TileCache.instance.refs, 1);
+    await tester.pumpWidget(const SizedBox());
+    expect(TileCache.instance.refs, 0);
+    expect(TileCache.instance.spawnCount, 0, reason: 'no tile requested → no worker');
   });
 
   testWidgets('attribution: above the system bar inset; tappable only with onAttributionTap (O4/U4)',

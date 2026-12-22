@@ -30,6 +30,18 @@ class SensorLifecycle {
 
   static const _tick = Duration(seconds: 1);
 
+  /// Whether a GPS stream asks geolocator for MSL altitude (`useMSLAltitude`).
+  /// On Android that registers an NMEA listener whose sentences (~1/s) are
+  /// parsed on the main thread for the life of the stream. MSL altitude is
+  /// only SHOWN (dashboard altitude, the summit Δ estimate) while the screen is
+  /// on, so only the foreground stream asks for it; the screen-off background
+  /// stream (GPS-on-lock, anchor, overlay) does not. Fix delivery is the same
+  /// either way, so the anchor's liveness-based GPS-loss detection is
+  /// unaffected. (A finer rule — MSL only near a summit — was rejected: the
+  /// dashboard altitude would then switch between ellipsoid and MSL heights,
+  /// 30-50 m apart in Central Europe.)
+  static bool useMslAltitude({required bool background}) => !background;
+
   // Foreground-service notification for background (screen-off) GPS — required by
   // Android API 26+ to keep location updates flowing while the app is backgrounded.
   static const _bgNotif = ForegroundNotificationConfig(

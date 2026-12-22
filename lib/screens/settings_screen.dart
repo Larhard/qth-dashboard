@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../config/ref_sources.dart';
+import '../map/tile_cache/tile_cache_settings_tile.dart';
 import '../models/poi_category.dart';
 import '../refdata/bandplan.dart' show BandplanConfig;
 import '../services/bandplan_service.dart';
@@ -14,6 +15,7 @@ import '../theme/palette.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/activation_transfer_section.dart';
 import '../widgets/bandplan_screen.dart';
+import '../widgets/in_zone_badge.dart' show InZoneAlertSwitchTile;
 import '../widgets/playground_data_tile.dart';
 import '../widgets/program_guide_screen.dart';
 import 'offline_maps_screen.dart';
@@ -27,7 +29,8 @@ import 'offline_maps_screen.dart';
 /// • Reference data — re-download amateur-radio reference lists from the
 ///   programs' official sources, and update the playground data from the
 ///   offline-map catalogue ([PlaygroundDataTile]); network only on a tap.
-/// • Offline maps — entry to [OfflineMapsScreen] (installed maps, downloads, import).
+/// • Offline maps — entry to [OfflineMapsScreen] (installed maps, downloads, import),
+///   and the online map cache's size / usage / clear ([OnlineTileCacheTile]).
 /// • Programs — the program guides (activator / chaser checklists, read-only
 ///   here; [ProgramListScreen]).
 /// • Bandplan — the band-plan reference and its settings (region, licence,
@@ -272,6 +275,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ],
           _section('Amateur radio — on the air'),
           ...ham.map(_categoryTile),
+          // In-zone entry alert (S24; default off).
+          InZoneAlertSwitchTile(dayMode: widget.dayMode),
           Divider(color: _pal.divider, height: 32),
           _section('Programs',
               'Checklists per program: what to prepare, do on site, prove and send afterwards, '
@@ -337,6 +342,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
               'catalogue, a link or the Polish aerial photo (network only when you tap Download), '
               'or import a file from the phone.'),
           _offlineMapTile(),
+          OnlineTileCacheTile(dayMode: widget.dayMode),
           Divider(color: _pal.divider, height: 32),
           _section('Activations',
               'Dates you activated references (shown on the map and in the Nearby list). '
