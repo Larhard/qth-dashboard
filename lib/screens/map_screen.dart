@@ -163,7 +163,15 @@ class ServicePoiData implements MapPoiData {
   @override
   Future<PoiSource?> load(PoiCategory c) async {
     final now = sourceNow(c);
-    if (now != null || !c.hasRefTable) return now;
+    if (now != null) return now;
+    // A city/port list loads lazily (in the background) since the audit:
+    // opened right after start, the map must wait for it, not miss the layer.
+    final mode = PoiService.cityModeOf(c);
+    if (mode != null) {
+      await CityService.instance.ensureMode(mode);
+      return sourceNow(c);
+    }
+    if (!c.hasRefTable) return null;
     final t = await ReferenceService.instance.load(c);
     return t == null ? null : RefPoiSource(c, t);
   }
