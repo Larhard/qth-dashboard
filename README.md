@@ -168,7 +168,7 @@ planning across many POIs at once.
 - **Layers** (top-right button): offline basemap · installed **offline map
   file** · **OpenStreetMap**, **OpenTopoMap** and **Poland – aerial photo
   (GUGiK)** as online layers when connected. Online tiles are loaded only for
-  the view on screen, cached briefly per HTTP headers (capped), never prefetched or downloaded in bulk. The basemap stays underneath, so a lost
+  the view on screen, cached (size-capped) and refreshed per HTTP headers; never downloaded in bulk — only the lower-zoom tiles of what you viewed are fetched, a few per second. The basemap stays underneath, so a lost
   connection never leaves an empty map. Attribution is always visible.
 - **Several POI categories at once** (cities, ports, every ham program),
   clustered only where dense; one painter draws them all, so 100 000+ POIs
@@ -646,7 +646,7 @@ The core navigation features work with only the first three permissions. The
 anchor alarm and floating overlay request the additional ones when enabled.
 The app is fully usable **offline**. It uses the network only when connected
 and only for what you choose: the online map layers you select (tiles for the
-view on screen, cached briefly per HTTP headers (capped), never prefetched or downloaded in bulk), the reference-list *Update*, and offline-map
+view on screen, cached (size-capped) and refreshed per HTTP headers; never downloaded in bulk — only the lower-zoom tiles of what you viewed are fetched, a few per second), the reference-list *Update*, and offline-map
 catalogue and downloads you tap. Nothing is fetched in the background and no
 data is sent anywhere. Waypoints and activations stay on the device.
 

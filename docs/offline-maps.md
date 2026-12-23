@@ -326,7 +326,7 @@ metadata) is shown on the map.
 The same layer menu also offers **online** layers (OpenStreetMap,
 OpenTopoMap, Poland aerial photo). They are loaded only while you look at
 the map and only when the phone is connected — only the tiles in view,
-cached briefly per HTTP headers (capped), never prefetched or downloaded in bulk. They are not an offline map: use Offline maps for that. The built-in basemap is always drawn underneath, so the map
+cached (size-capped) and refreshed per HTTP headers; never downloaded in bulk — only the lower-zoom tiles of what you viewed are fetched, a few per second. They are not an offline map: use Offline maps for that. The built-in basemap is always drawn underneath, so the map
 stays usable without network.
 
 ## 7. Sizes and times (measured)
@@ -387,7 +387,7 @@ They are copied into every file's metadata and into the catalogue.
 The PC tooling never fetches tiles from `tile.openstreetmap.org`, OpenTopoMap
 or commercial providers. Everything is rendered from raw open data. (The app
 shows OSM and OpenTopoMap tiles only as online layers while the map is viewed,
-cached briefly per HTTP headers (capped), never prefetched or downloaded in bulk.)
+cached (size-capped) and refreshed per HTTP headers; never downloaded in bulk — only the lower-zoom tiles of what you viewed are fetched, a few per second.)
 
 The in-app aerial photo download (section 6) uses the GUGiK orthophoto WMTS,
 whose access constraints are "brak ograniczeń" (none). The Geoportal

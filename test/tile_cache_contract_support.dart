@@ -7,6 +7,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/tile_cache/web_tile_cache.dart';
 
 class _Rec {
@@ -238,6 +239,48 @@ void tileCacheContract(String label,
       expect(fb.children[(1, 1)]!.bytes, blob(2, 8));
       expect((await c.backend.fallback(k(6, 10, 13), 1)).ancestor, isNull, reason: 'beyond the levels asked');
       expect((await c.backend.fallback(k(6, 40, 40), 4)).isEmpty, isTrue);
+      c.backend.release();
+    });
+
+    test('fallback: the highest cached zoom wins (z15 missing, z12 + z9 cached → z12), down to z0', () async {
+      final c = await open();
+      c.backend.acquire();
+      const far = 4102444800000; // 2100: fresh
+      TileKey up(int d) => k(15 - d, 17000 >> d, 11000 >> d);
+      c.backend.put(up(3), staleAtMs: far, bytes: blob(2, 12));
+      c.backend.put(up(6), staleAtMs: far, bytes: blob(2, 9));
+      c.backend.put(up(15), staleAtMs: far, bytes: blob(2, 0));
+      await c.settle();
+      var fb = await c.backend.fallback(k(15, 17000, 11000), TileCacheTuning.ancestorLevels);
+      expect(fb.dz, 3);
+      expect(fb.ancestor!.bytes, blob(2, 12));
+      // A neighbour in another z12 tile but the same z9 one: z9.
+      fb = await c.backend.fallback(k(15, 17000 + 8, 11000), TileCacheTuning.ancestorLevels);
+      expect(fb.dz, 6);
+      expect(fb.ancestor!.bytes, blob(2, 9));
+      // Far away: only z0 has it.
+      fb = await c.backend.fallback(k(15, 1, 1), TileCacheTuning.ancestorLevels);
+      expect(fb.dz, 15);
+      c.backend.release();
+    });
+
+    test('LRU: an ancestor is evicted after the descendants that use it', () async {
+      final c = await open();
+      await c.admin.setCap(5000);
+      c.backend.acquire();
+      c.backend.put(k(9, 0, 0), staleAtMs: 1, bytes: blob(100)); // the oldest write…
+      await c.settle();
+      await tick();
+      c.backend.put(k(10, 1, 1), staleAtMs: 1, bytes: blob(1000)); // …but its child marks it used
+      await c.settle();
+      await tick();
+      for (var i = 0; i < 4; i++) {
+        c.backend.put(k(14, 100 + i, 0), staleAtMs: 1, bytes: blob(1000));
+        await c.settle();
+        await tick();
+      } // 5100 > 5000 → down to ≤ 4500: one tile goes
+      expect(await c.backend.staleAt(k(10, 1, 1)), isNull, reason: 'the least recently used deep tile');
+      expect(await c.backend.staleAt(k(9, 0, 0)), isNotNull, reason: 'its ancestor stays');
       c.backend.release();
     });
 

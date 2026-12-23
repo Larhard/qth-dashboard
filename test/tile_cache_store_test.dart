@@ -59,6 +59,7 @@ void main() {
     s.put(k(4, 4, 4), staleAtMs: 1, bytes: blob(1));
     s.put(k(3, 2, 2), staleAtMs: 1, bytes: blob(1));
     s.put(k(2, 1, 1), staleAtMs: 1, bytes: blob(1)); // 3 levels up: not marked
+    s.flushAccess(); // the ancestor marks of the puts
     now = 5000;
     s.get(k(5, 8, 8));
     expect(s.pendingAccessCount, 3);
@@ -66,8 +67,8 @@ void main() {
     s.flushAccess();
     expect(s.pendingAccessCount, 0);
     expect(s.debugLastAccess(k(5, 8, 8)), 5000);
-    expect(s.debugLastAccess(k(4, 4, 4)), 5000);
-    expect(s.debugLastAccess(k(3, 2, 2)), 5000);
+    expect(s.debugLastAccess(k(4, 4, 4)), 5001, reason: 'an ancestor counts as used just after the child');
+    expect(s.debugLastAccess(k(3, 2, 2)), 5002);
     expect(s.debugLastAccess(k(2, 1, 1)), 1000);
     s.close();
   });

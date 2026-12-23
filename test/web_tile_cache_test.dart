@@ -58,10 +58,11 @@ void main() {
         await c.get(k(10, 8, 8));
       }
       expect(store.touchTransactions, 0, reason: 'nothing written per read');
-      expect(c.pendingAccessCount, 1 + TileCacheTuning.ancestorLevels);
+      expect(c.pendingAccessCount, 1 + 10, reason: 'the tile and every ancestor to z0');
       await Future<void>.delayed(const Duration(milliseconds: 80));
       expect(store.touchTransactions, 1);
-      expect(store.debugAccess('tile.openstreetmap.org/9/4/4'), 5000, reason: 'ancestor marked with its child');
+      expect(store.debugAccess('tile.openstreetmap.org/9/4/4'), 5001,
+          reason: 'ancestor marked with its child, just after it (evicted after it)');
       now = 6000;
       await c.get(k(10, 8, 8));
       c.release();
@@ -210,8 +211,10 @@ void main() {
 
       final before = store.transactions;
       final got = await Future.wait([for (final key in keys) c.fallback(key, TileCacheTuning.ancestorLevels)]);
-      expect(store.transactions - before, 1, reason: '${keys.length} fallbacks, one getMany');
-      expect(c.fallbackBatches, 1);
+      expect(store.transactions - before, 2,
+          reason: '${keys.length} fallbacks: one getMany for the near levels, one for the far ones of the tiles '
+              'that found nothing near');
+      expect(c.fallbackBatches, 2);
       var withAncestor = 0, withKids = 0;
       for (var i = 0; i < keys.length; i++) {
         final want = await oracle(keys[i], TileCacheTuning.ancestorLevels);
@@ -229,7 +232,45 @@ void main() {
       // Fallbacks in separate windows: one transaction each; levels respected.
       expect((await c.fallback(k(12, 400, 800), 1)).ancestor, isNull, reason: 'z10 is 2 levels up');
       expect((await c.fallback(k(1, 0, 0), 4)).isEmpty, isTrue);
-      expect(c.fallbackBatches, 3);
+      expect(c.fallbackBatches, 4);
+    });
+
+    test('fallback: the highest cached zoom wins, down to z0; stale past the limit skipped', () async {
+      final c = make();
+      c.acquire();
+      // z15 tile (x 17000, y 11000) missing; its z12 and z9 ancestors cached.
+      const z15 = (source: 'tile.openstreetmap.org', z: 15, x: 17000, y: 11000);
+      TileKey up(int d) => (source: z15.source, z: 15 - d, x: z15.x >> d, y: z15.y >> d);
+      final fresh = now + const Duration(days: 7).inMilliseconds;
+      c.put(up(3), staleAtMs: fresh, bytes: blob(12));
+      c.put(up(6), staleAtMs: fresh, bytes: blob(9));
+      await c.idle();
+      var fb = await c.fallback(z15, TileCacheTuning.ancestorLevels);
+      expect(fb.dz, 3, reason: 'z12, not z9');
+      expect(fb.ancestor!.bytes.length, 12);
+
+      // Only z9 (beyond the near levels: the second read finds it).
+      store = FakeTileRecordStore();
+      final c2 = make();
+      c2.acquire();
+      c2.put(up(6), staleAtMs: fresh, bytes: blob(9));
+      c2.put(up(15), staleAtMs: fresh, bytes: blob(1)); // z0
+      await c2.idle();
+      fb = await c2.fallback(z15, TileCacheTuning.ancestorLevels);
+      expect(fb.dz, 6);
+      fb = await c2.fallback((source: z15.source, z: 15, x: 1, y: 1), TileCacheTuning.ancestorLevels);
+      expect(fb.dz, 15, reason: 'z0 is still searched');
+
+      // z12 stale for more than OSM's display limit: skipped, z9 used.
+      store = FakeTileRecordStore();
+      final c3 = make();
+      c3.acquire();
+      final limit = TileCacheTuning.staleDisplayLimit['tile.openstreetmap.org']!.inMilliseconds;
+      c3.put(up(3), staleAtMs: now - limit - 1, bytes: blob(12));
+      c3.put(up(6), staleAtMs: fresh, bytes: blob(9));
+      await c3.idle();
+      fb = await c3.fallback(z15, TileCacheTuning.ancestorLevels);
+      expect(fb.dz, 6);
     });
 
     test('audit C: a failed fallback read answers empty for every tile (no throw)', () async {

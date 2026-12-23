@@ -7,6 +7,7 @@ import 'package:flutter_map/flutter_map.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart';
 import 'package:http/testing.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/tile_cache/cached_tile_provider.dart';
 import 'package:qth_dashboard/map/tile_cache/tile_cache_backend.dart';
 
@@ -334,6 +335,183 @@ void main() {
       });
     });
 
+    testWidgets('z15 missing, only z12 and z9 cached: the z12 tile\'s matching 1/8 sub-square, scaled up',
+        (tester) async {
+      await tester.runAsync(() async {
+        // An 8 × 8 grid of distinct colours on the z12 tile.
+        ui.Color cell(int i, int j) => ui.Color.fromARGB(255, i * 32, j * 32, 128);
+        final rec = ui.PictureRecorder();
+        final cv = ui.Canvas(rec);
+        for (var j = 0; j < 8; j++) {
+          for (var i = 0; i < 8; i++) {
+            cv.drawRect(ui.Rect.fromLTWH(i * 32.0, j * 32.0, 32, 32), ui.Paint()..color = cell(i, j));
+          }
+        }
+        final gridImg = await rec.endRecording().toImage(256, 256);
+        final grid = (await gridImg.toByteData(format: ui.ImageByteFormat.png))!.buffer.asUint8List();
+        final nine = await solidPng([red, red, red, red]);
+
+        final b = FakeBackend();
+        const x = 17000 + 5, y = 11000 + 2; // offset (5, 2) within its z12 ancestor's 8 × 8 grid… 
+        const ox = x & 7, oy = y & 7;
+        b.tiles[(source: 't.example', z: 12, x: x >> 3, y: y >> 3)] = StoredTile(bytes: grid, staleAtMs: 0);
+        b.tiles[(source: 't.example', z: 9, x: x >> 6, y: y >> 6)] = StoredTile(bytes: nine, staleAtMs: 0);
+        final p = CachedTileProvider(backend: b, httpClient: MockClient((_) async => throw ClientException('offline')));
+        final info = await load(p, const TileCoordinates(x, y, 15), 'https://t.example/{z}/{x}/{y}.png');
+        expect(await pixel(info.image, 40, 40), cell(ox, oy), reason: 'z12 (closest), not z9');
+        expect(await pixel(info.image, 215, 215), cell(ox, oy), reason: 'one sub-square fills the tile');
+        expect(info.debugLabel, contains('fallback'));
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+      });
+    });
+
+    testWidgets('slow download: the cached ancestor is shown meanwhile, then the downloaded tile', (tester) async {
+      await tester.runAsync(() async {
+        final b = FakeBackend();
+        b.tiles[(source: 't.example', z: 4, x: 1, y: 2)] =
+            StoredTile(bytes: await solidPng([red, green, blue, white]), staleAtMs: 0);
+        final real = await solidPng([blue, blue, blue, blue]);
+        final answer = Completer<void>();
+        final p = CachedTileProvider(
+          backend: b,
+          pendingFallbackDelay: const Duration(milliseconds: 20),
+          httpClient: MockClient((_) async {
+            await answer.future;
+            return Response.bytes(real, 200, headers: fresh);
+          }),
+        );
+        final ip = p.getImageWithCancelLoadingSupport(const TileCoordinates(3, 4, 5),
+            TileLayer(urlTemplate: 'https://t.example/{z}/{x}/{y}.png'), Completer<void>().future);
+        final shown = <ui.Color>[];
+        final got = StreamController<void>();
+        final listener = ImageStreamListener((info, _) async {
+          shown.add(await pixel(info.image, 100, 100));
+          got.add(null);
+        });
+        final stream = ip.resolve(ImageConfiguration.empty)..addListener(listener);
+        final events = StreamIterator(got.stream);
+        expect(await events.moveNext(), isTrue);
+        expect(shown, [green], reason: 'the ancestor\'s quarter while waiting');
+        answer.complete();
+        expect(await events.moveNext(), isTrue);
+        expect(shown, [green, blue], reason: 'then the real tile');
+        stream.removeListener(listener);
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+      });
+    });
+
+    testWidgets('fast download: no stand-in', (tester) async {
+      await tester.runAsync(() async {
+        final b = FakeBackend();
+        b.tiles[(source: 't.example', z: 4, x: 1, y: 2)] =
+            StoredTile(bytes: await solidPng([red, green, blue, white]), staleAtMs: 0);
+        final real = await solidPng([blue, blue, blue, blue]);
+        final p = CachedTileProvider(
+          backend: b,
+          pendingFallbackDelay: const Duration(milliseconds: 200),
+          httpClient: MockClient((_) async => Response.bytes(real, 200, headers: fresh)),
+        );
+        final ip = p.getImageWithCancelLoadingSupport(const TileCoordinates(3, 4, 5),
+            TileLayer(urlTemplate: 'https://t.example/{z}/{x}/{y}.png'), Completer<void>().future);
+        var images = 0;
+        final listener = ImageStreamListener((info, _) => images++);
+        final stream = ip.resolve(ImageConfiguration.empty)..addListener(listener);
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(images, 1);
+        stream.removeListener(listener);
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+      });
+    });
+
+    testWidgets('ancestor fetch: tiles shown from the cache count; fresh ancestors not re-fetched, stale ones are',
+        (tester) async {
+      await tester.runAsync(() async {
+        final tile = await solidPng([red, red, red, red]);
+        final requested = <String>[];
+        final b = FakeBackend();
+        final future = DateTime.now().add(const Duration(days: 3)).millisecondsSinceEpoch;
+        b.tiles[(source: 'g.example', z: 3, x: 1, y: 1)] = StoredTile(bytes: tile, staleAtMs: future); // viewed, fresh
+        b.tiles[(source: 'g.example', z: 2, x: 0, y: 0)] = StoredTile(bytes: tile, staleAtMs: future); // fresh
+        b.tiles[(source: 'g.example', z: 1, x: 0, y: 0)] = StoredTile(bytes: tile, staleAtMs: 1); // stale
+        final p = CachedTileProvider(
+          backend: b,
+          ancestorFetch: true,
+          ancestorInterval: Duration.zero,
+          httpClient: MockClient((req) async {
+            requested.add(req.url.path);
+            return Response.bytes(tile, 200, headers: {'cache-control': 'max-age=86400'});
+          }),
+        );
+        await load(p, const TileCoordinates(1, 1, 3), 'https://g.example/{z}/{x}/{y}.png');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(requested.toSet(), {'/1/0/0.png', '/0/0/0.png'}, reason: 'z1 stale, z0 missing; z3 / z2 fresh');
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+      });
+    });
+
+    testWidgets('ancestor fetch: throttled to the interval between requests', (tester) async {
+      await tester.runAsync(() async {
+        final tile = await solidPng([red, red, red, red]);
+        final b = FakeBackend();
+        final p = CachedTileProvider(
+          backend: b,
+          ancestorFetch: true,
+          ancestorInterval: const Duration(milliseconds: 150),
+          httpClient: MockClient((req) async => Response.bytes(tile, 200, headers: fresh)),
+        );
+        await load(p, const TileCoordinates(8, 8, 6), 'https://th.example/{z}/{x}/{y}.png');
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(p.ancestorRequests, lessThanOrEqualTo(1));
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        expect(p.ancestorRequests, inInclusiveRange(2, 4));
+        await p.dispose(); // cancels the wait; nothing pending afterwards
+        await Future<void>.delayed(const Duration(milliseconds: 400));
+        final after = p.ancestorRequests;
+        expect(after, lessThan(6));
+        PaintingBinding.instance.imageCache.clear();
+      });
+    });
+
+    testWidgets('ancestor fetch: offline pauses it (queue dropped) until a tile downloads again', (tester) async {
+      await tester.runAsync(() async {
+        final tile = await solidPng([red, red, red, red]);
+        var offline = true;
+        final b = FakeBackend();
+        final future = DateTime.now().add(const Duration(days: 3)).millisecondsSinceEpoch;
+        b.tiles[(source: 'off.example', z: 6, x: 8, y: 8)] = StoredTile(bytes: tile, staleAtMs: future);
+        final p = CachedTileProvider(
+          backend: b,
+          ancestorFetch: true,
+          ancestorInterval: Duration.zero,
+          httpClient: MockClient((req) async {
+            if (offline) throw ClientException('offline');
+            return Response.bytes(tile, 200, headers: fresh);
+          }),
+        );
+        await load(p, const TileCoordinates(8, 8, 6), 'https://off.example/{z}/{x}/{y}.png'); // from the cache
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(p.ancestorFetchPaused, isTrue);
+        expect(p.ancestorRequests, lessThanOrEqualTo(2), reason: 'concurrency 2, then the queue is dropped');
+        final before = p.ancestorRequests;
+        b.tiles[(source: 'off.example', z: 6, x: 9, y: 8)] = StoredTile(bytes: tile, staleAtMs: future);
+        await load(p, const TileCoordinates(9, 8, 6), 'https://off.example/{z}/{x}/{y}.png');
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(p.ancestorRequests, before, reason: 'paused: nothing queued');
+
+        offline = false;
+        await load(p, const TileCoordinates(10, 8, 6), 'https://off.example/{z}/{x}/{y}.png'); // downloaded
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(p.ancestorFetchPaused, isFalse);
+        expect(b.tiles.keys.where((k) => k.z < 6).length, 6, reason: 'every ancestor z5..z0 now cached');
+        await p.dispose();
+        PaintingBinding.instance.imageCache.clear();
+      });
+    });
+
     testWidgets('provider: ancestor fetch only where allowed; deduplicated; low priority', (tester) async {
       await tester.runAsync(() async {
         final tile = await solidPng([red, red, red, red]);
@@ -344,25 +522,39 @@ void main() {
             });
 
         final b = FakeBackend();
-        final p = CachedTileProvider(backend: b, httpClient: client(), ancestorFetch: true);
+        final p = CachedTileProvider(
+            backend: b, httpClient: client(), ancestorFetch: true, ancestorInterval: Duration.zero);
         await load(p, const TileCoordinates(8, 8, 6), 'https://g.example/{z}/{x}/{y}.png');
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(p.ancestorRequests, 4, reason: 'z5..z2');
+        expect(p.ancestorRequests, 6, reason: 'z5..z0: every level');
         expect(requested.first, '/6/8/8.png', reason: 'the viewed tile first');
-        expect(requested.toSet(), {'/6/8/8.png', '/5/4/4.png', '/4/2/2.png', '/3/1/1.png', '/2/0/0.png'});
-        expect(b.tiles.length, 5);
+        expect(requested.toSet(),
+            {'/6/8/8.png', '/5/4/4.png', '/4/2/2.png', '/3/1/1.png', '/2/0/0.png', '/1/0/0.png', '/0/0/0.png'});
+        expect(b.tiles.length, 7);
         // A neighbour shares all its ancestors: no new ancestor request.
         await load(p, const TileCoordinates(9, 8, 6), 'https://g.example/{z}/{x}/{y}.png');
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(p.ancestorRequests, 4);
+        expect(p.ancestorRequests, 6);
         await p.dispose();
 
-        // OSM-like host (default rules): view-only, no ancestor requests.
-        final osm = CachedTileProvider(backend: FakeBackend(), httpClient: client());
-        await load(osm, const TileCoordinates(8, 8, 6), 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+        // Default rules (user decision 2026-12-23): every source fetches its
+        // ancestors — OSM, OpenTopoMap and Geoportal.
+        expect(TileCacheTuning.ancestorFetchOsmAndTopo, isTrue);
+        expect(TileCacheTuning.ancestorFetchHosts,
+            {'mapy.geoportal.gov.pl', 'tile.openstreetmap.org', 'tile.opentopomap.org'});
+        for (final host in ['mapy.geoportal.gov.pl', 'tile.openstreetmap.org', 'tile.opentopomap.org']) {
+          final q = CachedTileProvider(backend: FakeBackend(), httpClient: client(), ancestorInterval: Duration.zero);
+          await load(q, const TileCoordinates(8, 8, 6), 'https://$host/{z}/{x}/{y}.png');
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+          expect(q.ancestorRequests, 6, reason: host);
+          await q.dispose();
+        }
+        // A host not in the list (and no override): view-only.
+        final other = CachedTileProvider(backend: FakeBackend(), httpClient: client());
+        await load(other, const TileCoordinates(8, 8, 6), 'https://tiles.example.org/{z}/{x}/{y}.png');
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(osm.ancestorRequests, 0);
-        await osm.dispose();
+        expect(other.ancestorRequests, 0);
+        await other.dispose();
         PaintingBinding.instance.imageCache.clear();
       });
     });

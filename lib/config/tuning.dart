@@ -196,6 +196,15 @@ abstract final class MapTuning {
   static const double routeStrokePx = 2.5;
   static const double anchorStrokePx = 2.0;
 
+  /// Fling after a one-finger drag (phone + web planner; lib/map/qth_map.dart):
+  /// released faster than [flingMinVelocity] (logical px/s) the map glides
+  /// on, decelerating with Android's scroller physics
+  /// (ClampingScrollSimulation, [flingFriction]); the glide distance grows
+  /// with the release speed (capped at [flingMaxVelocity]).
+  static const double flingMinVelocity = 300;
+  static const double flingMaxVelocity = 8000;
+  static const double flingFriction = 0.015;
+
   /// Camera limits.
   static const double minZoom = 1;
   static const double maxZoom = 18;
@@ -548,23 +557,59 @@ abstract final class TileCacheTuning {
     'tile.openstreetmap.org': Duration(days: 365),
   };
 
-  /// Levels of ancestors (lower zooms) that a viewed tile keeps "in use"
-  /// (LRU) and that the missing-tile fallback looks at (a missing tile is
-  /// drawn from the nearest cached ancestor, scaled up).
-  static const int ancestorLevels = 4;
+  /// Levels of ancestors (lower zooms) of a viewed tile that (a) are marked
+  /// "in use" with it (LRU; an ancestor always counts as used a little more
+  /// recently than its descendants, so eviction drops deep tiles before the
+  /// few, valuable low-zoom ones), (b) the missing-tile fallback searches (the
+  /// highest cached zoom wins) and (c) the ancestor fetch fills. At least the
+  /// deepest zoom of any source (≤ 20), i.e. every level down to z0.
+  static const int ancestorLevels = 24;
 
-  /// Ancestor fetch: after a viewed tile is downloaded, its missing ancestors
-  /// (up to [ancestorLevels] up) are fetched at low priority, so zooming out
-  /// of a just-viewed area works offline. ONLY for these hosts: the
-  /// OpenStreetMap tile usage policy forbids "any pre-emptive fetching of tiles
-  /// other than those a user is actively viewing", and OpenTopoMap is a small
-  /// volunteer server — both stay view-only (their zoom-out fallback uses
-  /// tiles the user actually viewed). GUGiK's Geoportal has no access
-  /// restrictions.
-  static const Set<String> ancestorFetchHosts = {'mapy.geoportal.gov.pl'};
+  /// Web: the missing-tile fallback reads the nearest this many ancestor
+  /// levels (and the children) in its first IndexedDB transaction; only the
+  /// tiles that found nothing there read the rest (down to z0) in a second.
+  /// Most misses are served by the first (parents are usually cached), and a
+  /// read of every level would fetch the bytes of ~20 tiles per miss.
+  static const int webFallbackNearLevels = 4;
 
-  /// Ancestor requests in flight at once (per map).
+  /// A viewed tile whose download has not answered within this time is drawn
+  /// from its highest cached ancestor meanwhile (weak signal); the
+  /// downloaded tile replaces it when it arrives. Only tiles with nothing to
+  /// show do this (no timer work otherwise beyond one timer per loading tile).
+  static const Duration pendingFallbackDelay = Duration(milliseconds: 700);
+
+  /// Ancestor fetch for OpenStreetMap's and OpenTopoMap's tile servers — the
+  /// one-line switch. ON by user decision 2026-12-23 ("save lower zoom
+  /// levels in all cases"): only the lower zooms of tiles actually viewed
+  /// (~1 tile per zoom level per viewed area), throttled and only while
+  /// online. The OSM tile usage policy discourages pre-emptive fetching and
+  /// OpenTopoMap is a small volunteer server — set false to make both
+  /// view-only again. No higher-zoom (+N) prefetch for any source.
+  static const bool ancestorFetchOsmAndTopo = true;
+
+  /// Ancestor fetch: every tile shown (downloaded, from the cache, or drawn
+  /// from a cached ancestor) gets its missing or stale ancestors (all levels
+  /// down to z0) fetched and cached at low priority, so zooming OUT of any
+  /// viewed area always works offline. Only for these hosts (and their
+  /// subdomains): GUGiK's Geoportal (no access restrictions); OSM /
+  /// OpenTopoMap per [ancestorFetchOsmAndTopo].
+  static const Set<String> ancestorFetchHosts = {
+    'mapy.geoportal.gov.pl',
+    if (ancestorFetchOsmAndTopo) 'tile.openstreetmap.org',
+    if (ancestorFetchOsmAndTopo) 'tile.opentopomap.org',
+  };
+
+  /// Ancestor requests in flight at once (per map)…
   static const int ancestorFetchConcurrency = 2;
+
+  /// …and at least this long between two of them starting (≤ 4 per second),
+  /// only while no viewed tile is loading.
+  static const Duration ancestorFetchInterval = Duration(milliseconds: 250);
+
+  /// After an ancestor request fails without an answer (offline), ancestor
+  /// fetching pauses until a viewed tile is downloaded again, or this long
+  /// has passed (checked when the next tile is shown; no timer).
+  static const Duration ancestorFetchOfflineRetry = Duration(minutes: 1);
 
   /// Decoded ancestor images kept for the missing-tile fallback (neighbouring
   /// missing tiles usually share an ancestor).

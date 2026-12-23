@@ -20,10 +20,12 @@
 /// the tile rows (whose blobs would make a scan read the whole file).
 ///
 /// Keys: (source, z, x, y) where source is the tile server's host (one URL
-/// template per host in this app). Reading a tile also marks its ancestors
-/// ([TileCacheTuning.ancestorLevels] levels up) as used at the same time, so
-/// eviction never drops the lower-zoom tiles that the zoom-out fallback of a
-/// still-used area needs.
+/// template per host in this app). Reading or storing a tile also marks its
+/// ancestors ([TileCacheTuning.ancestorLevels] levels up: all of them, to z0)
+/// as used — each a millisecond per level MORE recently than the tile — so an
+/// ancestor is never older in the LRU order than any descendant that uses
+/// it: eviction drops deep tiles first and keeps the few low-zoom tiles that
+/// zooming out (and the missing-tile fallback) of a still-used area need.
 library;
 
 import 'dart:typed_data';
@@ -126,10 +128,19 @@ class TileCacheStore {
   static String _k(TileKey k) => '${k.source}|${k.z}|${k.x}|${k.y}';
 
   void _mark(TileKey k, int t) {
-    _pendingAccess[_k(k)] = (k, t);
+    final id = _k(k);
+    final prev = _pendingAccess[id];
+    if (prev == null || prev.$2 < t) _pendingAccess[id] = (k, t);
+    _markAncestors(k, t);
+  }
+
+  void _markAncestors(TileKey k, int t) {
     for (var d = 1; d <= _ancestorLevels && k.z - d >= 0; d++) {
       final a = (source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d);
-      _pendingAccess[_k(a)] = (a, t);
+      final id = _k(a);
+      final at = t + d; // above its descendants in the LRU order
+      final prev = _pendingAccess[id];
+      if (prev == null || prev.$2 < at) _pendingAccess[id] = (a, at);
     }
   }
 
@@ -154,10 +165,16 @@ class TileCacheStore {
     return r.isEmpty ? null : r.first.columnAt(0) as int;
   }
 
-  /// Nearest cached ancestor of [k] at most [levels] up, or null.
+  /// Nearest (highest-zoom) cached ancestor of [k] at most [levels] up that
+  /// may still be shown ([staleTileUsable]), or null. Reads only the stale-at
+  /// column per level and the bytes of the one it picks.
   (int dz, StoredTile tile)? nearestAncestor(TileKey k, int levels) {
+    final now = _now();
     for (var d = 1; d <= levels && k.z - d >= 0; d++) {
-      final t = get((source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d), touch: false);
+      final a = (source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d);
+      final staleAt = this.staleAt(a);
+      if (staleAt == null || !staleTileUsable(k.source, staleAt, now)) continue;
+      final t = get(a, touch: false);
       if (t != null) return (d, t);
     }
     return null;
@@ -194,6 +211,7 @@ class TileCacheStore {
   }) {
     if (_cap <= 0) return;
     final now = _now();
+    if (bytes != null) _markAncestors(k, now);
     _db.execute('BEGIN');
     try {
       _writePendingAccess();

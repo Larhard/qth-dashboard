@@ -59,9 +59,12 @@ Those times are written in one batched transaction:
 - before every eviction,
 - when the last map closes.
 
-A read also marks the tile's ancestors (up to 4 zoom levels up) as used at the
-same time. Eviction therefore never drops the lower-zoom tiles that the
-zoom-out fallback of an area you are still using depends on.
+A read (and storing a downloaded tile) also marks every ancestor of the tile,
+down to z0, as used — each one millisecond per level *more* recently than the
+tile itself. An ancestor is therefore never older in the LRU order than any
+descendant that uses it: eviction drops deep tiles first and keeps the few,
+valuable low-zoom tiles (about one per zoom level per viewed area) that
+zooming out, and the missing-tile fallback, of an area you still use need.
 
 When the total goes over the cap, the least recently used tiles are deleted
 down to 90 % of the cap in one transaction. Changing the cap in Settings trims
@@ -92,6 +95,7 @@ at once.
 | none | 200 + image bytes | new tile (stored) |
 | none | 200 + non-image (e.g. GUGiK's XML exception outside Poland) | not stored → fallback |
 | none | offline / error | fallback drawing |
+| none (or stale) | no answer within `pendingFallbackDelay` (0.7 s) | meanwhile: the stale cached copy if it may be shown, else the fallback drawing; the downloaded tile replaces it when it arrives |
 
 A stale tile is revalidated with `If-None-Match` and `If-Modified-Since`.
 Freshness comes from flutter_map's `CachedMapTileMetadata.fromHttpHeaders`
@@ -102,14 +106,25 @@ gives no freshness information). The User-Agent stays as before:
 **Fallback drawing (missing tile).** Instead of a blank square, the tile is
 drawn from the cache:
 
-1. The nearest cached ancestor (up to 4 levels up) is cropped to the matching
-   sub-square and scaled up.
+1. The nearest — highest-zoom — cached ancestor is searched from z-1 down to
+   z0 (`ancestorLevels`), skipping tiles past the host's `staleDisplayLimit`.
+   Its matching sub-square (1/2^dz of the tile: z15 drawn from z12 uses one
+   of its 8 × 8 squares) is cropped and scaled up.
 2. Any cached children at z+1 are drawn over their quadrants. This covers
    zooming out of an area viewed at a higher zoom.
 
-This work only happens on a miss:
+flutter_map keeps the old zoom's tiles on screen only until a new tile has an
+image; the fallback drawing (or the slow-download stand-in, above) is that
+image, so zooming into an uncached area shows the closest cached zoom rather
+than a blank.
 
-- one SQLite lookup (≤ 8 rows) in the worker;
+This work only happens on a miss (or a download slower than 0.7 s):
+
+- phone: per level one indexed `stale_at` lookup (no bytes) until a usable
+  ancestor, then its bytes and the ≤ 4 children, in the worker isolate;
+- web: one IndexedDB transaction for the misses of a frame (near ancestors,
+  `webFallbackNearLevels` = 4, and children; union of their ids), and a second
+  one only for the tiles that found nothing that near;
 - at most 5 image decodes;
 - one `Picture.toImageSync`.
 
@@ -118,28 +133,47 @@ neighbouring missing tiles usually share an ancestor.
 
 ## Ancestor fetch (lower zooms of what you viewed)
 
-After a viewed tile is downloaded, the provider also fetches its missing
-ancestors (up to 4 levels up), so that zooming out of a just-viewed area works
-offline. The ancestors:
+Every tile that is shown — downloaded, served from the cache, or drawn from a
+cached ancestor — has its ancestors, **all levels down to z0**, fetched and
+cached when they are missing or stale, so zooming OUT of any viewed area
+always works offline (zooming in may still miss). The ancestors:
 
-- are deduplicated per map (siblings share ancestors, so a typical pan adds
-  0–2 requests);
-- are fetched only while no viewed tile is loading, at most 2 at once;
-- are cancelled when the map closes.
+- are about one tile per zoom level per viewed area, deduplicated per map
+  (siblings share ancestors, so a typical pan adds 0–2 requests);
+- are skipped when already cached and fresh (a `staleAt` lookup, no bytes);
+- are fetched at low priority: only while no viewed tile is loading, at most
+  `ancestorFetchConcurrency` (2) at once and `ancestorFetchInterval` (250 ms)
+  apart — at most 4 requests per second;
+- only while online: a request that fails without an answer drops the queue
+  and pauses ancestor fetching until a viewed tile downloads again (or 1 min,
+  checked when the next tile is shown — no timer);
+- are cancelled when the map closes;
+- are kept by the LRU at least as long as the tiles that use them (above).
+
+The same happens in the web planner (IndexedDB backend).
 
 The app has no "unmetered / Wi-Fi" signal (no connectivity plugin), so this
 fetch does not depend on the network type.
 
-**Only for GUGiK** (`TileCacheTuning.ancestorFetchHosts`):
+**Per source** (`TileCacheTuning.ancestorFetchHosts`, subdomains included):
 
-- The [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/)
-  forbids "any pre-emptive fetching of tiles other than those a user is
-  actively viewing", including multiple zoom stacks "just in case". Ancestor
-  fetch is pre-emptive, so it stays **off** for `tile.openstreetmap.org`.
-- OpenTopoMap is a small volunteer-run server, so it is treated the same way.
-- For both, the zoom-out fallback uses only tiles the user actually viewed.
-- GUGiK's Geoportal WMTS has no access restrictions ("brak ograniczeń"; see
-  `gugik_tiles.dart`).
+| Source | Ancestor fetch |
+|---|---|
+| GUGiK Geoportal (`mapy.geoportal.gov.pl`) | **on** — the WMTS has no access restrictions ("brak ograniczeń"; see `gugik_tiles.dart`) |
+| OpenStreetMap (`tile.openstreetmap.org`) | **on** — user decision 2026-12-23 |
+| OpenTopoMap (`tile.opentopomap.org`) | **on** — user decision 2026-12-23 |
+
+OSM and OpenTopoMap share one switch, `TileCacheTuning.ancestorFetchOsmAndTopo`
+(true; set false to make both view-only again). The user decided on
+2026-12-23 to "save lower zoom levels in all cases". The
+[OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/)
+discourages "any pre-emptive fetching of tiles other than those a user is
+actively viewing", and OpenTopoMap is a small volunteer-run server, so the
+fetch is kept to the minimum that makes zooming out work: only the lower-zoom
+ancestors of tiles actually viewed (about one tile per zoom level per viewed
+area, shared by neighbours), throttled (≤ 4 requests/s, 2 at once, only while
+no viewed tile loads), only while online, never re-fetched while fresh. There
+is **no higher-zoom (+N) or area prefetch** for any source.
 
 ## OSM tile usage policy
 
@@ -149,8 +183,9 @@ What the cache does to follow the policy:
   "Keep a sufficient local cache" so that repeat views do not download tiles
   again. The cache stores only viewed tiles, honours `Cache-Control`/`Expires`,
   and revalidates with `ETag`/`Last-Modified`.
-- **No bulk downloads:** there is no prefetch for OSM or OpenTopoMap, and no
-  area download.
+- **No bulk downloads:** no area download and no higher-zoom prefetch. The
+  only tiles fetched beyond the view are the lower-zoom ancestors of viewed
+  tiles (user decision 2026-12-23, throttled; see "Ancestor fetch" above).
 
 Open point: the policy also says "Offline use is not permitted on
 tile.openstreetmap.org". Showing a previously viewed, cached tile while the
@@ -182,8 +217,8 @@ passes `DisabledMapCachingProvider`).
 ## Web planner
 
 The planner (`lib/main_planner.dart`) uses the same `CachedTileProvider`, so
-the rules above (fresh / stale / fallback drawing / ancestor fetch for GUGiK
-only / no bulk download) are the same. What differs:
+the rules above (fresh / stale / fallback drawing / ancestor fetch
+(lower zooms) / no bulk download) are the same. What differs:
 
 **Storage: IndexedDB**, database `qth_tile_cache`, in `tile_cache_web.dart`:
 
@@ -210,7 +245,7 @@ transaction. Reads are batched (S29): every tile asked for in the same
 event-loop turn (flutter_map starts all new tiles of a zoom or pan step in one
 synchronous pass) is read in ONE `getMany` transaction. The logic in
 `WebTileCache` is otherwise the phone's: reads only mark
-access times in memory (the tile and 4 ancestor levels), written in one
+access times in memory (the tile and every ancestor level), written in one
 transaction 5 s after the first unwritten read, before every write and when
 the last map closes; over the cap the least recently used tiles are deleted
 down to 90 %, in transactions of 512. Two planner tabs share the database; the

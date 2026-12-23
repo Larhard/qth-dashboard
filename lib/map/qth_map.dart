@@ -7,8 +7,20 @@
 /// Callers inject data: tiles ([MapTiles]), POIs ([PoiSource]) and nav state
 /// ([NavOverlay]); the map never subscribes to GPS itself.
 ///
-/// Battery: no timers and no animations (tiles appear without fade). Layers
-/// rebuild only on camera change (gesture / controller move) or new data.
+/// Battery: no timers; the only animation is the fling glide after a drag
+/// (a ticker that runs only while the map is gliding, ~1–2 s). Tiles appear
+/// without fade. Layers rebuild only on camera change (gesture / controller
+/// move) or new data.
+///
+/// Fling: flutter_map 8's own fling is an overdamped spring towards a target
+/// a FIXED distance away (the screen's shorter side) whatever the release
+/// speed, covering ~2/3 of it in 0.3 s — a fast flick lurched a constant
+/// amount and stopped. It is switched off; [_QthMapState] tracks the release
+/// velocity of a one-finger drag itself and glides with
+/// [ClampingScrollSimulation] (Android's scroller physics: the distance grows
+/// with the release speed, smooth deceleration). The glide stops on the next
+/// touch, on any other camera move (re-centre, search, zoom buttons, wheel)
+/// and when the map goes away.
 ///
 /// Online tiles: one [TileProvider] (one HTTP client) per online source for
 /// the life of the map ([onlineTileProvider]); tiles go through the
@@ -18,6 +30,8 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart' show VelocityTracker;
+import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
@@ -161,7 +175,7 @@ class QthMap extends StatefulWidget {
   State<QthMap> createState() => _QthMapState();
 }
 
-class _QthMapState extends State<QthMap> {
+class _QthMapState extends State<QthMap> with SingleTickerProviderStateMixin {
   MapController? _own;
   final _poiHolder = PoiSceneHolder();
   GlobalKey _tileKey = GlobalKey();
@@ -189,9 +203,123 @@ class _QthMapState extends State<QthMap> {
 
   @override
   void dispose() {
+    _flingTicker?.dispose();
     _own?.dispose();
     super.dispose();
   }
+
+  // ── Fling (see the library comment) ───────────────────────────────────────
+
+  static const _flingId = 'qthFling';
+  final Set<int> _pointers = {};
+  VelocityTracker? _tracker;
+  int? _trackedPointer;
+  bool _multiTouch = false;
+  bool _dragged = false;
+  Ticker? _flingTicker;
+  Simulation? _flingSim;
+  Offset _flingDir = Offset.zero;
+  Offset _flingStart = Offset.zero;
+  double _flingZoom = 0;
+
+  void _onPointerDown(PointerDownEvent e) {
+    _stopFling();
+    if (_pointers.isEmpty) {
+      _multiTouch = false;
+      _dragged = false;
+      _trackedPointer = e.pointer;
+      _tracker = VelocityTracker.withKind(e.kind)..addPosition(e.timeStamp, e.position);
+    } else {
+      _multiTouch = true;
+    }
+    _pointers.add(e.pointer);
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    if (e.pointer == _trackedPointer) _tracker?.addPosition(e.timeStamp, e.position);
+  }
+
+  void _onPointerUp(PointerUpEvent e) {
+    _pointers.remove(e.pointer);
+    if (_pointers.isNotEmpty || e.pointer != _trackedPointer) return;
+    final tracker = _tracker;
+    _tracker = null;
+    _trackedPointer = null;
+    if (tracker == null || _multiTouch || !_dragged) return;
+    tracker.addPosition(e.timeStamp, e.position);
+    final v = tracker.getVelocity().pixelsPerSecond;
+    final speed = v.distance;
+    if (speed < MapTuning.flingMinVelocity) return;
+    _startFling(v / speed, math.min(speed, MapTuning.flingMaxVelocity));
+  }
+
+  void _onPointerCancel(PointerCancelEvent e) {
+    _pointers.remove(e.pointer);
+    if (_pointers.isEmpty) {
+      _tracker = null;
+      _trackedPointer = null;
+    }
+  }
+
+  void _onMapEvent(MapEvent e) {
+    switch (e) {
+      case MapEventMove(source: MapEventSource.onDrag):
+        _dragged = true;
+      case MapEventMove(source: MapEventSource.onMultiFinger):
+        _multiTouch = true;
+      case MapEventMove(source: MapEventSource.mapController, id: _flingId):
+        break; // our own glide step
+      case MapEventWithMove() || MapEventRotate():
+        _stopFling(); // anything else moved the camera
+      default:
+        break;
+    }
+  }
+
+  void _startFling(Offset dir, double speed) {
+    final MapCamera cam;
+    try {
+      cam = _controller.camera;
+    } catch (_) {
+      return;
+    }
+    _flingDir = dir;
+    _flingZoom = cam.zoom;
+    _flingStart = cam.projectAtZoom(cam.center, cam.zoom);
+    _flingSim = ClampingScrollSimulation(position: 0, velocity: speed, friction: MapTuning.flingFriction);
+    final t = _flingTicker ??= createTicker(_onFlingTick);
+    t.stop();
+    t.start();
+  }
+
+  void _onFlingTick(Duration elapsed) {
+    final sim = _flingSim;
+    if (sim == null || !mounted) return _stopFling();
+    final s = elapsed.inMicroseconds / Duration.microsecondsPerSecond;
+    final done = sim.isDone(s);
+    // The content follows the finger: the centre moves the other way.
+    var p = _flingStart - _flingDir * sim.x(s);
+    try {
+      final cam = _controller.camera;
+      final world = cam.crs.scale(_flingZoom);
+      if (cam.crs.replicatesWorldLongitude && world > 0) {
+        p = Offset(p.dx % world, p.dy);
+      }
+      _controller.move(cam.unprojectAtZoom(p, _flingZoom), _flingZoom, id: _flingId);
+    } catch (_) {
+      return _stopFling();
+    }
+    if (done) _stopFling();
+  }
+
+  void _stopFling() {
+    _flingSim = null;
+    if (_flingTicker?.isActive ?? false) _flingTicker!.stop();
+  }
+
+  /// The fling glide is running (tests).
+  @visibleForTesting
+  bool get isFlinging => _flingTicker?.isActive ?? false;
 
   static bool _sameTiles(MapTiles a, MapTiles b) => switch ((a, b)) {
         (NoTiles(), NoTiles()) => true,
@@ -272,7 +400,7 @@ class _QthMapState extends State<QthMap> {
             widget.pinnedZones.any((z) => z.source == ZoneSource.park));
     // No categories shown → no stale scene may answer taps.
     if (widget.poiSources.isEmpty) _poiHolder.scene = null;
-    return FlutterMap(
+    final map = FlutterMap(
       mapController: _controller,
       options: MapOptions(
         initialCenter: widget.initialCenter,
@@ -283,9 +411,11 @@ class _QthMapState extends State<QthMap> {
         // flutter_map draws a grey placeholder grid by default — not pure red.
         backgroundGridOptions: null,
         interactionOptions: InteractionOptions(
-          flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+          // flutter_map's fling is replaced by our own glide (see above).
+          flags: InteractiveFlag.all & ~InteractiveFlag.rotate & ~InteractiveFlag.flingAnimation,
           keyboardOptions: widget.keyboardOptions,
         ),
+        onMapEvent: _onMapEvent,
         onTap: _onTap,
         onLongPress: widget.onLongPress == null ? null : (_, point) => widget.onLongPress!(point),
         onPositionChanged: widget.onPositionChanged,
@@ -315,6 +445,16 @@ class _QthMapState extends State<QthMap> {
         if (attribution.isNotEmpty)
           MapAttribution(text: attribution, dayMode: widget.dayMode, onTap: widget.onAttributionTap),
       ],
+    );
+    // A Listener takes no part in the gesture arena: it only watches the
+    // pointers for the release velocity.
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: _onPointerDown,
+      onPointerMove: _onPointerMove,
+      onPointerUp: _onPointerUp,
+      onPointerCancel: _onPointerCancel,
+      child: map,
     );
   }
 }

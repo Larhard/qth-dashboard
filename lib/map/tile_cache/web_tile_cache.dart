@@ -1,6 +1,8 @@
 /// The web planner's persistent LRU tile cache (S27): the same behaviour as
 /// the phone's (`tile_cache_store.dart`) — cap, least-recently-used eviction,
-/// batched read times, ancestors kept with the tiles that use them — over an
+/// batched read times, ancestors kept with the tiles that use them (an
+/// ancestor always counts as used a little more recently than its
+/// descendants, so low zooms are evicted last) — over an
 /// asynchronous record store ([TileRecordStore]; the browser's is IndexedDB,
 /// `tile_cache_web.dart`).
 ///
@@ -264,11 +266,21 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
     }
   }
 
-  void _mark(TileKey k, int t) {
-    _pending[tileRecordId(k)] = t;
+  void _markAt(String id, int t) {
+    final prev = _pending[id];
+    if (prev == null || prev < t) _pending[id] = t;
+  }
+
+  void _markAncestors(TileKey k, int t) {
     for (var d = 1; d <= _ancestorLevels && k.z - d >= 0; d++) {
-      _pending[tileRecordId((source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d))] = t;
+      // A millisecond per level above the tile: never older than it (LRU).
+      _markAt(tileRecordId((source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d)), t + d);
     }
+  }
+
+  void _mark(TileKey k, int t) {
+    _markAt(tileRecordId(k), t);
+    _markAncestors(k, t);
     _flushTimer ??= Timer(_flushDelay, () {
       _flushTimer = null;
       flush();
@@ -357,12 +369,15 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
 
   static const _quads = [(0, 0), (1, 0), (0, 1), (1, 1)];
 
-  /// The nearest cached ancestor (up to [levels] up) and the cached children
-  /// of a missing tile. Asked for one by one (each after its request failed),
+  /// The nearest (highest-zoom) cached ancestor that may still be shown
+  /// ([staleTileUsable]; up to [levels] up) and the cached children of a
+  /// missing tile. Asked for one by one (each after its request failed),
   /// answered together: every fallback asked for within [_fallbackWindow]
-  /// is read in ONE transaction over the union of their ancestor and child
-  /// ids (neighbours share most ancestors). Was one transaction per missing
-  /// tile — ~50 per zoom step offline.
+  /// is read in ONE transaction over the union of their near ancestor
+  /// ([TileCacheTuning.webFallbackNearLevels]) and child ids (neighbours
+  /// share most ancestors); only tiles with no usable near ancestor read the
+  /// farther levels (down to z0) in a second one. Was one transaction per
+  /// missing tile — ~50 per zoom step offline.
   @override
   Future<TileFallback> fallback(TileKey key, int levels) {
     if (_refs == 0) return Future.value(const TileFallback());
@@ -381,67 +396,86 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
   Future<void> _fallbackBatch() async {
     final batch = List.of(_fallbacks);
     _fallbacks.clear();
-    final index = <String, int>{};
-    final ids = <String>[];
-    int at(TileKey k) {
-      final id = tileRecordId(k);
-      return index.putIfAbsent(id, () {
-        ids.add(id);
-        return ids.length - 1;
-      });
+    final near = TileCacheTuning.webFallbackNearLevels;
+    final kids = <List<String>>[
+      for (final (key, _, _) in batch)
+        [for (final (dx, dy) in _quads) tileRecordId((source: key.source, z: key.z + 1, x: key.x * 2 + dx, y: key.y * 2 + dy))],
+    ];
+    List<String> ups(TileKey key, int from, int to) => [
+          for (var d = from; d <= to && key.z - d >= 0; d++)
+            tileRecordId((source: key.source, z: key.z - d, x: key.x >> d, y: key.y >> d)),
+        ];
+    // Pass 1: near ancestors + children of every tile.
+    final first = await _readUnion([
+      for (var i = 0; i < batch.length; i++) [...ups(batch[i].$1, 1, math.min(near, batch[i].$2)), ...kids[i]],
+    ]);
+    if (first == null) {
+      for (final (_, _, c) in batch) {
+        c.complete(const TileFallback());
+      }
+      return;
+    }
+    final now = _now();
+    final found = List<(int, StoredTile)?>.filled(batch.length, null);
+    (int, StoredTile)? pick(TileKey key, int from, List<String> ids, Map<String, StoredTile> got) {
+      for (var j = 0; j < ids.length; j++) {
+        final t = got[ids[j]];
+        if (t != null && staleTileUsable(key.source, t.staleAtMs, now)) return (from + j, t);
+      }
+      return null;
     }
 
-    final plans = [
-      for (final (key, levels, _) in batch)
-        (
-          up: [
-            for (var d = 1; d <= levels && key.z - d >= 0; d++)
-              at((source: key.source, z: key.z - d, x: key.x >> d, y: key.y >> d)),
-          ],
-          kids: [
-            for (final (dx, dy) in _quads) at((source: key.source, z: key.z + 1, x: key.x * 2 + dx, y: key.y * 2 + dy)),
-          ],
-        ),
-    ];
-    List<StoredTile?>? got;
-    try {
-      final s = await _open();
-      if (s != null) {
-        fallbackBatches++;
-        got = await s.getMany(ids);
-      }
-    } catch (e) {
-      _failed(e);
-    }
+    final far = <int>[];
     for (var i = 0; i < batch.length; i++) {
-      final c = batch[i].$3;
-      final g = got;
-      if (g == null) {
-        c.complete(const TileFallback());
-        continue;
-      }
-      final p = plans[i];
-      var dz = 0;
-      StoredTile? ancestor;
-      for (var j = 0; j < p.up.length; j++) {
-        if (g[p.up[j]] case final StoredTile t) {
-          dz = j + 1;
-          ancestor = t;
-          break;
+      final (key, levels, _) = batch[i];
+      found[i] = pick(key, 1, ups(key, 1, math.min(near, levels)), first);
+      if (found[i] == null && levels > near && key.z > near) far.add(i);
+    }
+    // Pass 2 (rare): the farther ancestors of the tiles that found none.
+    if (far.isNotEmpty) {
+      final second = await _readUnion([for (final i in far) ups(batch[i].$1, near + 1, batch[i].$2)]);
+      if (second != null) {
+        for (final i in far) {
+          final (key, levels, _) = batch[i];
+          found[i] = pick(key, near + 1, ups(key, near + 1, levels), second);
         }
       }
+    }
+    for (var i = 0; i < batch.length; i++) {
       final children = <(int, int), StoredTile>{
         for (var q = 0; q < _quads.length; q++)
-          if (g[p.kids[q]] case final StoredTile t) _quads[q]: t,
+          if (first[kids[i][q]] case final StoredTile t) _quads[q]: t,
       };
-      c.complete(TileFallback(dz: dz, ancestor: ancestor, children: children));
+      final a = found[i];
+      batch[i].$3.complete(TileFallback(dz: a?.$1 ?? 0, ancestor: a?.$2, children: children));
+    }
+  }
+
+  /// Reads the union of [idLists] in one transaction (id → tile, present
+  /// ones only); null when the store is unavailable.
+  Future<Map<String, StoredTile>?> _readUnion(List<List<String>> idLists) async {
+    final ids = <String>{for (final l in idLists) ...l}.toList();
+    try {
+      final s = await _open();
+      if (s == null) return null;
+      fallbackBatches++;
+      final got = ids.isEmpty ? const <StoredTile?>[] : await s.getMany(ids);
+      return {
+        for (var i = 0; i < ids.length; i++)
+          if (got[i] case final StoredTile t) ids[i]: t,
+      };
+    } catch (e) {
+      _failed(e);
+      return null;
     }
   }
 
   @override
   void put(TileKey key, {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes}) {
     if (_refs == 0) return;
-    _track(_put(key, _now(), staleAtMs, lastModifiedMs, etag, bytes));
+    final now = _now();
+    if (bytes != null) _markAncestors(key, now); // written with the tile
+    _track(_put(key, now, staleAtMs, lastModifiedMs, etag, bytes));
   }
 
   Future<void> _put(TileKey key, int now, int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes) async {

@@ -10,10 +10,12 @@
 ///   [TileCacheTuning.revalidateTimeout] → the stale tile is shown, quietly;
 /// • not cached → downloaded and stored (only bytes that look like an image).
 /// A tile that cannot be had at all is drawn from the cache
-/// ([renderFallbackImage]): the nearest cached ancestor (up to
-/// [TileCacheTuning.ancestorLevels] up) cropped and scaled, with any cached
-/// children at z+1 drawn over it — so zooming in or out of a viewed area
-/// offline shows the map, not blanks.
+/// ([renderFallbackImage]): the nearest (highest-zoom) cached ancestor that
+/// may still be shown — searched from z-1 down to z0 — cropped and scaled,
+/// with any cached children at z+1 drawn over it, so zooming in or out of a
+/// viewed area offline shows the map, not blanks. A download that has not
+/// answered within [TileCacheTuning.pendingFallbackDelay] shows the same
+/// drawing meanwhile (weak signal); the real tile replaces it on arrival.
 ///
 /// Web differences (the backend says so): stale tiles are re-fetched with a
 /// plain GET (no conditional headers, which would need a CORS preflight; the
@@ -21,11 +23,16 @@
 /// [TileCacheBackend.cachesHost] go through the cache — others load straight
 /// from the network, as without a cache.
 ///
-/// Ancestor fetch ([TileCacheTuning.ancestorFetchHosts] only): after a viewed
-/// tile is downloaded, its missing ancestors are fetched at low priority (only
-/// while no viewed tile is loading, at most
-/// [TileCacheTuning.ancestorFetchConcurrency] at once, deduplicated, cancelled
-/// when the map closes).
+/// Ancestor fetch ([TileCacheTuning.ancestorFetchHosts] only): every tile
+/// shown — downloaded, from the cache, or drawn from a cached ancestor — has
+/// its ancestors (all levels to z0) that are missing or stale fetched and
+/// cached at low priority, so zooming out of any viewed area works offline:
+/// only while no viewed tile is loading, at most
+/// [TileCacheTuning.ancestorFetchConcurrency] at once and
+/// [TileCacheTuning.ancestorFetchInterval] apart, deduplicated per map,
+/// paused after a request fails without an answer (offline) until a viewed
+/// tile downloads again (or [TileCacheTuning.ancestorFetchOfflineRetry]),
+/// cancelled when the map closes.
 library;
 
 import 'dart:async';
@@ -250,12 +257,24 @@ class CachedTileProvider extends TileProvider {
   final Client _client;
   final bool _ownClient;
 
-  /// Fetch missing ancestors of downloaded tiles; null = by host
+  /// Fetch missing ancestors of shown tiles; null = by host
   /// ([TileCacheTuning.ancestorFetchHosts]).
   final bool? ancestorFetch;
 
-  CachedTileProvider({required this.backend, Client? httpClient, this.ancestorFetch, super.headers})
-      : _client = httpClient ?? RetryClient(Client()),
+  /// Minimum time between two ancestor requests starting.
+  final Duration ancestorInterval;
+
+  /// See [TileCacheTuning.pendingFallbackDelay].
+  final Duration pendingFallbackDelay;
+
+  CachedTileProvider({
+    required this.backend,
+    Client? httpClient,
+    this.ancestorFetch,
+    this.ancestorInterval = TileCacheTuning.ancestorFetchInterval,
+    this.pendingFallbackDelay = TileCacheTuning.pendingFallbackDelay,
+    super.headers,
+  })  : _client = httpClient ?? RetryClient(Client()),
         _ownClient = httpClient == null {
     backend.acquire();
   }
@@ -271,10 +290,22 @@ class CachedTileProvider extends TileProvider {
   int _ancestorActive = 0;
   final _ancestorQueue = Queue<(TileKey, String)>();
   final _ancestorSeen = <String>{};
+  int _lastAncestorRequestMs = 0;
+
+  /// Slow-download stand-in timers of loading tiles (cancelled on dispose).
+  final _interimTimers = <Timer>{};
+  Timer? _ancestorWait;
+
+  /// Paused (offline) until this time (ms), or a viewed tile downloads.
+  int _ancestorPausedUntilMs = 0;
 
   /// Ancestor requests made (tests).
   @visibleForTesting
   int ancestorRequests = 0;
+
+  /// Ancestor fetching is paused after a failed request (tests).
+  @visibleForTesting
+  bool get ancestorFetchPaused => _ancestorPausedUntilMs > DateTime.now().millisecondsSinceEpoch;
 
   @override
   bool get supportsCancelLoading => true;
@@ -294,18 +325,31 @@ class CachedTileProvider extends TileProvider {
     );
   }
 
-  bool _fetchAncestorsFor(String host) =>
-      backend.cachesHost(host) && (ancestorFetch ?? TileCacheTuning.ancestorFetchHosts.contains(host));
+  bool _fetchAncestorsFor(String host) {
+    if (!backend.cachesHost(host)) return false;
+    if (ancestorFetch case final on?) return on;
+    final h = host.toLowerCase();
+    for (final a in TileCacheTuning.ancestorFetchHosts) {
+      if (h == a || h.endsWith('.$a')) return true;
+    }
+    return false;
+  }
 
   /// The cache for tiles of [host], or a network-only stand-in.
   TileCacheBackend _backendFor(String host) => backend.cachesHost(host) ? backend : const _NoCache();
 
+  /// A viewed tile was downloaded: the network is there.
+  void _online() => _ancestorPausedUntilMs = 0;
+
+  /// Queues the ancestors of a shown tile [k] (all levels to z0). Each is
+  /// queued once per map; a tile whose parent was already queued queues
+  /// nothing (its other ancestors went with that parent).
   void _queueAncestors(TileKey k, String Function(TileKey) urlFor) {
     if (_disposed || !_fetchAncestorsFor(k.source)) return;
+    if (_ancestorPausedUntilMs > DateTime.now().millisecondsSinceEpoch) return;
     for (var d = 1; d <= TileCacheTuning.ancestorLevels && k.z - d >= 0; d++) {
       final a = (source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d);
-      final id = '${a.z}/${a.x}/${a.y}';
-      if (!_ancestorSeen.add(id)) break; // its own ancestors were queued with it
+      if (!_ancestorSeen.add('${a.source}/${a.z}/${a.x}/${a.y}')) break; // its own ancestors were queued with it
       _ancestorQueue.add((a, urlFor(a)));
     }
     if (_ancestorSeen.length > 4096) _ancestorSeen.clear();
@@ -315,20 +359,43 @@ class CachedTileProvider extends TileProvider {
   void _pumpAncestors() {
     while (!_disposed &&
         _visibleLoading == 0 &&
+        _ancestorWait == null &&
         _ancestorActive < TileCacheTuning.ancestorFetchConcurrency &&
         _ancestorQueue.isNotEmpty) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final wait = _lastAncestorRequestMs + ancestorInterval.inMilliseconds - now;
+      if (wait > 0) {
+        // One-shot, only while ancestors are queued.
+        _ancestorWait = Timer(Duration(milliseconds: wait), () {
+          _ancestorWait = null;
+          _pumpAncestors();
+        });
+        return;
+      }
+      // The slot is taken now (so concurrent starts respect the interval) and
+      // given back if the ancestor turns out fresh (no request made).
+      final prev = _lastAncestorRequestMs;
+      _lastAncestorRequestMs = now;
       final (k, url) = _ancestorQueue.removeFirst();
       _ancestorActive++;
-      _fetchAncestor(k, url).whenComplete(() {
+      _fetchAncestor(k, url, () {
+        if (_lastAncestorRequestMs == now) _lastAncestorRequestMs = prev;
+      }).whenComplete(() {
         _ancestorActive--;
         _pumpAncestors();
       });
     }
   }
 
-  Future<void> _fetchAncestor(TileKey k, String url) async {
+  /// Fetches one ancestor unless it is cached and fresh. A failure without
+  /// an answer (offline) pauses ancestor fetching and drops the queue.
+  Future<void> _fetchAncestor(TileKey k, String url, void Function() noRequest) async {
     try {
-      if (await backend.staleAt(k) != null || _disposed) return; // cached (fresh or not)
+      final staleAt = await backend.staleAt(k);
+      if (_disposed || (staleAt != null && staleAt > DateTime.now().millisecondsSinceEpoch)) {
+        noRequest(); // the throttle counts requests only
+        return;
+      }
       ancestorRequests++;
       final req = AbortableRequest('GET', Uri.parse(url), abortTrigger: _closed.future)..headers.addAll(headers);
       final resp = await _client.send(req);
@@ -338,8 +405,15 @@ class CachedTileProvider extends TileProvider {
       if (m != null) {
         backend.put(k, staleAtMs: m.staleAtMs, lastModifiedMs: m.lastModifiedMs, etag: m.etag, bytes: bytes);
       }
+    } on RequestAbortedException {
+      // The map closed.
     } catch (_) {
-      // Best effort: offline, aborted on close, …
+      // Offline, DNS failure, connection reset, …: stop until back online.
+      if (_disposed) return;
+      _ancestorPausedUntilMs =
+          DateTime.now().millisecondsSinceEpoch + TileCacheTuning.ancestorFetchOfflineRetry.inMilliseconds;
+      _ancestorQueue.clear();
+      _ancestorSeen.clear();
     }
   }
 
@@ -372,6 +446,12 @@ class CachedTileProvider extends TileProvider {
     if (!_disposed) {
       _disposed = true;
       _ancestorQueue.clear();
+      _ancestorWait?.cancel();
+      _ancestorWait = null;
+      for (final t in _interimTimers) {
+        t.cancel();
+      }
+      _interimTimers.clear();
       _closed.complete();
       for (final i in _images.values) {
         i.dispose();
@@ -390,17 +470,24 @@ class CachedTileProvider extends TileProvider {
 /// [OneFrameImageStreamCompleter] then throws "Stream has been disposed" from
 /// setImage (an uncaught StateError per dropped tile).  Here the late image
 /// is released instead and a late error is dropped.
+///
+/// [showInterim] shows a stand-in image (a cached ancestor while the
+/// download is slow) until the final one arrives; flutter_map's tile keeps
+/// listening and shows each image it gets.
 class TileImageStreamCompleter extends ImageStreamCompleter {
   bool _gone = false;
+  bool _final = false;
 
   TileImageStreamCompleter(Future<ImageInfo> image, {InformationCollector? informationCollector}) {
     image.then<void>((info) {
+      _final = true;
       if (_gone) {
         info.dispose();
         return;
       }
       setImage(info);
     }, onError: (Object error, StackTrace stack) {
+      _final = true;
       if (_gone) return;
       reportError(
         context: ErrorDescription('resolving a map tile'),
@@ -410,6 +497,18 @@ class TileImageStreamCompleter extends ImageStreamCompleter {
         silent: true,
       );
     });
+  }
+
+  /// Whether a stand-in may still be shown (not disposed, no final image).
+  bool get wantsInterim => !_gone && !_final;
+
+  /// Shows [info] until the final image (or error) arrives; takes ownership.
+  void showInterim(ImageInfo info) {
+    if (!wantsInterim) {
+      info.dispose();
+      return;
+    }
+    setImage(info);
   }
 
   @override
@@ -442,23 +541,68 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
   Future<CachedTileImageProvider> obtainKey(ImageConfiguration configuration) => SynchronousFuture(this);
 
   @override
-  ImageStreamCompleter loadImage(CachedTileImageProvider key, ImageDecoderCallback decode) =>
-      TileImageStreamCompleter(_load(), informationCollector: () => [DiagnosticsProperty('URL', url)]);
+  ImageStreamCompleter loadImage(CachedTileImageProvider key, ImageDecoderCallback decode) {
+    final sink = Completer<TileImageStreamCompleter>();
+    final c = TileImageStreamCompleter(_load(sink.future), informationCollector: () => [DiagnosticsProperty('URL', url)]);
+    sink.complete(c);
+    return c;
+  }
 
   void _evict() => scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
 
-  Future<ImageInfo> _load() async {
+  /// While the download is slow: the stale cached copy of this tile if it
+  /// may be shown, else the cached-ancestor drawing; null when neither.
+  Future<ui.Image?> _interimImage(TileCacheBackend backend) async {
+    try {
+      final t = await backend.get(key);
+      if (t != null && staleTileUsable(key.source, t.staleAtMs, DateTime.now().millisecondsSinceEpoch)) {
+        return await _decode(t.bytes);
+      }
+    } catch (_) {}
+    return _fallbackImage(backend);
+  }
+
+  /// The cached-ancestor drawing of this tile, or null.
+  Future<ui.Image?> _fallbackImage(TileCacheBackend backend) async {
+    final p = provider;
+    if (p._disposed) return null;
+    final fb = (await backend.fallback(key, TileCacheTuning.ancestorLevels))
+        .usableAt(key.source, DateTime.now().millisecondsSinceEpoch);
+    if (p._disposed) return null;
+    return renderFallbackImage(key, fb, decoded: p._decodedForFallback, tileSize: tileSize);
+  }
+
+  Future<ImageInfo> _load(Future<TileImageStreamCompleter> sink) async {
     final p = provider;
     final backend = p._backendFor(key.source);
     p._visibleLoading++;
+    // A slow download: show the cached ancestor meanwhile.
+    Timer? interim;
+    if (!identical(backend, const _NoCache()) && !p._disposed) {
+      final t = interim = Timer(p.pendingFallbackDelay, () async {
+        p._interimTimers.remove(interim);
+        final c = await sink;
+        if (!c.wantsInterim) return;
+        final img = await _interimImage(backend);
+        if (img != null) c.showInterim(ImageInfo(image: img, debugLabel: '$url (fallback)'));
+      });
+      p._interimTimers.add(t);
+      abortTrigger?.then((_) {
+        t.cancel(); // the tile was dropped
+        p._interimTimers.remove(t);
+      });
+    }
     try {
       var r = await resolveTileBytes(
           url: url, key: key, headers: p.headers, client: p._client, backend: backend, abortTrigger: abortTrigger);
+      interim?.cancel();
+      p._interimTimers.remove(interim);
       if (r != null && r.origin != TileOrigin.aborted) {
         try {
           final img = await _decode(r.bytes);
           if (r.origin == TileOrigin.stale) _evict(); // try the server again next time
-          if (r.origin == TileOrigin.network) p._queueAncestors(key, urlFor);
+          if (r.origin == TileOrigin.network || r.origin == TileOrigin.revalidated) p._online();
+          p._queueAncestors(key, urlFor);
           return ImageInfo(image: img, debugLabel: url);
         } catch (_) {
           if (r.origin == TileOrigin.cache) {
@@ -482,12 +626,15 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
       _evict();
       if (r?.origin == TileOrigin.aborted) return ImageInfo(image: await _decode(TileProvider.transparentImage));
       // Missing: draw it from cached ancestors / children.
-      final fb = (await backend.fallback(key, TileCacheTuning.ancestorLevels))
-          .usableAt(key.source, DateTime.now().millisecondsSinceEpoch);
-      final img = p._disposed ? null : await renderFallbackImage(key, fb, decoded: p._decodedForFallback, tileSize: tileSize);
-      if (img != null) return ImageInfo(image: img, debugLabel: '$url (fallback)');
+      final img = await _fallbackImage(backend);
+      if (img != null) {
+        p._queueAncestors(key, urlFor); // fills the levels between, when online
+        return ImageInfo(image: img, debugLabel: '$url (fallback)');
+      }
       throw NetworkImageLoadException(statusCode: 0, uri: Uri.parse(url));
     } finally {
+      interim?.cancel();
+      p._interimTimers.remove(interim);
       p._visibleLoading--;
       p._pumpAncestors();
     }
