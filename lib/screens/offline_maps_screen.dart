@@ -169,7 +169,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     final name = _dl.status.value.job?.name;
     try {
       final m = await start();
-      if (m is OfflineMapInfo) _snackTo(messenger, 'Offline map installed: ${m.name}');
+      if (m is OfflineMapInfo) _snackTo(messenger, installedMapMessage(m, _dl.removedOldBytes));
       if (m is InstalledPoiPack) {
         _snackTo(messenger, 'POI pack installed: ${_dl.status.value.job?.name ?? name ?? m.id}');
       }
@@ -220,7 +220,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
 
   void _report(ScaffoldMessengerState m, DownloadOutcome o) {
     final i = o.installed;
-    if (i is OfflineMapInfo) _snackTo(m, 'Offline map installed: ${i.name}');
+    if (i is OfflineMapInfo) _snackTo(m, installedMapMessage(i, o.removedOldBytes));
     if (i is InstalledPoiPack) _snackTo(m, 'POI pack installed: ${o.job?.name ?? i.id}');
     if (o.error != null) _snackTo(m, '${o.job?.name ?? 'Download'}: ${o.error}');
   }
@@ -900,3 +900,9 @@ class _TextDialogState extends State<_TextDialog> {
     );
   }
 }
+
+/// The snackbar after a map was installed; a region update also says that
+/// the replaced version was deleted and how much storage that freed.
+String installedMapMessage(OfflineMapInfo m, int? removedOldBytes) => removedOldBytes == null
+    ? 'Offline map installed: ${m.name}'
+    : 'Offline map installed: ${m.name}. Old version removed (${formatMapBytes(removedOldBytes)} freed)';

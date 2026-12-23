@@ -8,6 +8,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/activation_zone.dart';
 import 'package:qth_dashboard/map/map_tiles.dart';
 import 'package:qth_dashboard/map/park_boundary.dart';
@@ -419,6 +420,76 @@ void main() {
       expect((await none.lookup(hit)).failure, ZoneUnavailable.notFound);
       expect((await none.lookup(hit)).failure, ZoneUnavailable.notFound);
       expect(n, 1);
+    });
+
+    test('not found is saved for parkNotFoundMaxAge: no request in a later session; then asked again; '
+        'Retry (force) always asks', () async {
+      final cache = MemoryParkCache();
+      var t = DateTime(2026, 1, 1);
+      var n = 0;
+      var answer = '{"elements":[]}';
+      ParkBoundaryOnline session() => ParkBoundaryOnline(
+          client: () => MockClient((_) async {
+                n++;
+                return http.Response(answer, 200);
+              }),
+          isOnline: () async => true,
+          cache: cache,
+          now: () => t,
+          endpoints: const ['https://a.example/']);
+      expect((await session().lookup(hit)).failure, ZoneUnavailable.notFound);
+      expect(n, 1);
+      expect((cache.entries['pota:PL-0001'] as Map)['nf'], 1, reason: 'persisted');
+
+      // Next launch (new instance, empty memory), within the TTL: no request.
+      t = t.add(ZoneTuning.parkNotFoundMaxAge - const Duration(days: 1));
+      final r = await session().lookup(hit);
+      expect(r.failure, ZoneUnavailable.notFound);
+      expect(r.fromCache, isTrue);
+      expect(n, 1);
+      // Pinned zones reloaded cache-only: the saved answer, not "not saved".
+      expect((await session().lookup(hit, cacheOnly: true)).failure, ZoneUnavailable.notFound);
+
+      // Retry forces a lookup, past this session's and the saved answer.
+      final s2 = session();
+      await s2.lookup(hit);
+      expect(n, 1);
+      answer = parkFixtureJson(); // mapped meanwhile
+      final forced = await s2.lookup(hit, refKey: osmRefKeys[PoiCategory.pota], force: true);
+      expect(n, 2);
+      expect(forced.match, isNotNull);
+      expect((cache.entries['pota:PL-0001'] as Map).containsKey('nf'), isFalse, reason: 'replaced by the boundary');
+
+      // Past the TTL a saved "not found" is asked again.
+      answer = '{"elements":[]}';
+      cache.entries = {};
+      await session().lookup(hit);
+      expect(n, 3);
+      t = t.add(ZoneTuning.parkNotFoundMaxAge + const Duration(days: 1));
+      await session().lookup(hit);
+      expect(n, 4);
+    });
+
+    test('saved "not found" answers never push out boundaries; their own cap and TTL', () async {
+      final cache = MemoryParkCache();
+      var t = DateTime(2026, 1, 1);
+      var found = true;
+      final p = ParkBoundaryOnline(
+          client: () => MockClient((_) async => http.Response(found ? parkFixtureJson() : '{"elements":[]}', 200)),
+          isOnline: () async => true,
+          cache: cache,
+          now: () => t = t.add(const Duration(minutes: 1)));
+      for (var i = 0; i < 30; i++) {
+        await p.lookup(_hit(PoiCategory.pota, 'PL-${1000 + i}', 50.05, 20.05, 'Big Forest National Park'));
+      }
+      found = false;
+      for (var i = 0; i < ZoneTuning.parkNotFoundMaxEntries + 5; i++) {
+        await p.lookup(_hit(PoiCategory.pota, 'PL-${5000 + i}', 50.05, 20.05, 'Nowhere'));
+      }
+      final nf = cache.entries.values.where((v) => (v as Map)['nf'] == 1).length;
+      expect(nf, ZoneTuning.parkNotFoundMaxEntries);
+      expect(cache.entries.length - nf, 30, reason: 'every boundary kept');
+      expect(cache.entries.containsKey('pota:PL-5000'), isFalse, reason: 'the oldest "not found" dropped');
     });
 
     test('persistent cache keeps the newest entries only', () async {

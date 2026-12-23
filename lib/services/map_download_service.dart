@@ -72,7 +72,9 @@ class MapDownloadService {
     Future<int?> Function(String path)? freeBytes,
     GetStorage? store,
     Iterable<String> Function()? installedMapFiles,
+    SupersededMapRemover? removeSuperseded,
   })  : _installedMapFiles = installedMapFiles ?? _defaultInstalledFiles,
+        _removeSupersededMap = removeSuperseded ?? _defaultRemoveSuperseded,
         _httpFactory = httpFactory ?? IoDownloadHttp.new,
         _workDir = workDir ?? _defaultWorkDir,
         _install = installer ?? _defaultInstall,
@@ -89,6 +91,7 @@ class MapDownloadService {
   final Future<int?> Function(String path) _freeBytes;
   final GetStorage? _storeOverride;
   final Iterable<String> Function() _installedMapFiles;
+  final SupersededMapRemover _removeSupersededMap;
   GetStorage get _store => _storeOverride ?? GetStorage();
 
   static const jobKey = 'map_download_job';
@@ -642,7 +645,11 @@ class MapDownloadService {
   void _settled(DownloadJob job, Object? result, String? error) {
     final s = status.value;
     _waiters.remove(job.key)?.complete(DownloadOutcome(
-        job: job, phase: s.job == null ? DownloadPhase.idle : s.phase, installed: result, error: error));
+        job: job,
+        phase: s.job == null ? DownloadPhase.idle : s.phase,
+        installed: result,
+        error: error,
+        removedOldBytes: result is OfflineMapInfo ? removedOldBytes : null));
     switch (s.phase) {
       case DownloadPhase.done:
         if (result is OfflineMapInfo) _recordInstalled(job, result);
@@ -746,6 +753,7 @@ class MapDownloadService {
       }
       await _deleteFiles(job);
       await _store.remove(jobKey);
+      if (info is OfflineMapInfo) removedOldBytes = await _removeSuperseded(job, info);
       status.value = DownloadStatus(job: job, phase: DownloadPhase.done, done: 1, total: 1);
       return info;
     } on DownloadCancelled {
@@ -779,6 +787,54 @@ class MapDownloadService {
       _http = null;
       _running = false;
     }
+  }
+
+  /// Bytes freed by removing the version a just-installed region map
+  /// replaced ([_removeSuperseded]); null when nothing was removed. Set when
+  /// a map job is installed (read it right after [resume] / a `start*` call
+  /// returned the map — the next job only changes it when it installs;
+  /// [DownloadOutcome.removedOldBytes] carries it for queued jobs).
+  int? removedOldBytes;
+
+  /// After a region map was downloaded, verified (sha256, in [runFileJob])
+  /// and installed as the active map ([info]): deletes the earlier installed
+  /// version(s) of the SAME region (an update would otherwise leave the old
+  /// file using storage forever). Only files this service recorded for that
+  /// region ([installedKey]) and still installed qualify; the remover refuses
+  /// the active map. Returns the bytes freed, or null when nothing was
+  /// removed. Links / aerial photos / imports are never touched: there is no
+  /// "same map" for them.
+  Future<int?> _removeSuperseded(DownloadJob job, OfflineMapInfo info) async {
+    if (job.kind != JobKind.region) return null;
+    try {
+      return await _removeSupersededOf(job, info);
+    } catch (_) {
+      return null; // the new map is installed; a failed clean-up must not fail the job
+    }
+  }
+
+  Future<int?> _removeSupersededOf(DownloadJob job, OfflineMapInfo info) async {
+    final prefix = '${identity(job)}@';
+    final installed = _installedMapFiles().toSet();
+    final old = {
+      for (final e in _installedRecords().entries)
+        if (e.key.startsWith(prefix) && e.value != info.fileName && installed.contains(e.value)) e.value,
+    };
+    var freed = 0;
+    var any = false;
+    for (final f in old) {
+      try {
+        final n = await _removeSupersededMap(f, keep: info.fileName);
+        if (n != null) {
+          freed += n;
+          any = true;
+        }
+      } catch (_) {
+        // Best effort: a file that can't be deleted now is dropped as an
+        // orphan on a later start (OfflineMapService._deleteOrphans) or stays listed.
+      }
+    }
+    return any ? freed : null;
   }
 
   /// Installs a verified POI pack file; a file that isn't a pack of the
@@ -873,6 +929,9 @@ class MapDownloadService {
 
   static Iterable<String> _defaultInstalledFiles() => OfflineMapService.instance.maps.map((m) => m.fileName);
 
+  static Future<int?> _defaultRemoveSuperseded(String fileName, {required String keep}) =>
+      OfflineMapService.instance.removeSuperseded(fileName, keep: keep);
+
   static const _ch = MethodChannel('qth_helper/file_picker');
 
   static Future<int?> _channelFreeBytes(String path) async {
@@ -886,6 +945,12 @@ class MapDownloadService {
 
 typedef MapInstaller = Future<OfflineMapInfo> Function(String path,
     {required String displayName, String? fallbackAttribution});
+
+/// Deletes the installed map [fileName] that the newly installed [keep]
+/// replaced; returns the bytes freed, or null when it was not removed (not
+/// installed, or still the active map). Default:
+/// `OfflineMapService.removeSuperseded`.
+typedef SupersededMapRemover = Future<int?> Function(String fileName, {required String keep});
 
 /// Installs a downloaded POI pack file (default: `ReferenceService.installPack`).
 typedef PoiPackInstaller = Future<InstalledPoiPack> Function(PoiCategory c, String packId, String path,
@@ -1389,7 +1454,11 @@ class DownloadOutcome {
   final DownloadPhase phase;
   final Object? installed;
   final String? error;
-  const DownloadOutcome({required this.job, required this.phase, this.installed, this.error});
+
+  /// A region map update: the bytes freed by deleting the replaced version
+  /// (null: nothing removed).
+  final int? removedOldBytes;
+  const DownloadOutcome({required this.job, required this.phase, this.installed, this.error, this.removedOldBytes});
 }
 
 class MapDownloadException implements Exception {

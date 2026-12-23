@@ -30,7 +30,8 @@
 /// ring at the viewed zoom (nearest the centre first), then the parents plus
 /// a 2-tile ring one zoom lower, then a 1-tile ring at every zoom down to z0
 /// — never a higher zoom. Tiles cached and fresh are skipped (a stale-at
-/// lookup, no bytes); stale ones are re-fetched. Only while no visible tile
+/// lookup, no bytes); stale ones are revalidated (conditional GET, a 304 keeps
+/// the bytes) or re-fetched. Only while no visible tile
 /// is loading, the map is shown ([setActive]) and the app is in the
 /// foreground; at most [TileCacheTuning.preloadConcurrency] at once and
 /// [TileCacheTuning.preloadInterval] apart; paused after a request fails
@@ -259,6 +260,8 @@ class _NoCache implements TileCacheBackend {
   @override
   Future<int?> staleAt(TileKey key) async => null;
   @override
+  Future<TileMeta?> meta(TileKey key) async => null;
+  @override
   Future<TileFallback> fallback(TileKey key, int levels) async => const TileFallback();
   @override
   void put(TileKey key,
@@ -358,6 +361,15 @@ class CachedTileProvider extends TileProvider {
   /// Preload network requests made (tests, the report).
   @visibleForTesting
   int preloadRequests = 0;
+
+  /// Preload requests answered 304 Not Modified (a stale tile revalidated:
+  /// metadata refreshed, no body downloaded) (tests).
+  @visibleForTesting
+  int preloadNotModified = 0;
+
+  /// Preload requests that downloaded and stored a tile body (tests).
+  @visibleForTesting
+  int preloadBodies = 0;
 
   /// Views planned so far, and the last plan (tests).
   @visibleForTesting
@@ -576,12 +588,16 @@ class CachedTileProvider extends TileProvider {
   bool _fresh(int? staleAt) => staleAt != null && staleAt > DateTime.now().millisecondsSinceEpoch;
 
   /// One preload: skip when cached and fresh; ask the cap guard; wait for a
-  /// slot (and for the visible tiles); fetch and store as preloaded.
+  /// slot (and for the visible tiles); fetch and store as preloaded. A stale
+  /// cached tile is revalidated like a visible one (If-None-Match /
+  /// If-Modified-Since, where the backend allows conditional requests): a
+  /// 304 refreshes only its metadata, keeping the bytes.
   Future<void> _preloadOne(TileZxy t, TileLayer layer) async {
     final url = _urlOf(t, layer);
     final k = (source: Uri.parse(url).host, z: t.$1, x: t.$2, y: t.$3);
     try {
-      if (_fresh(await backend.staleAt(k))) {
+      var meta = await backend.meta(k);
+      if (_fresh(meta?.staleAtMs)) {
         _checked.add(t);
         return;
       }
@@ -596,19 +612,41 @@ class CachedTileProvider extends TileProvider {
         if (_disposed) return;
       }
       if (_visibleKeys.containsKey(t) || _pausedUntilMs > _ms || !_active || !_foreground) return;
-      if (waited && _fresh(await backend.staleAt(k))) {
-        _checked.add(t); // a viewed load got it meanwhile
-        return;
+      if (waited) {
+        meta = await backend.meta(k);
+        if (_fresh(meta?.staleAtMs)) {
+          _checked.add(t); // a viewed load got it meanwhile
+          return;
+        }
       }
       final wire = Completer<void>();
       _onWire[t] = wire.future;
       try {
         preloadRequests++;
         final req = AbortableRequest('GET', Uri.parse(url), abortTrigger: _closed.future)..headers.addAll(headers);
+        // Same validators as a visible tile's revalidation (resolveTileBytes):
+        // only for a stale copy that may still be shown.
+        final cond = meta != null &&
+            backend.conditionalRequests &&
+            staleTileUsable(k.source, meta.staleAtMs, DateTime.now().millisecondsSinceEpoch);
+        if (cond) {
+          if (meta.etag case final etag?) req.headers['If-None-Match'] = etag;
+          if (meta.lastModifiedMs case final lm?) req.headers['If-Modified-Since'] = _httpDate(lm);
+        }
         final resp = await _client.send(req);
         final bytes = await resp.stream.toBytes();
         _checked.add(t); // answered: not asked again this map's life
-        if (_disposed || resp.statusCode != 200 || !looksLikeImage(bytes)) return;
+        if (_disposed) return;
+        if (resp.statusCode == 304 && cond) {
+          preloadNotModified++;
+          final m = _meta(resp.headers);
+          if (m != null) {
+            backend.put(k, staleAtMs: m.staleAtMs, lastModifiedMs: m.lastModifiedMs, etag: m.etag, preload: true);
+          }
+          return;
+        }
+        if (resp.statusCode != 200 || !looksLikeImage(bytes)) return;
+        preloadBodies++;
         final m = _meta(resp.headers);
         if (m != null) {
           backend.put(k,

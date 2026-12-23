@@ -33,6 +33,9 @@ class OfflineMapService {
   static const _legacyKey = 'offline_map'; // S4: one map
   static const _listKey = 'offline_maps';
   static const _activeKey = 'offline_map_active';
+  // fileName → "size:mtimeMs" of the file as last repaired / checked
+  // ([repairMbtilesMetadata] runs once per file version, not every launch).
+  static const _repairedKey = 'offline_map_repaired';
   static const _dirName = 'offline_map';
 
   Directory? _dir;
@@ -117,18 +120,60 @@ class OfflineMapService {
       ..clear()
       ..addAll(list);
     // Maps installed before the metadata repair existed (e.g. our region maps
-    // with a date `version`) could not be opened by the map layer.
+    // with a date `version`) could not be opened by the map layer. Once per
+    // file version: a file whose size + mtime match the stamp saved after its
+    // last repair / check is not opened again.
+    final stamps = _repairStamps();
+    final newStamps = <String, String>{};
     for (final m in list) {
+      final path = '${_dir!.path}/${m.fileName}';
+      final before = fileStamp(path);
+      if (before != null && stamps[m.fileName] == before) {
+        newStamps[m.fileName] = before;
+        continue;
+      }
       try {
-        await compute(repairMbtilesMetadata, ['${_dir!.path}/${m.fileName}', m.format]);
+        await compute(repairMbtilesMetadata, [path, m.format]);
+        repairRuns++;
+        final after = fileStamp(path);
+        if (after != null) newStamps[m.fileName] = after;
       } catch (_) {}
     }
+    if (!mapEquals(stamps, newStamps)) await _store.write(_repairedKey, newStamps);
     _active = _store.read<String>(_activeKey) ?? (legacy == null ? null : list.lastOrNull?.fileName);
     if (dirty || legacy != null || list.length != before) await _persist();
     if (legacy != null) await _store.remove(_legacyKey);
     _loaded = true;
     return info;
   }
+
+  Map<String, String> _repairStamps() {
+    final raw = _store.read<Map>(_repairedKey);
+    return raw == null ? {} : {for (final e in raw.entries) '${e.key}': '${e.value}'};
+  }
+
+  /// Saves [fileName]'s current stamp (after an install's repair).
+  Future<void> _stampRepaired(String fileName) async {
+    final st = fileStamp(pathOf(_maps.firstWhere((m) => m.fileName == fileName))!);
+    if (st == null) return;
+    await _store.write(_repairedKey, {..._repairStamps(), fileName: st});
+  }
+
+  /// "size:mtimeMs" of the file at [path], or null when it can't be read.
+  @visibleForTesting
+  static String? fileStamp(String path) {
+    try {
+      final st = File(path).statSync();
+      if (st.type == FileSystemEntityType.notFound) return null;
+      return '${st.size}:${st.modified.millisecondsSinceEpoch}';
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Test hook: how many metadata repairs ran on load.
+  @visibleForTesting
+  int repairRuns = 0;
 
   Future<void> _persist() async {
     if (_maps.isEmpty) {
@@ -221,6 +266,7 @@ class OfflineMapService {
     _maps.add(info);
     _active = info.fileName;
     await _persist();
+    await _stampRepaired(info.fileName); // repaired above: not again on the next start
     return info;
   }
 
@@ -240,14 +286,83 @@ class OfflineMapService {
     }
   }
 
+  /// Deletes [fileName], the version a newly installed map [keep] replaced
+  /// (a region update), and returns the bytes it used — or null when nothing
+  /// was removed: [fileName] isn't installed, is [keep], or is still the
+  /// active map (never deleted), or [keep] isn't installed. A map open on a
+  /// map screen right now leaves the list at once and its file is deleted
+  /// when that screen closes the database (it switches to the new active
+  /// map on [revision]); a kill before that leaves an orphan the next load
+  /// deletes.
+  Future<int?> removeSuperseded(String fileName, {required String keep}) async {
+    await ensureLoaded();
+    final m = _maps.where((m) => m.fileName == fileName).firstOrNull;
+    if (m == null || fileName == keep || !_maps.any((x) => x.fileName == keep)) return null;
+    if (info?.fileName == fileName) return null; // still the active map
+    final bytes = _bytesOnDisk(fileName) ?? m.sizeBytes;
+    _maps.remove(m);
+    await _store.write(_repairedKey, {..._repairStamps()}..remove(fileName));
+    await _persist();
+    if ((_openCount[fileName] ?? 0) > 0) {
+      _deleteWhenClosed.add(fileName);
+    } else {
+      _deleteFiles(fileName);
+    }
+    return bytes;
+  }
+
+  /// The map file and its SQLite sidecars, bytes (null: no main file).
+  int? _bytesOnDisk(String fileName) {
+    final dir = _dir;
+    if (dir == null) return null;
+    final main = File('${dir.path}/$fileName');
+    if (!main.existsSync()) return null;
+    var n = main.lengthSync();
+    for (final sfx in const ['-wal', '-shm', '-journal']) {
+      final f = File('${dir.path}/$fileName$sfx');
+      if (f.existsSync()) n += f.lengthSync();
+    }
+    return n;
+  }
+
+  void _deleteFiles(String fileName) {
+    final dir = _dir;
+    if (dir == null) return;
+    for (final sfx in const ['', '-wal', '-shm', '-journal']) {
+      try {
+        final f = File('${dir.path}/$fileName$sfx');
+        if (f.existsSync()) f.deleteSync();
+      } catch (_) {}
+    }
+  }
+
+  /// Map files with an open tile provider (a map screen shows them).
+  final _openCount = <String, int>{};
+  final _deleteWhenClosed = <String>{};
+
+  /// Whether a tile provider of [fileName] is open (a map screen shows it).
+  bool isOpen(String fileName) => (_openCount[fileName] ?? 0) > 0;
+
+  void _closed(String fileName) {
+    final n = (_openCount[fileName] ?? 1) - 1;
+    if (n > 0) {
+      _openCount[fileName] = n;
+      return;
+    }
+    _openCount.remove(fileName);
+    if (_deleteWhenClosed.remove(fileName) && !_maps.any((m) => m.fileName == fileName)) _deleteFiles(fileName);
+  }
+
   /// Tiles for one map screen, or null when no map is installed. Build ONCE per
   /// map screen: flutter_map disposes the provider (closing the database) when
   /// the map goes away.
   ProviderTiles? buildTiles() {
     final i = info, p = path;
     if (i == null || p == null) return null;
+    final name = i.fileName;
+    _openCount[name] = (_openCount[name] ?? 0) + 1;
     return ProviderTiles(
-      provider: MbTilesTileProvider.fromPath(path: p),
+      provider: _TrackedMbTilesProvider(p, () => _closed(name)),
       attribution: i.attribution,
       minNativeZoom: i.minZoom ?? 0,
       maxNativeZoom: i.maxZoom ?? 19,
@@ -265,6 +380,28 @@ class OfflineMapService {
     _loading = null;
     _maps.clear();
     _active = null;
+    _openCount.clear();
+    _deleteWhenClosed.clear();
+    repairRuns = 0;
+  }
+}
+
+/// [MbTilesTileProvider] that reports when it closed its database (so a
+/// replaced map file can be deleted once no map screen reads it).
+class _TrackedMbTilesProvider extends MbTilesTileProvider {
+  _TrackedMbTilesProvider(String path, this._onClosed) : super.fromPath(path: path);
+  final VoidCallback _onClosed;
+  bool _disposed = false;
+
+  @override
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    try {
+      super.dispose();
+    } finally {
+      _onClosed();
+    }
   }
 }
 

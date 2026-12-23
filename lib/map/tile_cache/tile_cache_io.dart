@@ -141,6 +141,9 @@ class TileCache implements TileCacheBackend, TileCacheAdmin {
   Future<int?> staleAt(TileKey key) => _call<int>('staleAt', key);
 
   @override
+  Future<TileMeta?> meta(TileKey key) => _call<TileMeta>('meta', key);
+
+  @override
   Future<TileFallback> fallback(TileKey key, int levels) async =>
       await _call<TileFallback>('fallback', (key, levels)) ?? const TileFallback();
 
@@ -276,6 +279,8 @@ void _workerMain((SendPort, String, String?, int) args) {
           armFlush();
         case 'staleAt':
           result = store.staleAt(arg as TileKey);
+        case 'meta':
+          result = store.meta(arg as TileKey);
         case 'fallback':
           final (k, levels) = arg as (TileKey, int);
           result = store.fallback(k, levels);

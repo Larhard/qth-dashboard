@@ -55,18 +55,15 @@ class PoiService {
         };
     // Warm up the shown category so the dashboard isn't empty on start.
     if (_current.hasRefTable) ReferenceService.instance.load(_current);
-    // Phone: the city / port lists of enabled categories load in the
-    // background (the shown one first); a finished list refreshes the
-    // dashboard and lists like a finished reference table does.
+    // Phone: only the shown category's city / port list loads now (in the
+    // background); a finished list refreshes the dashboard and lists like a
+    // finished reference table does. The other lists load on demand — the
+    // map / Nearby await [CityService.ensureMode], cycling starts the load —
+    // so start-up does not parse (~1 s CPU, ~100 MB) lists nobody looks at.
     final cs = CityService.instance;
     cs.revision.removeListener(_cityListLoaded);
     cs.revision.addListener(_cityListLoaded);
-    cs.preload({
-      if (cityModeOf(_current) case final m?) m,
-      for (final c in PoiCategory.values)
-        if (_enabled.contains(c))
-          if (cityModeOf(c) case final m?) m,
-    });
+    if (cityModeOf(_current) case final m?) cs.preload([m]);
   }
 
   static void _cityListLoaded() => ReferenceService.instance.revision.value++;
@@ -84,8 +81,6 @@ class PoiService {
 
   Future<void> setEnabled(PoiCategory c, bool on) async {
     on ? _enabled.add(c) : _enabled.remove(c);
-    final mode = cityModeOf(c);
-    if (on && mode != null) CityService.instance.preload([mode]);
     await _store.write(_disabledKey, [for (final e in PoiCategory.values) if (!_enabled.contains(e)) e.id]);
     if (!on && c.hasRefTable && c != _current) ReferenceService.instance.unload(c);
     if (!on && c == _current) _current = current; // re-snap via getter
@@ -116,6 +111,8 @@ class PoiService {
     _store.write(_currentKey, next.id);
     ReferenceService.instance.retainOnly({next}); // free the table cycled away from
     if (next.hasRefTable) ReferenceService.instance.load(next);
+    // A city / port list not loaded yet starts loading now (background).
+    if (cityModeOf(next) case final m?) CityService.instance.preload([m]);
     return next;
   }
 
@@ -147,6 +144,14 @@ class PoiService {
     final only = act.ratingOnlyIds(c);
     final mode = cityModeOf(c);
     if (mode != null) {
+      // Phone: the list is not loaded yet → nothing (like a reference table
+      // still loading), never a coarser list's place shown as this category
+      // (§5.4). The load starts here; CityService.revision fires when done.
+      final cs = CityService.instance;
+      if (!cs.availableModes.contains(mode)) {
+        cs.preload([mode]);
+        return null;
+      }
       if (only != null) {
         final r = nearestOfIds(c, CityService.instance.allForMode(mode), only, lat, lon, 1);
         return r.isEmpty ? null : r.first;

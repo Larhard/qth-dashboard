@@ -54,6 +54,7 @@ void main() {
     expect(t!.bytes, [9, 9, 9]);
     expect(t.etag, '"e"');
     expect(await c.staleAt(k2), 1);
+    expect(await c.meta(k1), (staleAtMs: 123, lastModifiedMs: null, etag: '"e"'), reason: 'validators via the worker');
     expect((await c.fallback((source: 'a.example', z: 6, x: 2, y: 4), 4)).ancestor, isNotNull);
     expect(legacy.existsSync(), isFalse, reason: 'old cache directory removed');
     expect(c.spawnCount, 1);

@@ -47,6 +47,8 @@ class TileCacheStore {
 
   late final PreparedStatement _get;
   late final PreparedStatement _has;
+  late final PreparedStatement _metaOf;
+  late final PreparedStatement _touchMetaKeep;
   late final PreparedStatement _find;
   late final PreparedStatement _insert;
   late final PreparedStatement _replace;
@@ -95,6 +97,9 @@ class TileCacheStore {
     const where = 'source = ? AND z = ? AND x = ? AND y = ?';
     _get = _db.prepare('SELECT stale_at, last_modified, etag, bytes FROM tiles WHERE $where');
     _has = _db.prepare('SELECT stale_at FROM tiles WHERE $where');
+    _metaOf = _db.prepare('SELECT stale_at, last_modified, etag FROM tiles WHERE $where');
+    _touchMetaKeep = _db.prepare('UPDATE tiles SET stale_at = ?, '
+        'last_modified = COALESCE(?, last_modified), etag = COALESCE(?, etag) WHERE id = ?');
     _find = _db.prepare('SELECT id, size FROM tiles WHERE $where');
     _insert = _db.prepare('INSERT INTO tiles (source, z, x, y, size, last_access, stale_at, last_modified, etag, bytes) '
         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
@@ -173,6 +178,15 @@ class TileCacheStore {
     return r.isEmpty ? null : r.first.columnAt(0) as int;
   }
 
+  /// Stale-at time and validators of the tile at [k] (no bytes read, no
+  /// access recorded), or null when absent.
+  TileMeta? meta(TileKey k) {
+    final r = _metaOf.select([k.source, k.z, k.x, k.y]);
+    if (r.isEmpty) return null;
+    final row = r.first;
+    return (staleAtMs: row.columnAt(0) as int, lastModifiedMs: row.columnAt(1) as int?, etag: row.columnAt(2) as String?);
+  }
+
   /// Nearest (highest-zoom) cached ancestor of [k] at most [levels] up that
   /// may still be shown ([staleTileUsable]), or null. Reads only the stale-at
   /// column per level and the bytes of the one it picks.
@@ -231,7 +245,12 @@ class TileCacheStore {
     try {
       final found = _find.select([k.source, k.z, k.x, k.y]);
       if (bytes == null) {
-        if (found.isNotEmpty) _touchMeta.execute([now, staleAtMs, lastModifiedMs, etag, found.first.columnAt(0)]);
+        if (found.isNotEmpty) {
+          // A preload's 304 keeps the access time (not viewed).
+          preload
+              ? _touchMetaKeep.execute([staleAtMs, lastModifiedMs, etag, found.first.columnAt(0)])
+              : _touchMeta.execute([now, staleAtMs, lastModifiedMs, etag, found.first.columnAt(0)]);
+        }
       } else if (found.isEmpty) {
         final access = preload ? _preloadAccess(k, now) : now;
         _insert.execute([k.source, k.z, k.x, k.y, bytes.length, access, staleAtMs, lastModifiedMs, etag, bytes]);
@@ -424,7 +443,7 @@ class TileCacheStore {
       flushAccess();
     } finally {
       for (final s in [
-        _get, _has, _find, _insert, _replace, _replaceKeep, _childMax, _lruAccess, //
+        _get, _has, _metaOf, _touchMetaKeep, _find, _insert, _replace, _replaceKeep, _childMax, _lruAccess, //
         _touchMeta, _touch, _addSource, _lru, _delete,
       ]) {
         s.close();

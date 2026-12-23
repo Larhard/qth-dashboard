@@ -241,6 +241,76 @@ void main() {
       expect(svc.maps, hasLength(1));
     });
 
+    Future<OfflineMapInfo> install(String name) async {
+      final src = Directory('${dir.path}/src')..createSync(recursive: true);
+      final p = _mbtiles(src, name, {'name': name, 'format': 'png', 'version': '2026.12.20'}, tile: _pngHead);
+      return OfflineMapService.instance.installFromFile(p, displayName: name);
+    }
+
+    test('removeSuperseded: deletes the replaced (inactive) map and its sidecars, returns the bytes; '
+        'never the active map', () async {
+      final svc = OfflineMapService.instance;
+      final old = await install('old.mbtiles');
+      final neu = await install('new.mbtiles'); // the update: now active
+      final oldPath = svc.pathOf(old)!;
+      File('$oldPath-wal').writeAsBytesSync(List.filled(100, 1));
+      final bytes = File(oldPath).lengthSync() + 100;
+      expect(await svc.removeSuperseded(neu.fileName, keep: old.fileName), isNull, reason: 'the active map stays');
+      expect(await svc.removeSuperseded(old.fileName, keep: 'map_unknown.mbtiles'), isNull,
+          reason: 'the replacement is not installed');
+      expect(File(oldPath).existsSync(), isTrue);
+
+      expect(await svc.removeSuperseded(old.fileName, keep: neu.fileName), bytes);
+      expect(File(oldPath).existsSync(), isFalse);
+      expect(File('$oldPath-wal').existsSync(), isFalse);
+      expect(svc.maps.map((m) => m.fileName), [neu.fileName]);
+      expect(svc.info?.fileName, neu.fileName);
+      expect((GetStorage().read<List>('offline_maps'))!.length, 1);
+      expect(await svc.removeSuperseded(old.fileName, keep: neu.fileName), isNull, reason: 'already gone');
+    });
+
+    test('removeSuperseded with the old map open on a map screen: listed off at once, deleted on close', () async {
+      final svc = OfflineMapService.instance;
+      final old = await install('old.mbtiles');
+      final tiles = svc.buildTiles()!; // a map screen shows the old map
+      expect(svc.isOpen(old.fileName), isTrue);
+      final neu = await install('new.mbtiles');
+      final oldPath = svc.pathOf(old)!;
+      expect(await svc.removeSuperseded(old.fileName, keep: neu.fileName), isNotNull);
+      expect(svc.maps.map((m) => m.fileName), [neu.fileName]);
+      expect(File(oldPath).existsSync(), isTrue, reason: 'still read by the open screen');
+      tiles.provider.dispose(); // the screen switches / closes
+      expect(svc.isOpen(old.fileName), isFalse);
+      expect(File(oldPath).existsSync(), isFalse, reason: 'deleted once closed');
+      tiles.provider.dispose(); // a second dispose is harmless
+    });
+
+    test('metadata repair runs once per file version (path + size + mtime stamp), not every launch', () async {
+      final svc = OfflineMapService.instance;
+      final m = await install('m.mbtiles'); // repaired during install, stamped
+      svc.resetForTest(); // app restart
+      await svc.ensureLoaded();
+      expect(svc.repairRuns, 0, reason: 'stamped at install');
+
+      // A map listed by an older version (no stamp): repaired once, then not again.
+      await GetStorage().remove('offline_map_repaired');
+      svc.resetForTest();
+      await svc.ensureLoaded();
+      expect(svc.repairRuns, 1);
+      svc.resetForTest();
+      await svc.ensureLoaded();
+      expect(svc.repairRuns, 0);
+
+      // The file changed (another size / mtime): checked again.
+      final f = File(svc.pathOf(m)!);
+      f.setLastModifiedSync(DateTime(2020));
+      svc.resetForTest();
+      await svc.ensureLoaded();
+      expect(svc.repairRuns, 1);
+      expect(OfflineMapService.fileStamp(f.path), isNotNull);
+      expect(OfflineMapService.fileStamp('${f.path}.missing'), isNull);
+    });
+
     test('T8: import reports NO_SPACE from the picker and leaves no temp file', () async {
       const ch = MethodChannel('qth_helper/file_picker');
       final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;

@@ -228,7 +228,7 @@ class PinnedZones extends ChangeNotifier {
   void retry(String key) {
     final i = _index(key);
     if (i < 0) return;
-    _load(pins[i], allowNetwork: true);
+    _load(pins[i], allowNetwork: true, force: true);
   }
 
   void setVisible(bool v) {
@@ -240,7 +240,7 @@ class PinnedZones extends ChangeNotifier {
 
   void _save() => _store.write(storageKey, [for (final p in pins) p.toJson()]);
 
-  void _load(PinnedZoneRef p, {required bool allowNetwork, bool notify = true}) {
+  void _load(PinnedZoneRef p, {required bool allowNetwork, bool notify = true, bool force = false}) {
     final key = p.key;
     final gen = (_loadGen[key] ?? 0) + 1;
     _loadGen[key] = gen;
@@ -254,7 +254,7 @@ class PinnedZones extends ChangeNotifier {
     }
     _states[key] = ZoneState(hit, plan, ZoneStatus.loading);
     if (notify) _shapesChanged();
-    _service.load(hit, plan!, parkCacheOnly: !allowNetwork).then((s) {
+    _service.load(hit, plan!, parkCacheOnly: !allowNetwork, parkForce: force).then((s) {
       if (_loadGen[key] != gen) return; // unpinned / reloaded meanwhile
       _states[key] = s;
       _shapesChanged();

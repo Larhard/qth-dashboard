@@ -345,6 +345,7 @@ class _MapScreenState extends State<MapScreen> {
     _syncSources();
     _loadTiles();
     _pins.addListener(_onPins);
+    if (widget.loadTiles == null) OfflineMapService.instance.revision.addListener(_onOfflineMaps);
     _pins.ensureLoaded(); // pinned zones: circles / bundled summits / saved parks, no request
   }
 
@@ -364,6 +365,7 @@ class _MapScreenState extends State<MapScreen> {
     // P11: free the detailed basemap levels (the overview level stays for the dashboard).
     (widget.basemapStore ?? BasemapStore.instance).trim();
     _pins.removeListener(_onPins);
+    OfflineMapService.instance.revision.removeListener(_onOfflineMaps);
     _controller.dispose();
     _zone.dispose();
     _searchText.dispose();
@@ -382,6 +384,34 @@ class _MapScreenState extends State<MapScreen> {
       return null;
     }
   }
+
+  /// The installed maps changed (e.g. a region update finished while this
+  /// screen is open): when the file layer shows a map that is no longer the
+  /// active one, switch to the active map — the old provider is disposed,
+  /// closing its database, so a replaced file can be deleted
+  /// ([OfflineMapService.removeSuperseded]).
+  Future<void> _onOfflineMaps() async {
+    final svc = OfflineMapService.instance;
+    final active = svc.info?.fileName;
+    if (_source != MapSource.file || _fileSwitching || active == null || svc.isOpen(active)) return;
+    _fileSwitching = true;
+    try {
+      final t = await _buildFileTiles();
+      if (!mounted || _source != MapSource.file) {
+        if (t is ProviderTiles) t.provider.dispose();
+        return;
+      }
+      setState(() {
+        _fileAvailable = t != null;
+        _source = t == null ? MapSource.basemap : MapSource.file;
+        _tiles = t ?? const NoTiles();
+      });
+    } finally {
+      _fileSwitching = false;
+    }
+  }
+
+  bool _fileSwitching = false;
 
   /// Picks the initial source. The probe provider is used when the file layer
   /// is shown, otherwise disposed at once (it holds the database open).

@@ -95,7 +95,17 @@ void main() {
   Object? installError;
   int? free;
 
+  late List<(String, String)> removed; // (superseded file, kept file)
+  int? Function(String file)? removeAnswer;
+
   MapDownloadService svc() => MapDownloadService(
+        removeSuperseded: (f, {required keep}) async {
+          removed.add((f, keep));
+          final a = removeAnswer;
+          if (a != null) return a(f);
+          installedFiles.remove(f);
+          return 1000;
+        },
         httpFactory: () => http,
         workDir: () async => work,
         freeBytes: (_) async => free,
@@ -125,6 +135,8 @@ void main() {
     packInstalls = [];
     installError = null;
     free = null;
+    removed = [];
+    removeAnswer = null;
     await GetStorage().erase();
   });
 
@@ -324,6 +336,64 @@ void main() {
     expect(http.requests.length, before);
     expect(await s.resume(), isA<OfflineMapInfo>());
     expect(installs, ['MAP-b']);
+  });
+
+  test('a region update removes the superseded version after install (bytes reported); nothing else is removed',
+      () async {
+    final s = svc();
+    final v1 = serve('a');
+    final r1 = await s.enqueue(s.regionJob(v1));
+    final o1 = await r1.result;
+    expect(o1.removedOldBytes, isNull, reason: 'first install: nothing to remove');
+    expect(removed, isEmpty);
+    await idle(s);
+
+    // Same region, newer catalogue version: verified, installed, old one removed.
+    final d2 = utf8.encode('MAP-a-v2');
+    http.files['https://x/a2.mbtiles'] = Uint8List.fromList(d2);
+    MapCatalogRegion v(String updated, List<int> data, String url, {String? sha}) => MapCatalogRegion(
+        id: 'a',
+        name: 'Region a',
+        bounds: const MapBounds(19, 49, 20, 50),
+        minZoom: 6,
+        maxZoom: 12,
+        format: 'png',
+        attribution: '© OSM',
+        updated: updated,
+        bytes: data.length,
+        sha256: sha ?? _sha(data),
+        parts: [MapCatalogPart(url: url, bytes: data.length, sha256: sha ?? _sha(data))]);
+    final o2 = await (await s.enqueue(s.regionJob(v('2027-06-01', d2, 'https://x/a2.mbtiles')))).result;
+    expect(o2.installed, isA<OfflineMapInfo>());
+    expect(removed, [('map_1.mbtiles', 'map_2.mbtiles')]);
+    expect(o2.removedOldBytes, 1000);
+    expect(s.removedOldBytes, 1000);
+    await idle(s);
+
+    // A failed verification never removes anything (the job fails before install).
+    final d3 = utf8.encode('MAP-a-v3');
+    http.files['https://x/a3.mbtiles'] = Uint8List.fromList(d3);
+    final o3 =
+        await (await s.enqueue(s.regionJob(v('2027-07-01', d3, 'https://x/a3.mbtiles', sha: _sha([1, 2, 3]))))).result;
+    expect(o3.error, isNotNull);
+    expect(installs, hasLength(2));
+    expect(removed, hasLength(1), reason: 'no removal after a failed checksum');
+    await s.cancel();
+    await idle(s);
+
+    // Another region and links are never touched.
+    await (await s.enqueue(s.regionJob(serve('b')))).result;
+    http.files['https://x/l.mbtiles'] = utf8.encode('LINK');
+    await (await s.enqueue(s.linkJob('https://x/l.mbtiles'))).result;
+    expect(removed, hasLength(1));
+
+    // The remover refuses (e.g. still the active map): reported as nothing removed.
+    removeAnswer = (_) => null;
+    final d4 = utf8.encode('MAP-a-v4');
+    http.files['https://x/a4.mbtiles'] = Uint8List.fromList(d4);
+    final o4 = await (await s.enqueue(s.regionJob(v('2027-08-01', d4, 'https://x/a4.mbtiles')))).result;
+    expect(removed.last.$1, 'map_2.mbtiles');
+    expect(o4.removedOldBytes, isNull);
   });
 
   test('duplicates: the same region active / queued is refused; installed is reported; a newer one is not', () async {

@@ -9,6 +9,8 @@
 ///    ONE Overpass request when the user selects the park and the device is
 ///    connected (never on a timer), cached in memory and — on the phone — in a
 ///    small persistent store, so a park looked up at home still shows offline.
+///    A "not found" answer is saved too (for [ZoneTuning.parkNotFoundMaxAge]),
+///    so it is not asked again every session; Retry looks up again.
 ///
 /// Web-safe: rootBundle, package:http, GetStorage only off the web.
 library;
@@ -163,23 +165,30 @@ class ParkBoundaryOnline {
 
   /// The boundary of [hit]'s park. With [cacheOnly] no request is made:
   /// only this session's answers and the saved boundaries are used (even an
-  /// old one); nothing saved → [ZoneUnavailable.notSaved].
-  Future<ParkLookup> lookup(PoiHit hit, {String? refKey, bool cacheOnly = false}) {
+  /// old one); nothing saved → [ZoneUnavailable.notSaved]. A saved "not
+  /// found" younger than [ZoneTuning.parkNotFoundMaxAge] answers without a
+  /// request. [force] (the user's Retry): skips this session's answer and
+  /// the saved ones and asks Overpass (when online).
+  Future<ParkLookup> lookup(PoiHit hit, {String? refKey, bool cacheOnly = false, bool force = false}) {
     final r = hit.ref!;
     final key = cacheKey(hit.category, r.ref);
-    final mem = _memory[key];
+    final mem = force ? null : _memory[key];
     if (mem != null) return Future.value(mem);
-    final flightKey = cacheOnly ? '$key|cache' : key;
-    return _inFlight[flightKey] ??= _lookup(key, hit, refKey, cacheOnly).whenComplete(() {
+    final flightKey = cacheOnly ? '$key|cache' : (force ? '$key|force' : key);
+    return _inFlight[flightKey] ??= _lookup(key, hit, refKey, cacheOnly && !force, force).whenComplete(() {
       _inFlight.remove(flightKey); // a block: `=> remove()` would await this very future
     });
   }
 
-  Future<ParkLookup> _lookup(String key, PoiHit hit, String? refKey, bool cacheOnly) async {
+  Future<ParkLookup> _lookup(String key, PoiHit hit, String? refKey, bool cacheOnly, bool force) async {
     final stored = await _cache.read();
     final cached = _decode(stored[key]);
-    if (cached != null && _now().difference(cached.at) <= ZoneTuning.parkCacheMaxAge) {
+    if (!force && cached != null && _now().difference(cached.at) <= ZoneTuning.parkCacheMaxAge) {
       return _memory[key] = ParkLookup(cached.match, fromCache: true);
+    }
+    final notFoundAt = cached == null ? _decodeNotFound(stored[key]) : null;
+    if (!force && notFoundAt != null && _now().difference(notFoundAt) <= ZoneTuning.parkNotFoundMaxAge) {
+      return _memory[key] = const ParkLookup(null, failure: ZoneUnavailable.notFound, fromCache: true);
     }
     if (cacheOnly) {
       return cached != null
@@ -222,9 +231,16 @@ class ParkBoundaryOnline {
           continue;
         }
         if (m == null) {
+          await _store(stored, key, {'at': _now().millisecondsSinceEpoch, 'nf': 1});
           return _memory[key] = const ParkLookup(null, failure: ZoneUnavailable.notFound);
         }
-        await _store(stored, key, m);
+        await _store(stored, key, {
+          'at': _now().millisecondsSinceEpoch,
+          'how': m.how,
+          'p': [
+            for (final p in m.polygons) [_e5(p.outer), for (final h in p.holes) _e5(h)],
+          ],
+        });
         return _memory[key] = ParkLookup(m);
       } on TimeoutException {
         failure = ZoneUnavailable.busy;
@@ -240,23 +256,33 @@ class ParkBoundaryOnline {
     return cached != null ? ParkLookup(cached.match, fromCache: true) : ParkLookup(null, failure: failure);
   }
 
-  Future<void> _store(Map<String, Object?> stored, String key, ParkMatch m) async {
-    final at = _now().millisecondsSinceEpoch;
+  /// Saves [value] (a boundary, or a "not found" `{at, nf: 1}`) under
+  /// [key]: boundaries keep the [ZoneTuning.parkCacheMaxEntries] most recent,
+  /// "not found" answers the [ZoneTuning.parkNotFoundMaxEntries] most recent
+  /// still younger than [ZoneTuning.parkNotFoundMaxAge] — separately, so
+  /// those answers never push out a saved boundary.
+  Future<void> _store(Map<String, Object?> stored, String key, Map<String, Object?> value) async {
     final entries = <MapEntry<String, Object?>>[
-      MapEntry(key, {
-        'at': at,
-        'how': m.how,
-        'p': [
-          for (final p in m.polygons) [_e5(p.outer), for (final h in p.holes) _e5(h)],
-        ],
-      }),
+      MapEntry(key, value),
       for (final e in stored.entries)
         if (e.key != key) e,
     ];
     int age(Object? v) => v is Map && v['at'] is num ? (v['at'] as num).toInt() : 0;
     entries.sort((a, b) => age(b.value).compareTo(age(a.value)));
-    await _cache.write(Map.fromEntries(entries.take(ZoneTuning.parkCacheMaxEntries)));
+    final now = _now();
+    final found = entries.where((e) => _decodeNotFound(e.value) == null).take(ZoneTuning.parkCacheMaxEntries);
+    final notFound = entries
+        .where((e) {
+          final at = _decodeNotFound(e.value);
+          return at != null && now.difference(at) <= ZoneTuning.parkNotFoundMaxAge;
+        })
+        .take(ZoneTuning.parkNotFoundMaxEntries);
+    await _cache.write(Map.fromEntries([...found, ...notFound]));
   }
+
+  /// When a saved "not found" answer was received, or null (not one).
+  static DateTime? _decodeNotFound(Object? v) =>
+      v is Map && v['nf'] == 1 && v['at'] is num ? DateTime.fromMillisecondsSinceEpoch((v['at'] as num).toInt()) : null;
 
   static List<int> _e5(List<double> ring) => [for (final v in ring) (v * 1e5).round()];
 
@@ -332,8 +358,9 @@ class ActivationZoneService {
   }
 
   /// Loads [hit]'s zone. [parkCacheOnly]: park boundaries only from the
-  /// caches, no request (reloading pinned zones on the phone).
-  Future<ZoneState> load(PoiHit hit, ZonePlan plan, {bool parkCacheOnly = false}) async {
+  /// caches, no request (reloading pinned zones on the phone). [parkForce]:
+  /// the user's Retry — look the park up again, past any saved answer.
+  Future<ZoneState> load(PoiHit hit, ZonePlan plan, {bool parkCacheOnly = false, bool parkForce = false}) async {
     final now = immediate(hit, plan);
     if (now != null) return now;
     switch (plan.source) {
@@ -356,7 +383,7 @@ class ActivationZoneService {
               uncertainSummit: z.summitAtSearchEdge,
             ));
       case ZoneSource.park:
-        final r = await parks.lookup(hit, refKey: plan.osmRefKey, cacheOnly: parkCacheOnly);
+        final r = await parks.lookup(hit, refKey: plan.osmRefKey, cacheOnly: parkCacheOnly, force: parkForce);
         final m = r.match;
         if (m == null) {
           return ZoneState(hit, plan, ZoneStatus.unavailable, reason: r.failure ?? ZoneUnavailable.notFound);

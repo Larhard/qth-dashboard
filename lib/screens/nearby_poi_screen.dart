@@ -130,6 +130,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   Future<void> _checkOnline() async {
     final online = await (widget.isOnline ?? NetworkStatus.isOnline)();
     final p = _pos;
+    if (p != null) await _online.ready(); // the saved lookups open on first use
     final saved = p != null && _online.cachedAround(p.latitude, p.longitude) != null;
     if (mounted) {
       setState(() {
@@ -151,6 +152,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
       final online = await (widget.isOnline ?? NetworkStatus.isOnline)();
       final PlaygroundLookup r;
       if (online == false) {
+        await _online.ready();
         final saved = _online.cachedAround(p.latitude, p.longitude);
         if (saved == null) {
           _snack(const PlaygroundLookupException(PlaygroundLookupFailure.offline).message);

@@ -387,6 +387,14 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
     }
   }
 
+  /// Web: no conditional requests ([conditionalRequests] false), so only the
+  /// stale-at time matters; the validators are not read.
+  @override
+  Future<TileMeta?> meta(TileKey key) async {
+    final s = await staleAt(key);
+    return s == null ? null : (staleAtMs: s, lastModifiedMs: null, etag: null);
+  }
+
   /// Fallbacks asked for in the current window; read together.
   final List<(TileKey, int, Completer<TileFallback>)> _fallbacks = [];
 

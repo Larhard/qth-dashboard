@@ -165,6 +165,24 @@ void main() {
   });
 
   group('storage (P2-9)', () {
+    test('opened on first use, once (not at app start); an injected cache needs no container', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final tmp = Directory.systemTemp.createTempSync('qth_pg_lazy');
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => tmp.path);
+      await GetStorage.init();
+      await GetStorage().write(PlaygroundOnline.cacheKey, [
+        {'lat': _lat, 'lon': _lon, 'r': 3, 'at': DateTime.now().millisecondsSinceEpoch, 'rows': []}
+      ]);
+      final first = PlaygroundOnline.initStorage();
+      expect(identical(PlaygroundOnline.initStorage(), first), isTrue, reason: 'one open per process');
+      final online = PlaygroundOnline();
+      await online.ready();
+      expect(online.cachedAround(_lat, _lon, radiusKm: 2), isNotNull, reason: 'the migrated entry, read after ready()');
+      expect(GetStorage().read(PlaygroundOnline.cacheKey), isNull);
+      await service((_) async => http.Response('', 500)).ready(); // memory cache: immediate
+    });
+
     test('entries of the shared app box move into the own container once', () async {
       TestWidgetsFlutterBinding.ensureInitialized();
       final tmp = Directory.systemTemp.createTempSync('qth_pg_online');

@@ -503,6 +503,15 @@ abstract final class ZoneTuning {
   /// cached one is kept when that fails).
   static const Duration parkCacheMaxAge = Duration(days: 180);
 
+  /// "No boundary found" answers kept on the phone (most recent first), so
+  /// a park without one in OpenStreetMap is not asked again every session;
+  /// kept apart from [parkCacheMaxEntries] (they never evict a boundary).
+  static const int parkNotFoundMaxEntries = 50;
+
+  /// A saved "not found" older than this is looked up again (OSM gets
+  /// edited); the park's Retry always looks up again.
+  static const Duration parkNotFoundMaxAge = Duration(days: 30);
+
   /// Chunk files of the summit-zone data kept parsed (LRU).
   static const int summitChunkCache = 6;
 

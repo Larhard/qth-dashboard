@@ -13,6 +13,10 @@ import '../../config/tuning.dart';
 /// Tile address within one source (the tile server's host).
 typedef TileKey = ({String source, int z, int x, int y});
 
+/// A cached tile's HTTP freshness metadata without its bytes: when it goes
+/// stale and the validators a revalidation sends.
+typedef TileMeta = ({int staleAtMs, int? lastModifiedMs, String? etag});
+
 /// One cached tile: image bytes plus the HTTP freshness metadata.
 class StoredTile {
   final Uint8List bytes;
@@ -135,6 +139,11 @@ abstract interface class TileCacheBackend {
   /// Stale-at time (ms) of a cached tile without reading it, or null.
   Future<int?> staleAt(TileKey key);
 
+  /// Stale-at time and validators (Last-Modified, ETag) of a cached tile
+  /// without reading its bytes, or null (the preload's freshness check and
+  /// conditional re-fetch). Not an access for the LRU order.
+  Future<TileMeta?> meta(TileKey key);
+
   /// Cached ancestor (up to [levels] up) and children of a missing tile.
   Future<TileFallback> fallback(TileKey key, int levels);
 
@@ -144,8 +153,8 @@ abstract interface class TileCacheBackend {
   /// [preload]: a tile fetched ahead of viewing. It is not marked as used: a
   /// new one is stored with [preloadAccessAt] (or, when cached children
   /// exist, their newest access + 1, and its ancestors are marked above it),
-  /// a stale one re-fetched keeps its access time; its ancestors are not
-  /// touched otherwise.
+  /// a stale one re-fetched — or revalidated (304, no [bytes]) — keeps its
+  /// access time; its ancestors are not touched otherwise.
   void put(TileKey key,
       {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes, bool preload = false});
 

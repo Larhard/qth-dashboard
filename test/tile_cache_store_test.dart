@@ -44,6 +44,22 @@ void main() {
     s.close();
   });
 
+  test('meta: stale-at + validators without bytes; a preload 304 keeps the access time (evicted first still)', () {
+    now = 100000000;
+    final s = TileCacheStore.inMemory(clock: clock);
+    s.put(k(9, 1, 1), staleAtMs: 10, etag: '"p"', lastModifiedMs: 7, bytes: blob(100), preload: true);
+    s.put(k(9, 2, 2), staleAtMs: 10, bytes: blob(100)); // viewed now
+    expect(s.meta(k(9, 1, 1)), (staleAtMs: 10, lastModifiedMs: 7, etag: '"p"'));
+    expect(s.meta(k(9, 3, 3)), isNull);
+    now += 60000;
+    s.put(k(9, 1, 1), staleAtMs: 99999, preload: true); // the preload's 304
+    expect(s.meta(k(9, 1, 1)), (staleAtMs: 99999, lastModifiedMs: 7, etag: '"p"'));
+    s.trimTo(100);
+    expect(s.meta(k(9, 1, 1)), isNull, reason: 'still the preloaded, never viewed tile: evicted first');
+    expect(s.meta(k(9, 2, 2)), isNotNull);
+    s.close();
+  });
+
   test('replacing a tile keeps the counters exact', () {
     final s = TileCacheStore.inMemory(clock: clock);
     s.put(k(1, 0, 0), staleAtMs: 1, bytes: blob(100));

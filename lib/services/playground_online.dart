@@ -119,13 +119,20 @@ class PlaygroundOnline {
   static const storageContainer = 'playground_online';
   static const cacheKey = 'playground_online_cache';
 
-  /// Opens the cache container (call once at start-up, after
-  /// `GetStorage.init()`) and moves entries an older version kept in the
-  /// shared app box into it — once; the shared key is then removed.
-  static Future<void> initStorage() async {
-    await GetStorage.init(storageContainer);
-    await migrateLegacyCache(GetStorage(), GetStorage(storageContainer));
-  }
+  /// Opens the cache container (after `GetStorage.init()`) and moves entries
+  /// an older version kept in the shared app box into it — once; the shared
+  /// key is then removed. Runs once per process, on first use ([ready]), not
+  /// at start-up: most launches never look at saved lookups.
+  static Future<void> initStorage() => _storageInit ??= () async {
+        await GetStorage.init(storageContainer);
+        await migrateLegacyCache(GetStorage(), GetStorage(storageContainer));
+      }();
+  static Future<void>? _storageInit;
+
+  /// Completes once the cache can be read: the device container is opened
+  /// ([initStorage], once); immediate with an injected cache. Await before
+  /// [cachedAround] (sync); [lookupAround] / [clearCache] await it themselves.
+  Future<void> ready() => _cacheOverride != null ? Future.value() : initStorage();
 
   /// The one-time move of [initStorage] (test seam).
   @visibleForTesting
@@ -157,6 +164,7 @@ class PlaygroundOnline {
   /// [PlaygroundLookupException] is thrown.
   Future<PlaygroundLookup> lookupAround(double lat, double lon,
       {double radiusKm = PlaygroundTuning.onlineDefaultRadiusKm, bool refresh = false}) async {
+    await ready();
     final r = radiusKm.clamp(0.1, PlaygroundTuning.onlineMaxRadiusKm).toDouble();
     final cached = cachedAround(lat, lon, radiusKm: r);
     if (!refresh && cached != null && _now().difference(cached.fetchedAt) <= PlaygroundTuning.onlineCacheFreshAge) {
@@ -176,7 +184,8 @@ class PlaygroundOnline {
   }
 
   /// The newest cached lookup covering the point and radius (any age — see
-  /// [PlaygroundLookup.expired]), or null. No network: usable offline.
+  /// [PlaygroundLookup.expired]), or null. No network: usable offline. Await
+  /// [ready] first (the device container opens on first use).
   PlaygroundLookup? cachedAround(double lat, double lon,
       {double radiusKm = PlaygroundTuning.onlineDefaultRadiusKm}) {
     final now = _now();
@@ -192,7 +201,10 @@ class PlaygroundOnline {
   }
 
   /// Forget every cached lookup.
-  Future<void> clearCache() => _cache.write(const []);
+  Future<void> clearCache() async {
+    await ready();
+    await _cache.write(const []);
+  }
 
   // ── network ────────────────────────────────────────────────────────────────
 

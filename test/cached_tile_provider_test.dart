@@ -46,6 +46,13 @@ class FakeBackend implements TileCacheBackend {
   }
 
   @override
+  Future<TileMeta?> meta(TileKey key) async {
+    staleAtLookups++;
+    final t = tiles[key];
+    return t == null ? null : (staleAtMs: t.staleAtMs, lastModifiedMs: t.lastModifiedMs, etag: t.etag);
+  }
+
+  @override
   Future<bool> preloadRoom(int incomingBytes) async {
     roomChecks++;
     return room;
@@ -547,6 +554,60 @@ void main() {
         expect(p.preloadRequests, requests);
         expect(b.staleAtLookups, lookups, reason: 'checked this map\'s life');
         await p.dispose();
+      });
+    });
+
+    testWidgets('a stale tile is revalidated with the visible tiles\' validators; 304 refreshes metadata only',
+        (tester) async {
+      await tester.runAsync(() async {
+        for (final conditional in [true, false]) {
+          final b = FakeBackend()..conditional = conditional;
+          final sent = <(int, int, int), Map<String, String>>{};
+          final p = make(
+              b,
+              MockClient((req) async {
+                final t = zxy(req.url.path);
+                sent[t] = Map.of(req.headers);
+                if (req.headers['If-None-Match'] == '"v1"') {
+                  return Response('', 304, headers: {...cacheControl, 'etag': '"v1"'});
+                }
+                return Response.bytes(png2, 200, headers: cacheControl);
+              }));
+          for (var z = 1; z < 5; z++) {
+            final n = 1 << z;
+            for (var x = 0; x < n; x++) {
+              for (var y = 0; y < n; y++) {
+                b.tiles[(source: 'g.example', z: z, x: x, y: y)] = StoredTile(bytes: png, staleAtMs: farFuture);
+              }
+            }
+          }
+          const stale = (source: 'g.example', z: 2, x: 0, y: 0);
+          b.tiles[stale] = StoredTile(bytes: png, staleAtMs: 1, etag: '"v1"', lastModifiedMs: 0);
+          p.viewChanged(camAt(5, 10, 10, 2, 2));
+          await idle(p);
+          final h = sent[(2, 0, 0)]!;
+          final z0 = sent[(0, 0, 0)]!;
+          expect(z0.containsKey('If-None-Match') || z0.containsKey('If-Modified-Since'), isFalse,
+              reason: 'not cached: a plain GET');
+          if (conditional) {
+            expect(h['If-None-Match'], '"v1"');
+            expect(h['If-Modified-Since'], 'Thu, 01 Jan 1970 00:00:00 GMT');
+            expect(p.preloadNotModified, 1);
+            final put = b.puts.where((e) => e.$1 == stale).single;
+            expect(put.$2, isNull, reason: '304: metadata only, no body stored');
+            expect(put.$3, greaterThan(DateTime.now().millisecondsSinceEpoch), reason: 'fresh again');
+            expect(b.preloaded, contains(stale), reason: 'keeps its (preload) access time');
+            expect(b.tiles[stale]!.bytes, png, reason: 'the cached bytes are kept');
+            expect(p.preloadBodies, p.preloadRequests - 1, reason: 'the 304 downloaded no body');
+          } else {
+            expect(h.containsKey('If-None-Match') || h.containsKey('If-Modified-Since'), isFalse,
+                reason: 'web: no conditional headers (CORS preflight)');
+            expect(p.preloadNotModified, 0);
+            expect(b.tiles[stale]!.bytes, png2, reason: 're-fetched');
+            expect(p.preloadBodies, p.preloadRequests);
+          }
+          await p.dispose();
+        }
       });
     });
 

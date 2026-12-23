@@ -32,6 +32,12 @@ void main() {
     await GetStorage.init();
   });
 
+  test('install snackbar: a region update says the old version was removed and the space freed', () {
+    const m = OfflineMapInfo(fileName: 'f', name: 'Poland', format: 'png', sizeBytes: 1, attribution: 'a');
+    expect(installedMapMessage(m, null), 'Offline map installed: Poland');
+    expect(installedMapMessage(m, 350000000), 'Offline map installed: Poland. Old version removed (350 MB freed)');
+  });
+
   testWidgets('no network until a tap; offline catalogue error is friendly; aerial plan shown', (tester) async {
     await GetStorage().erase();
     OfflineMapService.instance.resetForTest();

@@ -213,6 +213,32 @@ void main() {
       expect(z.common.area.isEmpty, isFalse, reason: 'the bunker lies inside the park');
     });
 
+    test('Retry after "not found" asks again (past the saved answer), even in the same session', () async {
+      final cache = MemoryParkCache();
+      var n = 0;
+      var body = '{"elements":[]}';
+      final parks = ParkBoundaryOnline(
+          client: () => MockClient((_) async {
+                n++;
+                return http.Response(body, 200);
+              }),
+          isOnline: () async => true,
+          cache: cache);
+      await parks.lookup(park); // not found, saved
+      expect(n, 1);
+      final store = MemoryPinStore()..values[PinnedZones.storageKey] = [PinnedZoneRef.ofHit(park).toJson()];
+      final z = pins(store: store, parks: parks);
+      z.ensureLoaded();
+      await _settle();
+      expect(n, 1, reason: 'reload: the saved answer');
+      expect(z.stateOf(PinnedZoneRef.keyOfHit(park)).reason, ZoneUnavailable.notFound);
+      body = parkFixtureJson();
+      z.retry(PinnedZoneRef.keyOfHit(park));
+      await _settle();
+      expect(n, 2, reason: 'Retry forces a lookup');
+      expect(z.stateOf(PinnedZoneRef.keyOfHit(park)).status, ZoneStatus.shown);
+    });
+
     test('reload with a saved park boundary: drawn offline', () async {
       final cache = MemoryParkCache();
       final net = _Net(parkFixtureJson());
