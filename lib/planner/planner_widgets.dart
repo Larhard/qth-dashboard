@@ -27,9 +27,10 @@ class CategoryChips extends StatelessWidget {
         spacing: 4,
         runSpacing: 4,
         children: [
-          for (final cat in c.categories)
+          for (final (i, cat) in c.categories.indexed)
             Tooltip(
-              message: c.isEmpty(cat) ? '${cat.label} — no data in this build' : cat.label,
+              message: '${c.isEmpty(cat) ? '${cat.label} — no data in this build' : cat.label}'
+                  '${i < 9 ? ' (${i + 1})' : ''}',
               child: FilterChip(
                 key: ValueKey('chip_${cat.id}'),
                 selected: c.isEnabled(cat),
@@ -46,11 +47,23 @@ class CategoryChips extends StatelessWidget {
                     ? SizedBox.square(
                         dimension: 10, child: CircularProgressIndicator(strokeWidth: 1.5, color: p.poi(cat)))
                     : _Dot(color: p.poi(cat), hollow: !c.isEnabled(cat)),
-                label: Text(cat.tag,
-                    style: TextStyle(
-                        fontSize: 12,
-                        color: c.isEnabled(cat) ? p.textPrimary : p.textDim,
-                        decoration: c.isEmpty(cat) ? TextDecoration.lineThrough : null)),
+                label: Row(mainAxisSize: MainAxisSize.min, children: [
+                  // The key that toggles it (1–9). A RichText, so the chip's
+                  // own text stays exactly the tag.
+                  if (i < 9) ...[
+                    RichText(
+                        key: ValueKey('chip_key_${cat.id}'),
+                        text: TextSpan(
+                            text: '${i + 1}',
+                            style: TextStyle(fontSize: 10, color: p.textFaint, fontFamily: 'monospace'))),
+                    const SizedBox(width: 4),
+                  ],
+                  Text(cat.tag,
+                      style: TextStyle(
+                          fontSize: 12,
+                          color: c.isEnabled(cat) ? p.textPrimary : p.textDim,
+                          decoration: c.isEmpty(cat) ? TextDecoration.lineThrough : null)),
+                ]),
               ),
             ),
         ],
@@ -159,8 +172,22 @@ class PlannerSearchBox extends StatefulWidget {
 
   /// The box was cleared.
   final VoidCallback? onCleared;
+
+  /// A result was selected with n / N (the planner centres it).
+  final ValueChanged<SearchResult>? onSelect;
+
+  /// A query was submitted with Enter (the planner hands the keyboard back
+  /// to the map, so n / N step through the results).
+  final VoidCallback? onSubmitted;
   const PlannerSearchBox(
-      {super.key, required this.dayMode, required this.onSearch, required this.onPick, this.onQuery, this.onCleared});
+      {super.key,
+      required this.dayMode,
+      required this.onSearch,
+      required this.onPick,
+      this.onQuery,
+      this.onCleared,
+      this.onSelect,
+      this.onSubmitted});
 
   @override
   State<PlannerSearchBox> createState() => PlannerSearchBoxState();
@@ -168,17 +195,77 @@ class PlannerSearchBox extends StatefulWidget {
 
 class PlannerSearchBoxState extends State<PlannerSearchBox> {
   final _text = TextEditingController();
+  final _focus = FocusNode(debugLabel: 'planner search');
+  final _scroll = ScrollController();
+  static const _rowHeight = 48.0;
   List<SearchResult>? _results;
   bool _busy = false;
+
+  /// The result selected with n / N (index into [_results]).
+  int? _sel;
 
   @override
   void dispose() {
     _text.dispose();
+    _focus.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
   /// The text in the box.
   String get text => _text.text;
+
+  /// Nothing typed, no results listed.
+  bool get isClear => _text.text.isEmpty && _results == null;
+
+  /// Results are listed (n / N step through them).
+  bool get hasResults => _results?.isNotEmpty ?? false;
+
+  /// A result is selected (Enter opens it).
+  bool get hasSelection => _sel != null && hasResults;
+
+  /// `/`: the keyboard into the box, its text selected.
+  void focus() {
+    _focus.requestFocus();
+    _text.selection = TextSelection(baseOffset: 0, extentOffset: _text.text.length);
+  }
+
+  /// n / N: selects the next / previous result ([delta] steps, wrapping)
+  /// and reports it ([PlannerSearchBox.onSelect]).
+  void step(int delta) {
+    final r = _results;
+    if (r == null || r.isEmpty) return;
+    final i = _sel == null ? (delta > 0 ? delta - 1 : r.length + delta) : _sel! + delta;
+    setState(() => _sel = i % r.length);
+    // Keep the selected row in view.
+    if (_scroll.hasClients) {
+      final top = _sel! * _rowHeight, pos = _scroll.position;
+      if (top < pos.pixels) {
+        _scroll.jumpTo(top);
+      } else if (top + _rowHeight > pos.pixels + pos.viewportDimension) {
+        _scroll.jumpTo((top + _rowHeight - pos.viewportDimension).clamp(0.0, pos.maxScrollExtent));
+      }
+    }
+    widget.onSelect?.call(r[_sel!]);
+  }
+
+  /// Enter on the map: opens the selected result (the list stays for n / N).
+  void openSelected() {
+    final r = _results, i = _sel;
+    if (r == null || i == null || i >= r.length) return;
+    widget.onPick(r[i]);
+  }
+
+  /// Esc on the map: empties the box and the results.
+  void clear() {
+    if (isClear) return;
+    setState(() {
+      _text.clear();
+      _results = null;
+      _sel = null;
+    });
+    widget.onCleared?.call();
+  }
 
   /// Puts [q] in the box and searches it (from the address /search?q=…).
   Future<void> search(String q) {
@@ -188,6 +275,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
 
   Future<void> _submit(String q) {
     widget.onQuery?.call(q);
+    widget.onSubmitted?.call();
     return _run(q);
   }
 
@@ -203,9 +291,15 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
     if (!mounted) return;
     if (r.length == 1) {
       widget.onPick(r.first);
-      setState(() => _results = null);
+      setState(() {
+        _results = null;
+        _sel = null;
+      });
     } else {
-      setState(() => _results = r);
+      setState(() {
+        _results = r;
+        _sel = null;
+      });
     }
   }
 
@@ -224,9 +318,10 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
             child: TextField(
               key: const ValueKey('planner_search'),
               controller: _text,
+              focusNode: _focus,
               style: TextStyle(color: p.textPrimary, fontSize: 14),
               decoration: InputDecoration(
-                hintText: 'Reference, name, lat lon or locator — Enter',
+                hintText: 'Reference, name, lat lon or locator — Enter  ( / )',
                 prefixIcon: _busy
                     ? Padding(
                         padding: const EdgeInsets.all(12),
@@ -239,13 +334,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                     : IconButton(
                         tooltip: 'Clear',
                         icon: Icon(Icons.close, color: p.textDim, size: 18),
-                        onPressed: () {
-                          setState(() {
-                            _text.clear();
-                            _results = null;
-                          });
-                          widget.onCleared?.call();
-                        },
+                        onPressed: clear,
                       ),
               ),
               onChanged: (_) => setState(() {}),
@@ -266,16 +355,24 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                           style: TextStyle(color: p.textDim, fontSize: 13)),
                     )
                   : ListView.builder(
+                      controller: _scroll,
                       shrinkWrap: true,
+                      itemExtent: _rowHeight,
                       padding: EdgeInsets.zero,
                       itemCount: results.length,
                       itemBuilder: (_, i) {
                         final r = results[i];
                         final color = r.hit != null ? p.poi(r.hit!.category) : p.textSecondary;
-                        return InkWell(
+                        return Material(
+                          key: ValueKey('search_result_$i'),
+                          color: i == _sel ? p.rippleMuted.withValues(alpha: 0.22) : Colors.transparent,
+                          child: InkWell(
                           onTap: () {
                             widget.onPick(r);
-                            setState(() => _results = null);
+                            setState(() {
+                              _results = null;
+                              _sel = null;
+                            });
                           },
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -300,6 +397,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                               ),
                             ]),
                           ),
+                        ),
                         );
                       },
                     ),

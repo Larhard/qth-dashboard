@@ -240,6 +240,32 @@ browser on Windows or Linux. It is a static site (see
 - Reference lists are the ones **bundled at build time** (most program sites
   block browser downloads); rebuild to update them. Reopening restores the
   last map position.
+- **Bandplan** and **Program guides** have their own toolbar buttons (and
+  stay in the ⋮ menu).
+
+#### Keyboard shortcuts
+
+Press **`?`** (or the keyboard button in the toolbar) for the full list. Keys
+work when no text field has focus; **Esc** leaves a field. Obvious keys and
+vim keys both work. One registry (`lib/planner/planner_shortcuts.dart`)
+drives the keys, the `?` help, the palette and the tooltips.
+
+| Keys | Action |
+|---|---|
+| `?` | Keyboard shortcuts (help) |
+| `:` or `Ctrl+K` | Command palette: fuzzy search over every action, each program by name or id, `go to 49.5 20.1`, `zoom 12`; vim aliases `:q`, `:bandplan`, `:guides`, `:night`, `:sota`. Recently used commands come first. Inside: `↑ ↓` / `Ctrl+N Ctrl+P` / `Ctrl+J Ctrl+K` move, `Enter` runs, `Esc` closes |
+| `Esc` | Closes the topmost thing: dialog, sheet, menu, help, palette, POI details, screen (back through the address). On the plain map: cancels Add mode, else clears the search |
+| `d` | Day / night (pure red) |
+| `b` / `g` | Bandplan / Program guides (again: close). Each gets its own address, so Back works |
+| `←↓↑→` or `h j k l` | Pan the map (smooth; hold to keep moving). With `Shift` (`H J K L`): a bigger step |
+| `+` `=` `i` / `-` `o` | Zoom in / out |
+| count + key | Repeat a move or zoom: `3j`, `2+` (the pending count shows in the corner) |
+| `1`–`9` | Toggle the first nine layers, in chip order (each chip shows its digit). A digit followed within 0.4 s by a move or zoom key is a count instead |
+| `p` | Program picker: type to filter, `j k` / `↑ ↓` move, `Space` toggles (stays open), `Enter` toggles and closes, `a` all on, `x` all off (`a` / `x` / `j` / `k` only while the filter is empty) |
+| `/` | Search box. After a search: `n` / `Shift+N` next / previous result (centred), `Enter` opens its details |
+
+Browser and system keys (`Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+R`, `F5`, Alt and
+Meta combinations) are never taken.
 
 ### Day / Night mode
 - **Day** — semantic colour palette: green = GPS, yellow = TRK, amber = MGRS/time, cyan = ports, orange = nav waypoints, red = emergency

@@ -207,8 +207,10 @@ abstract final class PlannerTuning {
   static const double panelAutoCollapseWidth = 900;
 
   /// Below this window width (px) the toolbar's "Show: …" activation filter
-  /// is icon-only (its label moves to the tooltip) so the toolbar never overflows.
-  static const double showLabelMinWidth = 1100;
+  /// and the map background menu are icon-only (their labels move to the
+  /// tooltips) so the toolbar never overflows (with the Bandplan / Program
+  /// guides / shortcuts buttons of S30).
+  static const double showLabelMinWidth = 1240;
 
   /// Search: at most this many results are listed.
   static const int searchMaxResults = 30;
@@ -231,6 +233,32 @@ abstract final class PlannerTuning {
   /// browser in between, so no single task blocks the page long enough to
   /// drop frames or delay input (browser "long task" threshold: 50 ms).
   static const int webWorkSliceMs = 8;
+
+  /// Keyboard pan step (h j k l / arrows) as a fraction of the map's width or
+  /// height; Shift (H J K L / Shift+arrows) uses [keyPanBigFraction].
+  static const double keyPanFraction = 0.2;
+  static const double keyPanBigFraction = 0.6;
+
+  /// Keyboard pans / zooms glide to the new view in this long (one animation,
+  /// retargeted by further presses or key repeat — never piled up).
+  static const int keyCameraAnimMs = 160;
+
+  /// Key repeat may run the camera target at most this many single steps
+  /// ahead of the camera (no runaway after the key is released).
+  static const double keyPanMaxLeadSteps = 2;
+
+  /// A vim count (e.g. "12" of "12j") is dropped this long after its last digit.
+  static const int keyCountTimeoutMs = 1500;
+
+  /// A single digit is both a count ("3j") and a layer toggle ("3"): with no
+  /// move / zoom key within this long, it toggles the layer.
+  static const int keyDigitToggleDelayMs = 400;
+
+  /// Counts are capped (two digits; a pan of 99 steps is never meant).
+  static const int keyMaxCount = 20;
+
+  /// The command palette lists this many recently used commands first.
+  static const int paletteRecentMax = 8;
 
   /// Start view (central Europe) when nothing is saved.
   static const double startLat = 50;

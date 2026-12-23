@@ -220,12 +220,22 @@ String formatMb(int bytes) {
 }
 
 /// Opens the "Make available offline…" dialog.
+///
+/// A click beside it does not close it (barrierDismissible: false — that
+/// also switches off Flutter's own Esc), so Esc is wired here: it closes the
+/// dialog like "Close"; a download keeps running (reopen to see it).
 Future<void> showOfflineDialog(BuildContext context, {required OfflineController controller, required bool dayMode}) {
   controller.load();
   return showDialog<void>(
     context: context,
     barrierDismissible: false,
-    builder: (_) => OfflineDialog(controller: controller, dayMode: dayMode),
+    builder: (ctx) => Actions(
+      actions: {
+        DismissIntent: CallbackAction<DismissIntent>(onInvoke: (_) => Navigator.of(ctx).maybePop()),
+      },
+      // Focus inside the Actions, so Esc finds them (the route's own scope is above).
+      child: Focus(autofocus: true, child: OfflineDialog(controller: controller, dayMode: dayMode)),
+    ),
   );
 }
 

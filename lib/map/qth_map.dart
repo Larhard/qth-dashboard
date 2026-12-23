@@ -125,6 +125,11 @@ class QthMap extends StatefulWidget {
   /// licences screen). Null: the line is not tappable.
   final VoidCallback? onAttributionTap;
 
+  /// flutter_map's own keyboard handling (default: its arrow-key panning).
+  /// The web planner passes [KeyboardOptions.disabled]-like options: its own
+  /// shortcuts move the camera (no double moves).
+  final KeyboardOptions keyboardOptions;
+
   const QthMap({
     super.key,
     required this.dayMode,
@@ -149,6 +154,7 @@ class QthMap extends StatefulWidget {
     this.onPositionChanged,
     this.children = const [],
     this.onAttributionTap,
+    this.keyboardOptions = const KeyboardOptions(),
   });
 
   @override
@@ -276,8 +282,9 @@ class _QthMapState extends State<QthMap> {
         backgroundColor: p.mapWater,
         // flutter_map draws a grey placeholder grid by default — not pure red.
         backgroundGridOptions: null,
-        interactionOptions: const InteractionOptions(
+        interactionOptions: InteractionOptions(
           flags: InteractiveFlag.all & ~InteractiveFlag.rotate,
+          keyboardOptions: widget.keyboardOptions,
         ),
         onTap: _onTap,
         onLongPress: widget.onLongPress == null ? null : (_, point) => widget.onLongPress!(point),

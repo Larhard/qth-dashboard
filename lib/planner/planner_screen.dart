@@ -1,11 +1,16 @@
 /// Main planner layout: toolbar, POI category chips (multi-select), the map
 /// with search / legend / POI details on top, and the waypoint side panel.
+///
+/// Keyboard (S30): the screen is the [PlannerCommandHost] of the command
+/// registry (planner_shortcuts.dart); the app shell (planner_app.dart) feeds
+/// it the keys.
 library;
+
+import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
-import 'package:flutter_map/flutter_map.dart' show CameraFit, LatLngBounds, MapController;
+import 'package:flutter_map/flutter_map.dart' show CameraFit, KeyboardOptions, LatLngBounds, MapCamera, MapController;
 import 'package:get_storage/get_storage.dart';
 import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:url_launcher/url_launcher.dart' as launcher;
@@ -45,9 +50,11 @@ import '../widgets/program_guide_screen.dart' show openProgramList;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
 import 'planner_gpx.dart';
+import 'planner_keys_ui.dart';
 import 'planner_offline.dart';
 import 'planner_router.dart';
 import 'planner_search.dart';
+import 'planner_shortcuts.dart';
 import 'planner_widgets.dart';
 import 'poi_details.dart';
 
@@ -73,7 +80,12 @@ class PlannerScreen extends StatefulWidget {
       this.overlapFinder,
       this.offline,
       this.tileCache,
-      this.nav});
+      this.nav,
+      this.keys});
+
+  /// Where the app shell's key handler finds this screen's commands (null:
+  /// no keyboard shortcuts).
+  final PlannerKeys? keys;
 
   /// The address router (planner_router.dart): opens POI details / search /
   /// screens from the address and keeps the address in step with the map.
@@ -100,8 +112,36 @@ class PlannerScreen extends StatefulWidget {
   State<PlannerScreen> createState() => _PlannerScreenState();
 }
 
-class _PlannerScreenState extends State<PlannerScreen> {
+class _PlannerScreenState extends State<PlannerScreen>
+    with SingleTickerProviderStateMixin
+    implements PlannerCommandHost {
   final _map = MapController();
+
+  /// The map's keyboard focus (a click on the map takes it back from a field).
+  final _mapFocus = FocusNode(debugLabel: 'planner map');
+
+  /// Every command (keys, palette, help, tooltips): planner_shortcuts.dart.
+  late final List<PlannerCommand> _commands = plannerCommands(this);
+  late final PlannerKeyDispatcher _keys = PlannerKeyDispatcher(commands: _commands);
+  late final PaletteRecents _recents = PaletteRecents(
+    read: () => GetStorage().read<List<dynamic>>(paletteRecentKey)?.map((e) => '$e').toList(),
+    write: (ids) => GetStorage().write(paletteRecentKey, ids),
+  );
+  static const paletteRecentKey = 'planner_palette_recent';
+
+  PlannerCommand _cmd(String id) => _commands.firstWhere((c) => c.id == id);
+
+  /// Keyboard pans / zooms: one animation, retargeted by each press.
+  /// Created on the first key move.
+  AnimationController? _camAnimC;
+  AnimationController get _camAnim => _camAnimC ??= AnimationController(
+      vsync: this, duration: const Duration(milliseconds: PlannerTuning.keyCameraAnimMs))
+    ..addListener(_camTick)
+    ..addStatusListener((s) {
+      if (s == AnimationStatus.completed) _camTo = null;
+    });
+  LatLng? _camFrom, _camTo;
+  double _zFrom = 0, _zTo = 0;
   bool? _panelOpen; // null → decided by window width on first build
   late final PlannerView _startView;
   final _searchKey = GlobalKey<PlannerSearchBoxState>();
@@ -188,6 +228,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
     c.addListener(_syncZone);
     _pins.addListener(_onPins);
     _pins.ensureLoaded(); // the planner may look park boundaries up online
+    final keys = widget.keys;
+    if (keys != null) keys.dispatcher = _keys;
   }
 
   void _onPins() {
@@ -201,6 +243,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
 
   @override
   void dispose() {
+    if (identical(widget.keys?.dispatcher, _keys)) widget.keys!.dispatcher = null;
+    _keys.dispose();
+    _camAnimC?.dispose();
+    _mapFocus.dispose();
     widget.nav?.removeListener(_onNav);
     c.settledView.removeListener(_onSettled);
     c.removeListener(_syncZone);
@@ -339,6 +385,8 @@ class _PlannerScreenState extends State<PlannerScreen> {
   // ── Map interaction ───────────────────────────────────────────────────────
 
   void _onPointerDown(PointerDownEvent e) {
+    // A click on the map takes the keyboard back from a text field.
+    if (!_mapFocus.hasPrimaryFocus) _mapFocus.requestFocus();
     _downPos = e.localPosition;
     _downTime = e.timeStamp;
     _downButtons = e.buttons;
@@ -582,6 +630,7 @@ class _PlannerScreenState extends State<PlannerScreen> {
         _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
         _More.offline => _openOffline(),
         _More.tileCache => _openTileCache(),
+        _More.shortcuts => showHelp(),
         _More.licences => showLicensePage(
             context: context,
             applicationName: 'QTH Planner',
@@ -593,6 +642,192 @@ class _PlannerScreenState extends State<PlannerScreen> {
   void _safeSnack(String text) {
     if (mounted) _snack(text);
   }
+
+  // ── Keyboard (PlannerCommandHost; keys and palette: planner_shortcuts.dart) ──
+
+  @override
+  bool get dayMode => c.dayMode;
+
+  @override
+  void toggleNight() => c.toggleDayMode();
+
+  @override
+  void showHelp() => showShortcutHelp(context, dayMode: c.dayMode, commands: _commands);
+
+  @override
+  Future<void> openPalette(KeyContext from) async {
+    final e = await showCommandPalette(context,
+        dayMode: c.dayMode,
+        entries: (q) => paletteEntries(q, _commands, host: this, context: from, recent: _recents.ids));
+    if (e == null || !mounted) return;
+    final cmd = e.command;
+    if (cmd != null) {
+      _recents.use(cmd.id);
+      _keys.run(cmd, from);
+    } else {
+      e.action?.call();
+    }
+  }
+
+  @override
+  void escape(KeyContext from) {
+    if (from == KeyContext.screen) {
+      final nav = widget.nav;
+      nav != null ? nav.close() : Navigator.maybePop(context);
+      return;
+    }
+    if (c.addMode) {
+      c.setAddMode(false);
+      return;
+    }
+    final box = _searchKey.currentState;
+    if (box != null && !box.isClear) {
+      box.clear();
+      return;
+    }
+    if (c.selectedPoi != null) c.selectPoi(null);
+  }
+
+  @override
+  void toggleBandplan() {
+    final nav = widget.nav;
+    if (nav != null && nav.location is BandplanLocation) return nav.close();
+    _onMore(_More.bandplan);
+  }
+
+  @override
+  void toggleGuides() {
+    final nav = widget.nav;
+    if (nav != null && nav.location is GuidesLocation) return nav.close();
+    _onMore(_More.programGuides);
+  }
+
+  MapCamera? get _camera {
+    try {
+      return _map.camera;
+    } catch (_) {
+      return null; // not laid out yet
+    }
+  }
+
+  @override
+  void pan(double fx, double fy, int count) {
+    final cam = _camera;
+    if (cam == null) return;
+    final size = cam.nonRotatedSize;
+    final z = _camTo != null ? _zTo : cam.zoom;
+    final one = Offset(fx * size.width, fy * size.height);
+    final ww = cam.getWorldWidthAtZoom(z);
+    final cur = cam.projectAtZoom(cam.center, z);
+    var p = cam.projectAtZoom(_camTo ?? cam.center, z) + one * count.toDouble();
+    // Key repeat must not run the target far ahead of the camera (per axis,
+    // so presses on both axes still add up).
+    var lead = p - cur;
+    if (lead.dx.abs() > ww / 2) lead = lead.translate(lead.dx > 0 ? -ww : ww, 0); // across ±180°
+    const steps = PlannerTuning.keyPanMaxLeadSteps;
+    final n = math.max(count.toDouble(), steps);
+    final mx = math.max(one.dx.abs() * n, size.width * PlannerTuning.keyPanFraction * steps);
+    final my = math.max(one.dy.abs() * n, size.height * PlannerTuning.keyPanFraction * steps);
+    p = cur + Offset(lead.dx.clamp(-mx, mx), lead.dy.clamp(-my, my));
+    final x = (p.dx % ww + ww) % ww, y = p.dy.clamp(0.0, ww);
+    _animateTo(cam.unprojectAtZoom(Offset(x, y), z), z);
+  }
+
+  @override
+  void zoomBy(double delta) {
+    final cam = _camera;
+    if (cam == null) return;
+    var z = (_camTo != null ? _zTo : cam.zoom) + delta;
+    final lead = math.max(delta.abs(), PlannerTuning.keyPanMaxLeadSteps);
+    z = z.clamp(cam.zoom - lead, cam.zoom + lead).clamp(MapTuning.minZoom, MapTuning.maxZoom).toDouble();
+    _animateTo(_camTo ?? cam.center, z);
+  }
+
+  @override
+  void zoomTo(double zoom) {
+    final cam = _camera;
+    if (cam != null) _animateTo(_camTo ?? cam.center, zoom.clamp(MapTuning.minZoom, MapTuning.maxZoom).toDouble());
+  }
+
+  @override
+  void goTo(double lat, double lon) {
+    final cam = _camera;
+    if (cam == null) return;
+    _camAnimC?.stop();
+    _camTo = null;
+    _flyTo(lat, lon, math.max(cam.zoom, PlannerTuning.flyToZoom));
+  }
+
+  void _animateTo(LatLng to, double zoom) {
+    final cam = _camera;
+    if (cam == null) return;
+    _camFrom = cam.center;
+    _zFrom = cam.zoom;
+    _camTo = to;
+    _zTo = zoom;
+    _camAnim.forward(from: 0);
+  }
+
+  void _camTick() {
+    final from = _camFrom, to = _camTo;
+    if (from == null || to == null) return;
+    final t = Curves.easeOutCubic.transform(_camAnim.value);
+    var dLon = to.longitude - from.longitude;
+    if (dLon > 180) dLon -= 360;
+    if (dLon < -180) dLon += 360;
+    var lon = from.longitude + dLon * t;
+    if (lon > 180) lon -= 360;
+    if (lon < -180) lon += 360;
+    _map.move(LatLng(from.latitude + (to.latitude - from.latitude) * t, lon), _zFrom + (_zTo - _zFrom) * t);
+  }
+
+  @override
+  void focusSearch() => _searchKey.currentState?.focus();
+
+  @override
+  bool get hasSearchResults => _searchKey.currentState?.hasResults ?? false;
+
+  @override
+  void searchStep(int delta) => _searchKey.currentState?.step(delta);
+
+  @override
+  bool get hasSearchSelection => _searchKey.currentState?.hasSelection ?? false;
+
+  @override
+  void openSearchSelection() => _searchKey.currentState?.openSelected();
+
+  @override
+  List<PoiCategory> get layers => c.categories;
+
+  @override
+  bool isLayerOn(PoiCategory cat) => c.isEnabled(cat);
+
+  @override
+  void setLayer(PoiCategory cat, bool on) => c.setEnabled(cat, on);
+
+  @override
+  void openProgramPicker() => showProgramPicker(context, controller: c);
+
+  @override
+  bool get canOffline => _offline != null;
+
+  @override
+  void openOffline() => _openOffline();
+
+  @override
+  bool get canTileCache => _tileCache != null;
+
+  @override
+  void openTileCache() => _openTileCache();
+
+  @override
+  void toggleWaypoints() {
+    final open = _panelOpen ?? MediaQuery.sizeOf(context).width >= PlannerTuning.panelAutoCollapseWidth;
+    setState(() => _panelOpen = !open);
+  }
+
+  @override
+  void showLicences() => _onMore(_More.licences);
 
   // ── Build ─────────────────────────────────────────────────────────────────
 
@@ -641,14 +876,10 @@ class _PlannerScreenState extends State<PlannerScreen> {
     final width = MediaQuery.sizeOf(context).width;
     final panelOpen = _panelOpen ?? width >= PlannerTuning.panelAutoCollapseWidth;
 
-    return CallbackShortcuts(
-      bindings: {
-        const SingleActivator(LogicalKeyboardKey.escape): () {
-          c.setAddMode(false);
-          c.selectPoi(null);
-        },
-      },
-      child: Focus(
+    // Keys arrive through the app shell's handler (planner_app.dart; Esc etc.
+    // in [escape]); this node keeps the keyboard on the map page.
+    return Focus(
+        focusNode: _mapFocus,
         autofocus: true,
         child: Scaffold(
           appBar: AppBar(
@@ -663,7 +894,19 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   if (c.isEnabled(PoiCategory.playground)) _RestrictedToggle(dayMode: c.dayMode, service: _act),
                 ]),
               ),
-              _TilesMenu(controller: c),
+              _TilesMenu(controller: c, compact: width < PlannerTuning.showLabelMinWidth),
+              IconButton(
+                key: const ValueKey('planner_bandplan_button'),
+                tooltip: _cmd(Cmd.bandplan).tip(),
+                icon: Icon(_More.bandplan.icon),
+                onPressed: toggleBandplan,
+              ),
+              IconButton(
+                key: const ValueKey('planner_guides_button'),
+                tooltip: _cmd(Cmd.guides).tip(),
+                icon: Icon(_More.programGuides.icon),
+                onPressed: toggleGuides,
+              ),
               IconButton(
                 tooltip: 'Open GPX (adds its waypoints)',
                 icon: const Icon(Icons.file_open_outlined),
@@ -677,9 +920,24 @@ class _PlannerScreenState extends State<PlannerScreen> {
               if (_offline case final OfflineController o)
                 OfflineIndicator(controller: o, dayMode: c.dayMode, onOpen: _openOffline),
               _MoreMenu(
-                  dayMode: c.dayMode, onSelected: _onMore, offline: _offline != null, tileCache: _tileCache != null),
+                  dayMode: c.dayMode,
+                  onSelected: _onMore,
+                  offline: _offline != null,
+                  tileCache: _tileCache != null,
+                  keyOf: (m) => switch (m) {
+                        _More.programGuides => _cmd(Cmd.guides).keys.first.label,
+                        _More.bandplan => _cmd(Cmd.bandplan).keys.first.label,
+                        _More.shortcuts => _cmd(Cmd.help).keys.first.label,
+                        _ => null,
+                      }),
               IconButton(
-                tooltip: c.dayMode ? 'Night mode (red)' : 'Day mode',
+                key: const ValueKey('planner_help_button'),
+                tooltip: _cmd(Cmd.help).tip(),
+                icon: const Icon(Icons.keyboard_outlined),
+                onPressed: showHelp,
+              ),
+              IconButton(
+                tooltip: _cmd(Cmd.night).tip(c.dayMode ? 'Night mode (red)' : 'Day mode'),
                 icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
                 onPressed: c.toggleDayMode,
               ),
@@ -715,7 +973,6 @@ class _PlannerScreenState extends State<PlannerScreen> {
             ],
           ),
         ),
-      ),
     );
   }
 
@@ -755,6 +1012,9 @@ class _PlannerScreenState extends State<PlannerScreen> {
                   clusterCellPx: PlannerTuning.clusterCellPx,
                   nav: NavOverlay(waypoints: c.waypoints, target: c.active),
                   onTapPoi: _onTapPoi,
+                  // The planner's own keys move the camera (no double moves).
+                  keyboardOptions: const KeyboardOptions(
+                      enableArrowKeysPanning: false, performLeapTriggerDuration: null, autofocus: false),
                   onTapWaypoint: (w) {
                     c.selectWaypoint(w.id);
                     _openPanel();
@@ -799,7 +1059,14 @@ class _PlannerScreenState extends State<PlannerScreen> {
               onSearch: _search,
               onPick: _pickResult,
               onQuery: _onQuery,
-              onCleared: _onSearchCleared),
+              onCleared: _onSearchCleared,
+              onSelect: (r) => _flyTo(r.lat, r.lon, r.zoom),
+              onSubmitted: _mapFocus.requestFocus),
+        ),
+        Positioned(
+          right: 10,
+          bottom: 30,
+          child: KeyCountHint(pending: _keys.pending, dayMode: c.dayMode),
         ),
         if (c.addMode)
           Positioned(
@@ -870,6 +1137,7 @@ enum _More {
   exportActivations('Export activations…', Icons.save_alt_outlined),
   offline('Make available offline…', Icons.offline_pin_outlined),
   tileCache('Map tile cache…', Icons.cached),
+  shortcuts('Keyboard shortcuts', Icons.keyboard_outlined),
   licences('Licences & data credits', Icons.info_outline);
 
   final String label;
@@ -887,14 +1155,18 @@ class _MoreMenu extends StatelessWidget {
   final bool offline;
   /// Offers "Map tile cache…".
   final bool tileCache;
-  const _MoreMenu({required this.dayMode, required this.onSelected, this.offline = false, this.tileCache = false});
+
+  /// The key of an item (shown at its right), null for none.
+  final String? Function(_More)? keyOf;
+  const _MoreMenu(
+      {required this.dayMode, required this.onSelected, this.offline = false, this.tileCache = false, this.keyOf});
 
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(dayMode);
     return PopupMenuButton<_More>(
       key: const ValueKey('planner_more_menu'),
-      tooltip: 'Program guides, bandplan, activations import / export, licences',
+      tooltip: 'Program guides, bandplan, activations import / export, shortcuts, licences',
       icon: Icon(Icons.more_vert, color: p.textSecondary),
       onSelected: onSelected,
       itemBuilder: (_) => [
@@ -906,6 +1178,10 @@ class _MoreMenu extends StatelessWidget {
                 Icon(m.icon, color: p.textSecondary, size: 20),
                 const SizedBox(width: 12),
                 Flexible(child: Text(m.label, style: TextStyle(color: p.textPrimary))),
+                if (keyOf?.call(m) case final k?) ...[
+                  const SizedBox(width: 16),
+                  Text(k, style: TextStyle(color: p.textDim, fontSize: 12, fontFamily: 'monospace')),
+                ],
               ]),
             ),
       ],
@@ -915,13 +1191,16 @@ class _MoreMenu extends StatelessWidget {
 
 class _TilesMenu extends StatelessWidget {
   final PlannerController controller;
-  const _TilesMenu({required this.controller});
+
+  /// Narrow window: icon only (the background's name in the tooltip).
+  final bool compact;
+  const _TilesMenu({required this.controller, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(controller.dayMode);
     return PopupMenuButton<PlannerTiles>(
-      tooltip: 'Map background',
+      tooltip: compact ? 'Map background: ${controller.tiles.shortLabel}' : 'Map background',
       initialValue: controller.tiles,
       onSelected: controller.setTiles,
       itemBuilder: (_) => [
@@ -933,8 +1212,10 @@ class _TilesMenu extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.layers_outlined, color: p.textSecondary),
-          const SizedBox(width: 6),
-          Text(controller.tiles.shortLabel, style: TextStyle(color: p.textSecondary, fontSize: 13)),
+          if (!compact) ...[
+            const SizedBox(width: 6),
+            Text(controller.tiles.shortLabel, style: TextStyle(color: p.textSecondary, fontSize: 13)),
+          ],
           Icon(Icons.arrow_drop_down, color: p.textSecondary),
         ]),
       ),

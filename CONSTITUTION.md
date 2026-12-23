@@ -563,6 +563,8 @@ lib/
 │   ├── planner_gpx.dart         # Browser GPX open / download (plans to / from the phone)
 │   ├── planner_activations.dart # Activation import / export via browser files
 │   ├── planner_widgets.dart     # Chips, legend, search box, side panel, dialogs
+│   ├── planner_shortcuts.dart   # Keyboard: ONE command registry (keys, help, palette, tooltips) + dispatcher
+│   ├── planner_keys_ui.dart     # `?` help, `:` / Ctrl+K palette, `p` program picker, count hint
 │   └── poi_details.dart         # The phone's detail sheets in a bottom sheet
 ├── screens/
 │   ├── home_screen.dart         # Primary dashboard (large; see §10 for split plan)

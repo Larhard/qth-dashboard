@@ -311,11 +311,11 @@ void main() {
 
   testWidgets('night mode toggles and persists', (tester) async {
     await pumpPlanner(tester);
-    await tester.tap(find.byTooltip('Night mode (red)'));
+    await tester.tap(find.byTooltip('Night mode (red) (d)'));
     await settle(tester);
     expect(controller.dayMode, isFalse);
     expect(GetStorage().read<bool>(PlannerController.dayModeKey), isFalse);
-    expect(find.byTooltip('Day mode'), findsOneWidget);
+    expect(find.byTooltip('Day mode (d)'), findsOneWidget);
   });
 
   testWidgets('narrow window: panel collapsed by default and can be opened', (tester) async {

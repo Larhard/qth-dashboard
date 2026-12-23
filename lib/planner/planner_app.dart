@@ -5,6 +5,7 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../map/basemap_layer.dart';
 import '../map/tile_cache/tile_cache_backend.dart' show TileCacheAdmin;
@@ -21,6 +22,7 @@ import 'planner_controller.dart';
 import 'planner_history.dart';
 import 'planner_router.dart';
 import 'planner_screen.dart';
+import 'planner_shortcuts.dart';
 
 class PlannerApp extends StatefulWidget {
   final PlannerController controller;
@@ -66,6 +68,9 @@ class PlannerApp extends StatefulWidget {
 class _PlannerAppState extends State<PlannerApp> {
   PlannerController get c => widget.controller;
 
+  /// The keyboard: the map screen attaches its command dispatcher here.
+  final _keys = PlannerKeys();
+
   late final PlannerRouterDelegate _router = PlannerRouterDelegate(
     historyBack: widget.historyBack(),
     buildMap: (_) => PlannerScreen(
@@ -76,7 +81,8 @@ class _PlannerAppState extends State<PlannerApp> {
         zoneService: widget.zoneService,
         pinnedZones: widget.pinnedZones,
         offline: widget.offline,
-        tileCache: widget.tileCache),
+        tileCache: widget.tileCache,
+        keys: _keys),
     screensFor: _screens,
   );
 
@@ -130,8 +136,41 @@ class _PlannerAppState extends State<PlannerApp> {
         theme: plannerTheme(c.dayMode),
         routerDelegate: _router,
         routeInformationParser: const PlannerRouteParser(),
+        // Above the Router (so every page's keys pass here), below the app's
+        // default shortcuts (so Esc still dismisses dialogs).
+        builder: (context, child) => Focus(
+          canRequestFocus: false,
+          skipTraversal: true,
+          onKeyEvent: _onKey,
+          child: child ?? const SizedBox.shrink(),
+        ),
       ),
     );
+  }
+
+  /// The planner's shortcuts (planner_shortcuts.dart): only with a page in
+  /// front (dialogs, sheets, menus and the palette handle their own keys —
+  /// Esc closes them) and no text field focused (there Esc leaves the field).
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    final d = _keys.dispatcher;
+    if (d == null || e is KeyUpEvent) return KeyEventResult.ignored;
+    Route<dynamic>? top;
+    _router.navigatorKey.currentState?.popUntil((r) {
+      top = r; // the topmost route (nothing is popped)
+      return true;
+    });
+    if (top is PopupRoute) return KeyEventResult.ignored;
+    final focus = FocusManager.instance.primaryFocus;
+    if (focus?.context?.findAncestorStateOfType<EditableTextState>() != null) {
+      if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) {
+        focus!.unfocus();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+    final l = _router.location;
+    final where = l is BandplanLocation || l is GuidesLocation ? KeyContext.screen : KeyContext.map;
+    return d.handle(chordOf(e), where, repeat: e is KeyRepeatEvent);
   }
 }
 
