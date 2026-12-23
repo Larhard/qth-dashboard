@@ -384,6 +384,41 @@ class CachedTileProvider extends TileProvider {
   }
 }
 
+/// A one-frame completer that tolerates being disposed before its image
+/// arrives: flutter_map drops a tile that scrolled away (or a zoom step was
+/// skipped) while it is still loading, which disposes the stream; Flutter's
+/// [OneFrameImageStreamCompleter] then throws "Stream has been disposed" from
+/// setImage (an uncaught StateError per dropped tile).  Here the late image
+/// is released instead and a late error is dropped.
+class TileImageStreamCompleter extends ImageStreamCompleter {
+  bool _gone = false;
+
+  TileImageStreamCompleter(Future<ImageInfo> image, {InformationCollector? informationCollector}) {
+    image.then<void>((info) {
+      if (_gone) {
+        info.dispose();
+        return;
+      }
+      setImage(info);
+    }, onError: (Object error, StackTrace stack) {
+      if (_gone) return;
+      reportError(
+        context: ErrorDescription('resolving a map tile'),
+        exception: error,
+        stack: stack,
+        informationCollector: informationCollector,
+        silent: true,
+      );
+    });
+  }
+
+  @override
+  void onDisposed() {
+    _gone = true;
+    super.onDisposed();
+  }
+}
+
 /// One tile of a [CachedTileProvider]; equal by URL (Flutter's image cache).
 @immutable
 class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
@@ -408,7 +443,7 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
 
   @override
   ImageStreamCompleter loadImage(CachedTileImageProvider key, ImageDecoderCallback decode) =>
-      OneFrameImageStreamCompleter(_load(), informationCollector: () => [DiagnosticsProperty('URL', url)]);
+      TileImageStreamCompleter(_load(), informationCollector: () => [DiagnosticsProperty('URL', url)]);
 
   void _evict() => scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
 
