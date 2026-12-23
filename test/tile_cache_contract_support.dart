@@ -94,7 +94,8 @@ class FakeTileRecordStore implements TileRecordStore {
       int? lastModifiedMs,
       String? etag,
       Uint8List? bytes,
-      Map<String, int> access = const {}}) {
+      Map<String, int> access = const {},
+      PreloadInsert? preload}) {
     if (failNextPut) {
       failNextPut = false;
       return Future.error(const TileStoreException('QuotaExceededError', 'fake'));
@@ -115,12 +116,45 @@ class FakeTileRecordStore implements TileRecordStore {
           if (etag != null) old.etag = etag;
         }
       } else {
-        _tiles[id] = _Rec(source, bytes.length, now, staleAtMs, lastModifiedMs, etag, Uint8List.fromList(bytes));
+        var a = now;
+        if (preload != null) {
+          if (old != null) {
+            a = old.access; // keeps its place (the batch's reads already applied)
+          } else {
+            a = preloadAccessFrom(preload, [
+              for (final c in preload.children)
+                [_tiles[c]?.access, access[c]].whereType<int>().fold<int?>(null, (m, v) => m == null || v > m ? v : m),
+            ]);
+            if ((access[id] ?? a) > a) a = access[id]!;
+          }
+        }
+        _tiles[id] = _Rec(source, bytes.length, a, staleAtMs, lastModifiedMs, etag, Uint8List.fromList(bytes));
         _add(source, bytes.length - (old?.size ?? 0), old == null ? 1 : 0);
+        if (preload != null && old == null && a > preload.base) {
+          _touch({for (var d = 0; d < preload.ancestors.length; d++) preload.ancestors[d]: a + d + 1});
+        }
       }
       return _total;
     });
   }
+
+  @override
+  Future<List<int>> oldestAccess(int bytes) => _tx(() {
+        final out = <int>[];
+        var sum = 0;
+        for (final r in _lruOrder()) {
+          if (sum >= bytes) break;
+          sum += r.value.size;
+          out.add(r.value.access);
+        }
+        return out;
+      });
+
+  List<MapEntry<String, _Rec>> _lruOrder() => _tiles.entries.toList()
+    ..sort((a, b) {
+      final c = a.value.access.compareTo(b.value.access);
+      return c != 0 ? c : a.key.compareTo(b.key);
+    });
 
   @override
   Future<void> touch(Map<String, int> access) {
@@ -132,12 +166,7 @@ class FakeTileRecordStore implements TileRecordStore {
   Future<({int removed, int total})> evict(int targetBytes, int maxRows) => _tx(() {
         var total = _total, removed = 0;
         if (total <= targetBytes) return (removed: 0, total: total);
-        final order = _tiles.entries.toList()
-          ..sort((a, b) {
-            final c = a.value.access.compareTo(b.value.access);
-            return c != 0 ? c : a.key.compareTo(b.key);
-          });
-        for (final e in order) {
+        for (final e in _lruOrder()) {
           if (total <= targetBytes || removed >= maxRows) break;
           _tiles.remove(e.key);
           _add(e.value.source, -e.value.size, -1);
@@ -336,6 +365,55 @@ void tileCacheContract(String label,
       c.backend.put(k(1, 0, 0), staleAtMs: 1, bytes: blob(5));
       await c.settle();
       expect(await c.backend.get(k(1, 0, 0)), isNull, reason: 'off: nothing stored');
+      c.backend.release();
+    });
+
+    test('preload: stored older than viewed tiles (evicted first); the cap guard keeps recently used tiles',
+        () async {
+      final c = await open();
+      await c.admin.setCap(5000);
+      c.backend.acquire();
+      expect(await c.backend.preloadRoom(1000), isTrue, reason: 'empty: fits');
+      Future<void> put(TileKey key, {bool preload = false}) async {
+        c.backend.put(key, staleAtMs: 1, bytes: blob(1000), preload: preload);
+        await c.settle();
+        await tick();
+      }
+
+      await put(k(14, 1, 1));
+      await put(k(14, 50, 50), preload: true);
+      await put(k(14, 2, 2));
+      await put(k(14, 3, 3));
+      await put(k(14, 4, 4)); // 5000: at the cap
+      expect(await c.backend.preloadRoom(100), isFalse,
+          reason: 'room would evict a tile used / preloaded minutes ago: no thrash');
+      await put(k(14, 5, 5)); // 6000 → down to 4500: two go
+      expect(await c.backend.staleAt(k(14, 50, 50)), isNull, reason: 'the preloaded, never viewed tile first');
+      expect(await c.backend.staleAt(k(14, 1, 1)), isNull, reason: 'then the least recently viewed');
+      expect(await c.backend.staleAt(k(14, 2, 2)), isNotNull);
+      expect(await c.backend.staleAt(k(13, 25, 25)), isNull);
+      await c.admin.setCap(0);
+      expect(await c.backend.preloadRoom(1), isFalse, reason: 'cache off');
+      c.backend.release();
+    });
+
+    test('preload: a preloaded parent of a viewed tile is kept with it (never older than its child)', () async {
+      final c = await open();
+      await c.admin.setCap(3500);
+      c.backend.acquire();
+      c.backend.put(k(14, 8, 8), staleAtMs: 1, bytes: blob(1000)); // viewed
+      await c.settle();
+      await tick();
+      c.backend.put(k(13, 4, 4), staleAtMs: 1, bytes: blob(1000), preload: true); // its parent
+      await c.settle();
+      await tick();
+      c.backend.put(k(14, 100, 100), staleAtMs: 1, bytes: blob(1000)); // viewed later
+      await c.settle();
+      await tick();
+      c.backend.put(k(14, 101, 100), staleAtMs: 1, bytes: blob(1000)); // 4000 > 3500 → ≤ 3150: one goes
+      await c.settle();
+      expect(await c.backend.staleAt(k(14, 8, 8)), isNull, reason: 'the least recently viewed');
+      expect(await c.backend.staleAt(k(13, 4, 4)), isNotNull, reason: 'its parent outlives it');
       c.backend.release();
     });
 

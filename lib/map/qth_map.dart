@@ -25,7 +25,11 @@
 /// Online tiles: one [TileProvider] (one HTTP client) per online source for
 /// the life of the map ([onlineTileProvider]); tiles go through the
 /// persistent LRU tile cache (`tile_cache/`, docs/tile-cache.md: SQLite on the
-/// phone, IndexedDB in the web planner).
+/// phone, IndexedDB in the web planner). Every map event hands the camera to
+/// the provider's preload ([CachedTileProvider.viewChanged]: it plans the
+/// area around the view once the camera has settled), and the map's
+/// [TickerMode] tells it whether the map is shown (no preloading while
+/// another screen covers it).
 library;
 
 import 'dart:math' as math;
@@ -261,7 +265,16 @@ class _QthMapState extends State<QthMap> with SingleTickerProviderStateMixin {
     }
   }
 
+  /// The provider whose preload has been given a camera.
+  CachedTileProvider? _preloadFed;
+
+  void _preloadView(MapCamera camera) {
+    final o = _online;
+    if (o is CachedTileProvider) o.viewChanged(camera);
+  }
+
   void _onMapEvent(MapEvent e) {
+    _preloadView(e.camera);
     switch (e) {
       case MapEventMove(source: MapEventSource.onDrag):
         _dragged = true;
@@ -394,6 +407,18 @@ class _QthMapState extends State<QthMap> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) {
     final p = Palette.of(widget.dayMode);
     final tiles = _tileLayer();
+    final online = _online;
+    if (online is CachedTileProvider) {
+      online.setActive(TickerMode.valuesOf(context).enabled);
+      if (!identical(online, _preloadFed)) {
+        _preloadFed = online;
+        try {
+          online.viewChanged(_controller.camera); // a new source on a shown map
+        } catch (_) {
+          // The map is not built yet: onMapReady gives the first camera.
+        }
+      }
+    }
     final attribution = mapAttributionText(widget.tiles.attribution,
         osmPoi: widget.poiSources.any((s) => s.category.isOsmDerived) ||
             widget.zone?.source == ZoneSource.park ||
@@ -416,6 +441,7 @@ class _QthMapState extends State<QthMap> with SingleTickerProviderStateMixin {
           keyboardOptions: widget.keyboardOptions,
         ),
         onMapEvent: _onMapEvent,
+        onMapReady: () => _preloadView(_controller.camera),
         onTap: _onTap,
         onLongPress: widget.onLongPress == null ? null : (_, point) => widget.onLongPress!(point),
         onPositionChanged: widget.onPositionChanged,

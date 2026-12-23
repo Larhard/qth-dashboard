@@ -57,6 +57,23 @@ bool staleTileUsable(String source, int staleAtMs, int nowMs) {
   return limit == null || nowMs < staleAtMs + limit.inMilliseconds;
 }
 
+/// Last-access time a preloaded, never-viewed tile is stored with at [nowMs]:
+/// [TileCacheTuning.preloadAgeOffset] older than now, so eviction drops it
+/// before tiles viewed in that span. (A preloaded tile with cached children
+/// takes their newest access + 1 instead: an ancestor is never older than
+/// its descendants.)
+int preloadAccessAt(int nowMs) => nowMs - TileCacheTuning.preloadAgeOffset.inMilliseconds;
+
+/// Whether a tile last accessed at [accessMs] was used within
+/// [TileCacheTuning.preloadGuardRecent] of [nowMs]: viewed (accessed then) or
+/// preloaded (stored with [preloadAccessAt] then). The preload cap guard
+/// keeps such tiles: preloading stops rather than evict them.
+bool usedRecently(int accessMs, int nowMs) {
+  final recent = TileCacheTuning.preloadGuardRecent.inMilliseconds;
+  final preloadedNow = preloadAccessAt(nowMs);
+  return accessMs > nowMs - recent || (accessMs > preloadedNow - recent && accessMs <= preloadedNow + recent);
+}
+
 /// Bytes and tile count of one source (e.g. `tile.openstreetmap.org`).
 class SourceUsage {
   final int bytes;
@@ -123,5 +140,17 @@ abstract interface class TileCacheBackend {
 
   /// Stores a downloaded tile, or (no [bytes]: a 304 answer) refreshes the
   /// metadata of a cached one. Fire-and-forget.
-  void put(TileKey key, {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes});
+  ///
+  /// [preload]: a tile fetched ahead of viewing. It is not marked as used: a
+  /// new one is stored with [preloadAccessAt] (or, when cached children
+  /// exist, their newest access + 1, and its ancestors are marked above it),
+  /// a stale one re-fetched keeps its access time; its ancestors are not
+  /// touched otherwise.
+  void put(TileKey key,
+      {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes, bool preload = false});
+
+  /// Whether about [incomingBytes] more of preloaded tiles fit without
+  /// evicting a tile [usedRecently] (the cap guard; false when the cache is
+  /// off or unavailable).
+  Future<bool> preloadRoom(int incomingBytes);
 }

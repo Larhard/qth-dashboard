@@ -238,6 +238,7 @@ class IdbTileStore implements TileRecordStore {
     String? etag,
     Uint8List? bytes,
     Map<String, int> access = const {},
+    PreloadInsert? preload,
   }) async {
     var total = 0;
     // A view on a larger buffer would be stored with the whole buffer.
@@ -263,26 +264,76 @@ class IdbTileStore implements TileRecordStore {
           return;
         }
         final oldSize = old == null ? 0 : _int(old, 'n');
-        tiles.put(
-            JSObject()
-              ..['s'] = source.toJS
-              ..['n'] = own.length.toJS
-              ..['a'] = now.toJS
-              ..['t'] = staleAtMs.toJS
-              ..['m'] = lastModifiedMs?.toJS
-              ..['e'] = etag?.toJS,
-            key);
-        data.put(own.toJS, key);
-        _on(src.get(source.toJS), (r) {
-          final c = r as JSObject?;
-          final b = (c == null ? 0 : _int(c, 'b')) + own.length - oldSize;
-          final n = (c == null ? 0 : _int(c, 'n')) + (old == null ? 1 : 0);
-          src.put(_counter(b, n), source.toJS);
-          readTotal();
-        });
+        void write(int a) {
+          tiles.put(
+              JSObject()
+                ..['s'] = source.toJS
+                ..['n'] = own.length.toJS
+                ..['a'] = a.toJS
+                ..['t'] = staleAtMs.toJS
+                ..['m'] = lastModifiedMs?.toJS
+                ..['e'] = etag?.toJS,
+              key);
+          data.put(own.toJS, key);
+          _on(src.get(source.toJS), (r) {
+            final c = r as JSObject?;
+            final b = (c == null ? 0 : _int(c, 'b')) + own.length - oldSize;
+            final n = (c == null ? 0 : _int(c, 'n')) + (old == null ? 1 : 0);
+            src.put(_counter(b, n), source.toJS);
+            readTotal();
+          });
+        }
+
+        if (preload == null) return write(now);
+        if (old != null) {
+          // Re-fetched ahead of viewing: keeps its place in the LRU order
+          // (and any read in this batch, which this put would overwrite).
+          final a = _int(old, 'a'), t = access[id];
+          return write(t != null && t > a ? t : a);
+        }
+        // New: above its cached children (stored or read in this batch).
+        final kids = preload.children;
+        final got = List<int?>.filled(kids.length, null);
+        var left = kids.length;
+        for (var i = 0; i < kids.length; i++) {
+          _on(tiles.get(kids[i].toJS), (r) {
+            final o = r as JSObject?;
+            final stored = o == null ? null : _int(o, 'a'), batch = access[kids[i]];
+            got[i] = stored == null ? batch : (batch == null || batch < stored ? stored : batch);
+            if (--left > 0) return;
+            var a = preloadAccessFrom(preload, got);
+            final mine = access[id]; // a descendant read before it existed
+            if (mine != null && mine > a) a = mine;
+            write(a);
+            if (a > preload.base) {
+              _touchIn(tiles, {
+                for (var d = 0; d < preload.ancestors.length; d++) preload.ancestors[d]: a + d + 1,
+              });
+            }
+          });
+        }
       });
     });
     return total;
+  }
+
+  @override
+  Future<List<int>> oldestAccess(int bytes) async {
+    final out = <int>[];
+    var sum = 0;
+    if (bytes <= 0) return out;
+    await _run([_tiles], 'readonly', (tx) {
+      // Oldest access first (index `a`, ties by id), as eviction walks it.
+      _on(tx.objectStore(_tiles).index('a').openCursor(), (r) {
+        final c = r as web.IDBCursorWithValue?;
+        if (c == null) return;
+        final v = c.value as JSObject;
+        sum += _int(v, 'n');
+        out.add(_int(v, 'a'));
+        if (sum < bytes) c.continue_();
+      });
+    });
+    return out;
   }
 
   @override

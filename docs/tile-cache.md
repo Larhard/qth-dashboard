@@ -11,7 +11,8 @@ Code: `lib/map/tile_cache/`. Tunables: `TileCacheTuning` in
 | File | Role | Web-safe |
 |---|---|---|
 | `tile_cache_backend.dart` | interfaces `TileCacheBackend` (map) and `TileCacheAdmin` (dialog) + `TileKey`, `StoredTile`, `TileFallback`, `TileCacheStats` | yes |
-| `cached_tile_provider.dart` | `CachedTileProvider` (flutter_map `TileProvider`), `resolveTileBytes`, `renderFallbackImage` | yes |
+| `cached_tile_provider.dart` | `CachedTileProvider` (flutter_map `TileProvider`, with the preload queue), `resolveTileBytes`, `renderFallbackImage` | yes |
+| `preload_plan.dart` | `preloadPlan`: which tiles to preload around a view (pure Dart) | yes |
 | `platform_tile_cache.dart` | conditional export: `platformTileCache()` / `platformTileCacheAdmin()` give the phone cache (`dart.library.io`) or the web one (default branch) | yes |
 | `tile_cache_store.dart` | SQLite store (synchronous; runs only in the worker isolate) | no (sqlite3) |
 | `tile_cache_io.dart` | `TileCache`: worker isolate, lifecycle, migration | no |
@@ -70,6 +71,22 @@ When the total goes over the cap, the least recently used tiles are deleted
 down to 90 % of the cap in one transaction. Changing the cap in Settings trims
 at once.
 
+**Preloaded tiles** (see [Preload](#preload-around-the-view)) must not push
+out tiles you viewed. A new preloaded tile is stored with a last-access time
+`TileCacheTuning.preloadAgeOffset` (365 days) before now, so eviction takes
+it before any tile viewed in the last year; it marks no ancestor. Two
+exceptions keep "an ancestor is never older than its descendants":
+
+- when it has cached children (z+1), it takes their newest access time + 1
+  (pending, unwritten reads included), and its cached ancestors are lifted
+  above it (+1 ms per level);
+- a read of a descendant marks it the usual way once it exists.
+
+A stale tile re-fetched by the preload keeps its access time. Viewing a
+preloaded tile later records the read normally. (Corner case: a grandparent
+preloaded while its parent is neither cached nor fetched — the parent failed
+— gets the preload age; it is lifted the next time the viewed tile is read.)
+
 ## Threads, timers and battery
 
 - All SQLite work runs in a worker isolate. The UI isolate only sends and
@@ -80,7 +97,8 @@ at once.
   constructor, `release` in `dispose`; flutter_map's `TileLayer` disposes the
   provider). When the last reference goes, the worker writes the pending
   reads, closes the file and exits.
-- There is no periodic timer, and nothing runs on the dashboard.
+- There is no periodic timer, and nothing runs on the dashboard. The
+  preload's one-shot timers run only after a camera move (see below).
 - Settings opens the worker only for the duration of each call.
 
 ## Serving a tile
@@ -131,49 +149,128 @@ This work only happens on a miss (or a download slower than 0.7 s):
 A provider keeps the last 8 decoded images (`fallbackImageCacheSize`), because
 neighbouring missing tiles usually share an ancestor.
 
-## Ancestor fetch (lower zooms of what you viewed)
+## Preload around the view
 
-Every tile that is shown — downloaded, served from the cache, or drawn from a
-cached ancestor — has its ancestors, **all levels down to z0**, fetched and
-cached when they are missing or stale, so zooming OUT of any viewed area
-always works offline (zooming in may still miss). The ancestors:
+When the camera has settled, the area around the view is fetched and cached
+at low priority, so panning a little and zooming out work offline. The rule
+(user decision 2026-12-23), in `preload_plan.dart`:
 
-- are about one tile per zoom level per viewed area, deduplicated per map
-  (siblings share ancestors, so a typical pan adds 0–2 requests);
-- are skipped when already cached and fresh (a `staleAt` lookup, no bytes);
-- are fetched at low priority: only while no viewed tile is loading, at most
-  `ancestorFetchConcurrency` (2) at once and `ancestorFetchInterval` (250 ms)
-  apart — at most 4 requests per second;
-- only while online: a request that fails without an answer drops the queue
-  and pauses ancestor fetching until a viewed tile downloads again (or 1 min,
-  checked when the next tile is shown — no timer);
-- are cancelled when the map closes;
-- are kept by the LRU at least as long as the tiles that use them (above).
+```
+process(visible, radius = 4) {
+  selected := visible including radius   // at this zoom
+  preload(selected)
+  process(parents(selected), ceil(radius / 2))   // one zoom lower
+}
+```
 
-The same happens in the web planner (IndexedDB backend).
+| Zoom | Tiles |
+|---|---|
+| z (viewed) | the visible tiles plus a **4-tile** ring (`preloadRadius`) |
+| z − 1 | the parents of that set plus a **2-tile** ring |
+| z − 2 … z0 | the parents of the level above plus a **1-tile** ring (`preloadMinRing`) |
+| z + 1, z + 2 … | **never** |
 
-The app has no "unmetered / Wi-Fi" signal (no connectivity plugin), so this
-fetch does not depend on the network type.
+x wraps around the antimeridian, y is clamped; a level wider than the world
+takes the whole row once. A layer's `tileBounds` (GUGiK: Poland) and
+`minNativeZoom` limit the set. The visible tiles are the ones flutter_map
+loads for the camera (its own pan buffer of 1 tile is not counted: those are
+in the 4-tile ring anyway).
 
-**Per source** (`TileCacheTuning.ancestorFetchHosts`, subdomains included):
+**Size** (a 3 × 5-tile phone view at z14, every alignment of the view):
 
-| Source | Ancestor fetch |
+| Level | Tiles |
+|---|---|
+| z14 | 143 (128 beyond the visible 15) |
+| z13 | 110 |
+| z12 | 56 |
+| z11 … z3 | 42, 36, 30, 30, then 25 per level |
+| z2, z1, z0 | 16, 4, 1 |
+| below z14 in all | 428–465 |
+
+So a first view in an empty cache wants ≈ 580 tiles (≈ 12–20 MB at 20–35 kB
+a tile); measured in a simulated session (`test/cached_tile_provider_test.dart`,
+empty cache): first view 578 requests, then 13–44 per pan of one tile and
+37–58 per pan of two tiles (more when a pan crosses the edge of a parent
+tile at several zooms). Revisiting an area costs only stale-at lookups.
+
+**When:**
+
+- `QthMap` hands every map event's camera to `CachedTileProvider.viewChanged`
+  (cheap: it keeps the camera and arms one one-shot timer per settle). The
+  wanted set is computed `preloadDebounce` (400 ms) after the camera stopped,
+  and only when no visible tile is loading; else when the last one finishes.
+  Not per frame.
+- A new view replaces the queue: queued tiles that left the wanted set are
+  dropped; requests in flight finish (not cancelled).
+
+**Priority:** visible tiles first (flutter_map), then the z ring nearest the
+screen centre first, then z − 1, z − 2 … z0.
+
+**Throttle and network** (as the old ancestor fetch):
+
+- at most `preloadConcurrency` (2) requests at once and `preloadInterval`
+  (250 ms) between starts — ≤ 4 per second; only while no visible tile is
+  loading;
+- tiles cached and fresh are skipped after a stale-at lookup (no bytes read);
+  stale ones are re-fetched (plain GET); a tile checked once (fresh, fetched,
+  or refused, e.g. GUGiK outside Poland) is not looked up again during the
+  map's life (`preloadCheckedMax` = 8192, then cleared);
+- only while online: a request that fails without an answer pauses the
+  preload (the queue is kept) until a viewed tile downloads again, or
+  `preloadOfflineRetry` (1 min) has passed — checked on the next camera move
+  or tile load, no timer;
+- never the same tile in flight twice: the queue skips tiles that are
+  loading as visible tiles, and a visible tile whose preload is on the wire
+  waits for it (then reads it from the cache).
+
+**Cap guard.** Before the first request of a view and every
+`preloadGuardEvery` (16) requests, the cache is asked whether
+`preloadGuardBytes` (640 kB) more fit (`TileCacheBackend.preloadRoom`): yes
+when under the cap; over it, only if none of the tiles eviction would delete
+(the oldest ~10 % of the cap) was viewed — or preloaded — in the last
+`preloadGuardRecent` (10 min). Otherwise preloading stops until the next
+view, so a small cap does not thrash.
+
+**Battery and lifecycle:**
+
+- no timer while idle: the debounce timer runs once per settle, the throttle
+  timer only while a request waits for its slot;
+- preloads only while the map is shown (`setActive`, from the map's
+  `TickerMode`: off while another screen covers it) and the app is in the
+  foreground (`AppLifecycleListener`: resumed or inactive);
+- closing the map cancels everything (pending view, queue, slot waits, and
+  requests in flight are aborted);
+- cost: a first view in an uncached area keeps the radio busy for about
+  580 / 4 ≈ 2.5 min at ≤ 4 requests/s (2 at once); a pan adds ~5–15 s. The
+  planning itself: ~600 small records and one sort per settle, well under
+  1 ms on a PC (UI isolate); the stale-at lookups run in the cache worker
+  (phone) or one IndexedDB read each (web).
+
+The same happens in the web planner (IndexedDB backend), where the browser's
+own HTTP limits (≈ 6 connections per host) also apply; 2 at once stays well
+below them.
+
+The app has no "unmetered / Wi-Fi" signal (no connectivity plugin), so the
+preload does not depend on the network type.
+
+**Per source** (`TileCacheTuning.preloadHosts`, subdomains included):
+
+| Source | Preload |
 |---|---|
 | GUGiK Geoportal (`mapy.geoportal.gov.pl`) | **on** — the WMTS has no access restrictions ("brak ograniczeń"; see `gugik_tiles.dart`) |
 | OpenStreetMap (`tile.openstreetmap.org`) | **on** — user decision 2026-12-23 |
 | OpenTopoMap (`tile.opentopomap.org`) | **on** — user decision 2026-12-23 |
 
-OSM and OpenTopoMap share one switch, `TileCacheTuning.ancestorFetchOsmAndTopo`
-(true; set false to make both view-only again). The user decided on
-2026-12-23 to "save lower zoom levels in all cases". The
+OSM and OpenTopoMap share one switch, `TileCacheTuning.preloadOsmAndTopo`
+(true; set false to make both view-only again). The
 [OSM tile usage policy](https://operations.osmfoundation.org/policies/tiles/)
 discourages "any pre-emptive fetching of tiles other than those a user is
-actively viewing", and OpenTopoMap is a small volunteer-run server, so the
-fetch is kept to the minimum that makes zooming out work: only the lower-zoom
-ancestors of tiles actually viewed (about one tile per zoom level per viewed
-area, shared by neighbours), throttled (≤ 4 requests/s, 2 at once, only while
-no viewed tile loads), only while online, never re-fetched while fresh. There
-is **no higher-zoom (+N) or area prefetch** for any source.
+actively viewing", and OpenTopoMap is a small volunteer-run server; the user
+decided on 2026-12-23 to preload around the view for every source anyway, and
+the preload is kept bounded: a few hundred tiles per new view, throttled
+(≤ 4 requests/s, 2 at once, only while no viewed tile loads), only while
+online, never re-fetched while fresh, and **never a higher zoom** than the
+one viewed.
 
 ## OSM tile usage policy
 
@@ -181,11 +278,12 @@ What the cache does to follow the policy:
 
 - **Caching:** the policy asks apps to "Honour server caching headers" and to
   "Keep a sufficient local cache" so that repeat views do not download tiles
-  again. The cache stores only viewed tiles, honours `Cache-Control`/`Expires`,
+  again. The cache stores the viewed tiles (and the preloaded ones around them), honours `Cache-Control`/`Expires`,
   and revalidates with `ETag`/`Last-Modified`.
 - **No bulk downloads:** no area download and no higher-zoom prefetch. The
-  only tiles fetched beyond the view are the lower-zoom ancestors of viewed
-  tiles (user decision 2026-12-23, throttled; see "Ancestor fetch" above).
+  only tiles fetched beyond the view are those around it (a 4-tile ring at
+  the viewed zoom, 2 one zoom lower, 1 below that, at all lower zooms; user
+  decision 2026-12-23, throttled; see "Preload around the view" above).
 
 Open point: the policy also says "Offline use is not permitted on
 tile.openstreetmap.org". Showing a previously viewed, cached tile while the
@@ -217,8 +315,8 @@ passes `DisabledMapCachingProvider`).
 ## Web planner
 
 The planner (`lib/main_planner.dart`) uses the same `CachedTileProvider`, so
-the rules above (fresh / stale / fallback drawing / ancestor fetch
-(lower zooms) / no bulk download) are the same. What differs:
+the rules above (fresh / stale / fallback drawing / preload around the view /
+no bulk download) are the same. What differs:
 
 **Storage: IndexedDB**, database `qth_tile_cache`, in `tile_cache_web.dart`:
 

@@ -59,6 +59,23 @@ class TileStoreException implements Exception {
 /// [TileStoreException] (a DOMException thrown straight from a request).
 bool isQuotaError(Object e) => e is TileStoreException ? e.isQuota : '$e'.contains('QuotaExceededError');
 
+/// How a new preloaded tile is stored ([TileRecordStore.put]): access time
+/// [base] ([preloadAccessAt]) — or, when any of its [children] (ids at z+1)
+/// is cached or in the access batch, their newest access + 1, and then its
+/// [ancestors] (ids from z−1 down) are marked above it (+1 ms per level).
+typedef PreloadInsert = ({int base, List<String> children, List<String> ancestors});
+
+/// Access time of a new preloaded tile ([PreloadInsert]) given the access
+/// times of its children (null = not cached): above the newest child, or
+/// [PreloadInsert.base] when none is newer.
+int preloadAccessFrom(PreloadInsert p, Iterable<int?> childAccess) {
+  var a = p.base;
+  for (final c in childAccess) {
+    if (c != null && c + 1 > a) a = c + 1;
+  }
+  return a;
+}
+
 /// Storage quota of the site: [quota] and what it already uses ([usage]).
 typedef StorageEstimate = ({int quota, int usage});
 
@@ -92,6 +109,9 @@ abstract interface class TileRecordStore {
   /// refreshes the metadata of a stored one (null [lastModifiedMs] / [etag]
   /// keep the stored ones; a missing tile is ignored). [now] is its access
   /// time. Returns the total bytes stored afterwards.
+  ///
+  /// [preload] (with [bytes]): a tile fetched ahead of viewing — a new one
+  /// is stored per [PreloadInsert]; a stored one keeps its access time.
   Future<int> put(
     String id,
     String source, {
@@ -101,7 +121,13 @@ abstract interface class TileRecordStore {
     String? etag,
     Uint8List? bytes,
     Map<String, int> access = const {},
+    PreloadInsert? preload,
   });
+
+  /// Access times of the least recently used tiles (oldest first, then by
+  /// id) that add up to [bytes] — what evicting that much would delete (the
+  /// preload cap guard looks at them).
+  Future<List<int>> oldestAccess(int bytes);
 
   /// Writes access times (see [put]).
   Future<void> touch(Map<String, int> access);
@@ -471,14 +497,45 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
   }
 
   @override
-  void put(TileKey key, {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes}) {
+  void put(TileKey key,
+      {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes, bool preload = false}) {
     if (_refs == 0) return;
     final now = _now();
-    if (bytes != null) _markAncestors(key, now); // written with the tile
-    _track(_put(key, now, staleAtMs, lastModifiedMs, etag, bytes));
+    final pre = preload && bytes != null;
+    if (bytes != null && !pre) _markAncestors(key, now); // written with the tile
+    _track(_put(key, now, staleAtMs, lastModifiedMs, etag, bytes, pre ? _preloadInsert(key, now) : null));
   }
 
-  Future<void> _put(TileKey key, int now, int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes) async {
+  PreloadInsert _preloadInsert(TileKey k, int now) => (
+        base: preloadAccessAt(now),
+        children: [
+          for (final (dx, dy) in _quads) tileRecordId((source: k.source, z: k.z + 1, x: k.x * 2 + dx, y: k.y * 2 + dy)),
+        ],
+        ancestors: [
+          for (var d = 1; d <= _ancestorLevels && k.z - d >= 0; d++)
+            tileRecordId((source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d)),
+        ],
+      );
+
+  @override
+  Future<bool> preloadRoom(int incomingBytes) async {
+    if (_refs == 0) return false;
+    final s = await _open();
+    final cap = effectiveCapBytes;
+    if (s == null || cap <= 0) return false;
+    if (_total + incomingBytes <= cap) return true;
+    try {
+      await flush(); // eviction would see the current reads
+      final now = _now();
+      return !(await s.oldestAccess(_total + incomingBytes - _target(cap))).any((a) => usedRecently(a, now));
+    } catch (e) {
+      _failed(e);
+      return false;
+    }
+  }
+
+  Future<void> _put(TileKey key, int now, int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes,
+      PreloadInsert? preload) async {
     final s = await _open();
     if (s == null || effectiveCapBytes <= 0) return;
     try {
@@ -488,7 +545,8 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
           lastModifiedMs: lastModifiedMs,
           etag: etag,
           bytes: bytes,
-          access: _takePending());
+          access: _takePending(),
+          preload: preload);
       _writtenSinceEstimate += bytes?.length ?? 0;
       if (_writtenSinceEstimate >= TileCacheTuning.webQuotaRecheckBytes) await _readEstimate();
     } catch (e) {

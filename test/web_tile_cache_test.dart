@@ -36,6 +36,31 @@ void main() {
     WebTileCache make({Future<StorageEstimate?> Function()? estimate, Duration flush = const Duration(hours: 1)}) =>
         WebTileCache(openStore: () async => store, estimate: estimate, clock: () => now, flushDelay: flush);
 
+    test('preload: stored with the preload age (or above its children); the guard looks at what eviction takes',
+        () async {
+      const day = 86400000;
+      now = 400 * day;
+      final c = make();
+      c.acquire();
+      await c.setCap(10000);
+      for (var i = 0; i < 9; i++) {
+        c.put(k(14, i, 0), staleAtMs: 1, bytes: blob(1000)); // viewed now
+      }
+      await c.idle();
+      expect(await c.preloadRoom(500), isTrue, reason: 'fits under the cap');
+      expect(await c.preloadRoom(2000), isFalse, reason: 'would evict tiles viewed just now');
+      now += 11 * 60000;
+      expect(await c.preloadRoom(2000), isTrue, reason: 'those were viewed > 10 min ago');
+      c.put(k(13, 0, 0), staleAtMs: 1, bytes: blob(500), preload: true); // parent of (14,0,0) and (14,1,0)
+      c.put(k(13, 40, 40), staleAtMs: 1, bytes: blob(500), preload: true); // nothing below it
+      await c.idle();
+      expect(store.debugAccess('tile.openstreetmap.org/13/40/40'), now - TileCacheTuning.preloadAgeOffset.inMilliseconds);
+      expect(store.debugAccess('tile.openstreetmap.org/13/0/0'), 400 * day + 1, reason: 'above its viewed children');
+      expect(store.debugAccess('tile.openstreetmap.org/12/20/20'), isNull);
+      expect(await c.preloadRoom(2000), isFalse, reason: 'would evict the preload made just now');
+      c.release();
+    });
+
     test('hosts: the CORS-checked tile servers and their subdomains only; never conditional requests', () {
       final c = make();
       expect(c.cachesHost('tile.openstreetmap.org'), isTrue);

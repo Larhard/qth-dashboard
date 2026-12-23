@@ -145,10 +145,14 @@ class TileCache implements TileCacheBackend, TileCacheAdmin {
       await _call<TileFallback>('fallback', (key, levels)) ?? const TileFallback();
 
   @override
-  void put(TileKey key, {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes}) {
+  void put(TileKey key,
+      {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes, bool preload = false}) {
     if (_refs == 0) return;
-    _open().then((c) => c?.send('put', (key, staleAtMs, lastModifiedMs, etag, bytes)));
+    _open().then((c) => c?.send('put', (key, staleAtMs, lastModifiedMs, etag, bytes, preload)));
   }
+
+  @override
+  Future<bool> preloadRoom(int incomingBytes) async => await _call<bool>('preloadRoom', incomingBytes) ?? false;
 
   /// Writes pending read times now.
   Future<void> flush() => _call<void>('flush');
@@ -276,8 +280,11 @@ void _workerMain((SendPort, String, String?, int) args) {
           final (k, levels) = arg as (TileKey, int);
           result = store.fallback(k, levels);
         case 'put':
-          final (k, staleAt, lastModified, etag, bytes) = arg as (TileKey, int, int?, String?, Uint8List?);
-          store.put(k, staleAtMs: staleAt, lastModifiedMs: lastModified, etag: etag, bytes: bytes);
+          final (k, staleAt, lastModified, etag, bytes, preload) =
+              arg as (TileKey, int, int?, String?, Uint8List?, bool);
+          store.put(k, staleAtMs: staleAt, lastModifiedMs: lastModified, etag: etag, bytes: bytes, preload: preload);
+        case 'preloadRoom':
+          result = store.preloadRoom(arg as int);
         case 'flush':
           flushTimer?.cancel();
           flushTimer = null;

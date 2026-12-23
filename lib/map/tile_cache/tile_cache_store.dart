@@ -50,6 +50,9 @@ class TileCacheStore {
   late final PreparedStatement _find;
   late final PreparedStatement _insert;
   late final PreparedStatement _replace;
+  late final PreparedStatement _replaceKeep;
+  late final PreparedStatement _childMax;
+  late final PreparedStatement _lruAccess;
   late final PreparedStatement _touchMeta;
   late final PreparedStatement _touch;
   late final PreparedStatement _addSource;
@@ -97,6 +100,11 @@ class TileCacheStore {
         'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     _replace = _db.prepare('UPDATE tiles SET size = ?, last_access = ?, stale_at = ?, last_modified = ?, '
         'etag = ?, bytes = ? WHERE id = ?');
+    _replaceKeep = _db.prepare('UPDATE tiles SET size = ?, stale_at = ?, last_modified = ?, '
+        'etag = ?, bytes = ? WHERE id = ?');
+    _childMax = _db.prepare('SELECT MAX(last_access) FROM tiles '
+        'WHERE source = ? AND z = ? AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?');
+    _lruAccess = _db.prepare('SELECT size, last_access FROM tiles ORDER BY last_access, id');
     _touchMeta = _db.prepare('UPDATE tiles SET last_access = ?, stale_at = ?, '
         'last_modified = COALESCE(?, last_modified), etag = COALESCE(?, etag) WHERE id = ?');
     _touch = _db.prepare('UPDATE tiles SET last_access = MAX(last_access, ?) WHERE $where');
@@ -202,32 +210,46 @@ class TileCacheStore {
   /// only the metadata of an existing tile is updated (a missing tile is
   /// ignored); null [lastModifiedMs] / [etag] keep the stored ones. Evicts the
   /// least recently used tiles when the cap is exceeded. No-op when off.
+  ///
+  /// [preload] (a tile fetched ahead of viewing): not marked as used. A new
+  /// one gets [preloadAccessAt] — or, when it has cached children, their
+  /// newest access + 1 (and its ancestors are marked above that), so an
+  /// ancestor is never older than its descendants; a re-fetched one keeps
+  /// its access time.
   void put(
     TileKey k, {
     required int staleAtMs,
     int? lastModifiedMs,
     String? etag,
     Uint8List? bytes,
+    bool preload = false,
   }) {
     if (_cap <= 0) return;
     final now = _now();
-    if (bytes != null) _markAncestors(k, now);
+    if (bytes != null && !preload) _markAncestors(k, now);
     _db.execute('BEGIN');
     try {
-      _writePendingAccess();
       final found = _find.select([k.source, k.z, k.x, k.y]);
       if (bytes == null) {
         if (found.isNotEmpty) _touchMeta.execute([now, staleAtMs, lastModifiedMs, etag, found.first.columnAt(0)]);
       } else if (found.isEmpty) {
-        _insert.execute([k.source, k.z, k.x, k.y, bytes.length, now, staleAtMs, lastModifiedMs, etag, bytes]);
+        final access = preload ? _preloadAccess(k, now) : now;
+        _insert.execute([k.source, k.z, k.x, k.y, bytes.length, access, staleAtMs, lastModifiedMs, etag, bytes]);
         _addSource.execute([k.source, bytes.length, 1]);
         _total += bytes.length;
       } else {
         final oldSize = found.first.columnAt(1) as int;
-        _replace.execute([bytes.length, now, staleAtMs, lastModifiedMs, etag, bytes, found.first.columnAt(0)]);
+        if (preload) {
+          _replaceKeep.execute([bytes.length, staleAtMs, lastModifiedMs, etag, bytes, found.first.columnAt(0)]);
+        } else {
+          _replace.execute([bytes.length, now, staleAtMs, lastModifiedMs, etag, bytes, found.first.columnAt(0)]);
+        }
         _addSource.execute([k.source, bytes.length - oldSize, 0]);
         _total += bytes.length - oldSize;
       }
+      // After the insert: a read of a descendant marked this tile (and its
+      // ancestors) before it existed — those marks now land.
+      _writePendingAccess();
       _db.execute('COMMIT');
     } catch (_) {
       _rollback();
@@ -237,6 +259,54 @@ class TileCacheStore {
   }
 
   static int _target(int cap) => (cap * TileCacheTuning.trimToFraction).floor();
+
+  /// Access time of a new preloaded tile: [preloadAccessAt], or above its
+  /// cached children (stored or pending) — then its ancestors are marked
+  /// above it too (written with this put).
+  int _preloadAccess(TileKey k, int now) {
+    final base = preloadAccessAt(now);
+    final r = _childMax.select([k.source, k.z + 1, k.x * 2, k.x * 2 + 1, k.y * 2, k.y * 2 + 1]);
+    var child = r.isEmpty ? null : r.first.columnAt(0) as int?;
+    for (var dy = 0; dy < 2; dy++) {
+      for (var dx = 0; dx < 2; dx++) {
+        final p = _pendingAccess[_k((source: k.source, z: k.z + 1, x: k.x * 2 + dx, y: k.y * 2 + dy))];
+        if (p != null && (child == null || p.$2 > child)) child = p.$2;
+      }
+    }
+    if (child == null || child + 1 <= base) return base;
+    _markAncestors(k, child + 1);
+    return child + 1;
+  }
+
+  /// The cap guard for preloading: whether [incomingBytes] more fit without
+  /// evicting a tile [usedRecently]. Over the cap, eviction deletes the
+  /// least recently used tiles down to 90 %; this looks at the tiles that
+  /// would go (walking the LRU index from its oldest end; ~10 % of the cap,
+  /// a few hundred index entries, in the worker isolate).
+  bool preloadRoom(int incomingBytes) {
+    if (_cap <= 0) return false;
+    if (_total + incomingBytes <= _cap) return true;
+    flushAccess(); // eviction would see the current reads
+    final now = _now();
+    return !oldestAccess(_total + incomingBytes - _target(_cap)).any((a) => usedRecently(a, now));
+  }
+
+  /// Access times of the least recently used tiles (LRU order) that add up
+  /// to [bytes] — what eviction of that much would delete.
+  List<int> oldestAccess(int bytes) {
+    final out = <int>[];
+    var sum = 0;
+    final cur = _lruAccess.selectCursor();
+    try {
+      while (sum < bytes && cur.moveNext()) {
+        sum += cur.current.columnAt(0) as int;
+        out.add(cur.current.columnAt(1) as int);
+      }
+    } finally {
+      _lruAccess.reset(); // ends the read
+    }
+    return out;
+  }
 
   /// Writes the pending access times in one transaction.
   void flushAccess() {
@@ -353,7 +423,10 @@ class TileCacheStore {
     try {
       flushAccess();
     } finally {
-      for (final s in [_get, _has, _find, _insert, _replace, _touchMeta, _touch, _addSource, _lru, _delete]) {
+      for (final s in [
+        _get, _has, _find, _insert, _replace, _replaceKeep, _childMax, _lruAccess, //
+        _touchMeta, _touch, _addSource, _lru, _delete,
+      ]) {
         s.close();
       }
       _db.close();

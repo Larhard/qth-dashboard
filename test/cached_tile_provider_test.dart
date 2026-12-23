@@ -15,7 +15,13 @@ import 'package:qth_dashboard/map/tile_cache/tile_cache_backend.dart';
 class FakeBackend implements TileCacheBackend {
   final tiles = <TileKey, StoredTile>{};
   final puts = <(TileKey, StoredTile?, int)>[]; // key, tile (null = 304), staleAt
+  final preloaded = <TileKey>[];
   int refs = 0;
+  int staleAtLookups = 0;
+
+  /// The cap guard's answer, and how often it was asked.
+  bool room = true;
+  int roomChecks = 0;
 
   /// Web-like backends: no conditional headers; only some hosts cached.
   bool conditional = true;
@@ -34,7 +40,16 @@ class FakeBackend implements TileCacheBackend {
   @override
   Future<StoredTile?> get(TileKey key) async => tiles[key];
   @override
-  Future<int?> staleAt(TileKey key) async => tiles[key]?.staleAtMs;
+  Future<int?> staleAt(TileKey key) async {
+    staleAtLookups++;
+    return tiles[key]?.staleAtMs;
+  }
+
+  @override
+  Future<bool> preloadRoom(int incomingBytes) async {
+    roomChecks++;
+    return room;
+  }
   @override
   Future<TileFallback> fallback(TileKey key, int levels) async {
     StoredTile? a;
@@ -54,7 +69,9 @@ class FakeBackend implements TileCacheBackend {
   }
 
   @override
-  void put(TileKey key, {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes}) {
+  void put(TileKey key,
+      {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes, bool preload = false}) {
+    if (preload) preloaded.add(key);
     puts.add((key, bytes == null ? null : StoredTile(bytes: bytes, staleAtMs: staleAtMs, etag: etag), staleAtMs));
     if (bytes != null) {
       tiles[key] = StoredTile(bytes: bytes, staleAtMs: staleAtMs, lastModifiedMs: lastModifiedMs, etag: etag);
@@ -426,136 +443,416 @@ void main() {
       });
     });
 
-    testWidgets('ancestor fetch: tiles shown from the cache count; fresh ancestors not re-fetched, stale ones are',
+  });
+
+  group('preload (ring 4 → 2 → 1 … around the view, lower zooms only)', () {
+    const crs = Epsg3857();
+    const cacheControl = {'cache-control': 'max-age=86400'};
+    final farFuture = DateTime(2100).millisecondsSinceEpoch;
+
+    /// A camera whose visible tiles are exactly x0..x0+w−1 × y0..y0+h−1 at z.
+    MapCamera camAt(int z, int x0, int y0, int w, int h) {
+      final c = Offset((x0 + w / 2) * 256, (y0 + h / 2) * 256);
+      return MapCamera(
+          crs: crs,
+          center: crs.offsetToLatLng(c, z.toDouble()),
+          zoom: z.toDouble(),
+          rotation: 0,
+          nonRotatedSize: Size(w * 256.0 - 2, h * 256.0 - 2));
+    }
+
+    TileLayer layer(String host) => TileLayer(urlTemplate: 'https://$host/{z}/{x}/{y}.png');
+
+    (int, int, int) zxy(String path) {
+      final p = path.split('/').where((e) => e.isNotEmpty).toList();
+      return (int.parse(p[0]), int.parse(p[1]), int.parse(p[2].split('.').first));
+    }
+
+    CachedTileProvider make(FakeBackend b, Client c,
+            {String host = 'g.example', Duration interval = Duration.zero, bool? preload = true}) =>
+        CachedTileProvider(
+            backend: b,
+            httpClient: c,
+            preload: preload,
+            preloadInterval: interval,
+            preloadDebounce: const Duration(milliseconds: 10))
+          ..debugUseLayer(layer(host));
+
+    Future<void> idle(CachedTileProvider p, {Duration max = const Duration(seconds: 20)}) async {
+      final until = DateTime.now().add(max);
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      while (!p.preloadIdle && DateTime.now().isBefore(until)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+    }
+
+    MockClient serve(List<(int, int, int)> log, {Future<void> Function((int, int, int) t)? gate}) =>
+        MockClient((req) async {
+          final t = zxy(req.url.path);
+          log.add(t);
+          await gate?.call(t);
+          return Response.bytes(png, 200, headers: cacheControl);
+        });
+
+    testWidgets('plans the settled view: the z ring nearest the centre first, then z−1 … z0; no higher zoom; '
+        'stored as preloaded', (tester) async {
+      await tester.runAsync(() async {
+        final b = FakeBackend();
+        final log = <(int, int, int)>[];
+        final p = make(b, serve(log));
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await idle(p);
+        final plan = p.lastPlan!;
+        expect(plan.visible, const TileRect(5, 10, 10, 11, 11));
+        expect(log, plan.tiles.toList(), reason: 'every wanted tile once, in priority order (concurrency 2 keeps it)');
+        // z5 6..15² − 4 visible; z4 1..9²; z3 x −1..5 (7) × y 0..5; z2, z1, z0 whole.
+        expect(log.length, 96 + 81 + 42 + 16 + 4 + 1);
+        expect(log.every((t) => t.$1 <= 5), isTrue, reason: 'never z+1 / z+2');
+        expect(log.take(96).every((t) => t.$1 == 5), isTrue, reason: 'the z ring first');
+        expect(log.first.$1 == 5 && (log.first.$2 - 10.5).abs() < 2 && (log.first.$3 - 10.5).abs() < 2, isTrue,
+            reason: 'next to the view');
+        expect(log.contains((5, 10, 10)), isFalse, reason: 'visible tiles are flutter_map\'s');
+        expect(b.preloaded.length, log.length);
+        expect(b.puts.length, log.length);
+        expect(p.planCount, 1);
+        await p.dispose();
+      });
+    });
+
+    testWidgets('fresh tiles are skipped without a request (stale-at lookup only); stale ones re-fetched',
         (tester) async {
       await tester.runAsync(() async {
-        final tile = await solidPng([red, red, red, red]);
-        final requested = <String>[];
         final b = FakeBackend();
-        final future = DateTime.now().add(const Duration(days: 3)).millisecondsSinceEpoch;
-        b.tiles[(source: 'g.example', z: 3, x: 1, y: 1)] = StoredTile(bytes: tile, staleAtMs: future); // viewed, fresh
-        b.tiles[(source: 'g.example', z: 2, x: 0, y: 0)] = StoredTile(bytes: tile, staleAtMs: future); // fresh
-        b.tiles[(source: 'g.example', z: 1, x: 0, y: 0)] = StoredTile(bytes: tile, staleAtMs: 1); // stale
-        final p = CachedTileProvider(
-          backend: b,
-          ancestorFetch: true,
-          ancestorInterval: Duration.zero,
-          httpClient: MockClient((req) async {
-            requested.add(req.url.path);
-            return Response.bytes(tile, 200, headers: {'cache-control': 'max-age=86400'});
-          }),
-        );
-        await load(p, const TileCoordinates(1, 1, 3), 'https://g.example/{z}/{x}/{y}.png');
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(requested.toSet(), {'/1/0/0.png', '/0/0/0.png'}, reason: 'z1 stale, z0 missing; z3 / z2 fresh');
+        final log = <(int, int, int)>[];
+        final p = make(b, serve(log));
+        // Everything below z5 cached and fresh, except (2,0,0) stale; z0 missing.
+        for (var z = 1; z < 5; z++) {
+          final n = 1 << z;
+          for (var x = 0; x < n; x++) {
+            for (var y = 0; y < n; y++) {
+              b.tiles[(source: 'g.example', z: z, x: x, y: y)] = StoredTile(bytes: png, staleAtMs: farFuture);
+            }
+          }
+        }
+        b.tiles[(source: 'g.example', z: 2, x: 0, y: 0)] = StoredTile(bytes: png, staleAtMs: 1);
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await idle(p);
+        expect(log.where((t) => t.$1 < 5).toList(), [(2, 0, 0), (0, 0, 0)]);
+        expect(b.staleAtLookups, greaterThanOrEqualTo(p.lastPlan!.tiles.length));
+        // The same view again: nothing new is looked up or requested.
+        final lookups = b.staleAtLookups, requests = p.preloadRequests;
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await idle(p);
+        expect(p.planCount, 2);
+        expect(p.preloadRequests, requests);
+        expect(b.staleAtLookups, lookups, reason: 'checked this map\'s life');
         await p.dispose();
-        PaintingBinding.instance.imageCache.clear();
       });
     });
 
-    testWidgets('ancestor fetch: throttled to the interval between requests', (tester) async {
+    testWidgets('a new view drops queued tiles that left the wanted set; in-flight ones finish; nothing twice',
+        (tester) async {
       await tester.runAsync(() async {
-        final tile = await solidPng([red, red, red, red]);
         final b = FakeBackend();
-        final p = CachedTileProvider(
-          backend: b,
-          ancestorFetch: true,
-          ancestorInterval: const Duration(milliseconds: 150),
-          httpClient: MockClient((req) async => Response.bytes(tile, 200, headers: fresh)),
-        );
-        await load(p, const TileCoordinates(8, 8, 6), 'https://th.example/{z}/{x}/{y}.png');
+        final log = <(int, int, int)>[];
+        var hold = Completer<void>();
+        final p = make(b, serve(log, gate: (_) => hold.future));
+        p.viewChanged(camAt(10, 100, 100, 2, 2));
         await Future<void>.delayed(const Duration(milliseconds: 80));
-        expect(p.ancestorRequests, lessThanOrEqualTo(1));
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-        expect(p.ancestorRequests, inInclusiveRange(2, 4));
-        await p.dispose(); // cancels the wait; nothing pending afterwards
-        await Future<void>.delayed(const Duration(milliseconds: 400));
-        final after = p.ancestorRequests;
-        expect(after, lessThan(6));
-        PaintingBinding.instance.imageCache.clear();
+        expect(log.length, 2, reason: 'two in flight, held');
+        final first = List.of(log);
+        // Far away (other z10 area): the old queue goes.
+        p.viewChanged(camAt(10, 600, 300, 2, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(p.lastPlan!.visible.x0, 600);
+        expect(p.preloadQueue.every((t) => t.$1 < 10 || t.$2 >= 590), isTrue);
+        final hold2 = hold;
+        hold = Completer<void>()..complete();
+        hold2.complete();
+        await idle(p);
+        final z10 = log.where((t) => t.$1 == 10).toList();
+        expect(z10.where((t) => t.$2 < 590).toList(), first, reason: 'only the two that were in flight');
+        expect(log.toSet().length, log.length, reason: 'no tile requested twice');
+        expect(p.lastPlan!.tiles.every((t) => log.contains(t) || b.tiles.containsKey((source: 'g.example', z: t.$1, x: t.$2, y: t.$3))),
+            isTrue);
+        await p.dispose();
       });
     });
 
-    testWidgets('ancestor fetch: offline pauses it (queue dropped) until a tile downloads again', (tester) async {
+    testWidgets('throttled: preloadInterval between request starts, at most 2 at once', (tester) async {
       await tester.runAsync(() async {
-        final tile = await solidPng([red, red, red, red]);
+        final b = FakeBackend();
+        final starts = <int>[];
+        var inFlight = 0, maxInFlight = 0;
+        final sw = Stopwatch()..start();
+        final p = make(
+            b,
+            MockClient((req) async {
+              starts.add(sw.elapsedMilliseconds);
+              inFlight++;
+              maxInFlight = inFlight > maxInFlight ? inFlight : maxInFlight;
+              await Future<void>.delayed(const Duration(milliseconds: 120));
+              inFlight--;
+              return Response.bytes(png, 200, headers: cacheControl);
+            }),
+            interval: const Duration(milliseconds: 60));
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 700));
+        await p.dispose();
+        expect(starts.length, inInclusiveRange(4, 12));
+        for (var i = 1; i < starts.length; i++) {
+          expect(starts[i] - starts[i - 1], greaterThanOrEqualTo(55), reason: 'starts $starts');
+        }
+        expect(maxInFlight, lessThanOrEqualTo(TileCacheTuning.preloadConcurrency));
+        expect(TileCacheTuning.preloadInterval, const Duration(milliseconds: 250), reason: '≤ 4 per second');
+        expect(TileCacheTuning.preloadConcurrency, 2);
+      });
+    });
+
+    testWidgets('offline: a failed request pauses preloading (queue kept); a viewed download resumes it',
+        (tester) async {
+      await tester.runAsync(() async {
+        final rec = ui.PictureRecorder();
+        ui.Canvas(rec).drawRect(const ui.Rect.fromLTWH(0, 0, 4, 4), ui.Paint());
+        final real = (await (await rec.endRecording().toImage(4, 4)).toByteData(format: ui.ImageByteFormat.png))!
+            .buffer
+            .asUint8List();
         var offline = true;
         final b = FakeBackend();
-        final future = DateTime.now().add(const Duration(days: 3)).millisecondsSinceEpoch;
-        b.tiles[(source: 'off.example', z: 6, x: 8, y: 8)] = StoredTile(bytes: tile, staleAtMs: future);
-        final p = CachedTileProvider(
-          backend: b,
-          ancestorFetch: true,
-          ancestorInterval: Duration.zero,
-          httpClient: MockClient((req) async {
-            if (offline) throw ClientException('offline');
-            return Response.bytes(tile, 200, headers: fresh);
-          }),
-        );
-        await load(p, const TileCoordinates(8, 8, 6), 'https://off.example/{z}/{x}/{y}.png'); // from the cache
+        final p = make(
+            b,
+            MockClient((req) async {
+              if (offline) throw ClientException('offline');
+              return Response.bytes(real, 200, headers: cacheControl);
+            }));
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+        expect(p.preloadPaused, isTrue);
+        expect(p.preloadRequests, lessThanOrEqualTo(2));
+        expect(p.preloadQueue, isNotEmpty, reason: 'kept for when the network is back');
+        final before = p.preloadRequests;
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(p.ancestorFetchPaused, isTrue);
-        expect(p.ancestorRequests, lessThanOrEqualTo(2), reason: 'concurrency 2, then the queue is dropped');
-        final before = p.ancestorRequests;
-        b.tiles[(source: 'off.example', z: 6, x: 9, y: 8)] = StoredTile(bytes: tile, staleAtMs: future);
-        await load(p, const TileCoordinates(9, 8, 6), 'https://off.example/{z}/{x}/{y}.png');
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(p.ancestorRequests, before, reason: 'paused: nothing queued');
+        expect(p.preloadRequests, before);
 
         offline = false;
-        await load(p, const TileCoordinates(10, 8, 6), 'https://off.example/{z}/{x}/{y}.png'); // downloaded
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(p.ancestorFetchPaused, isFalse);
-        expect(b.tiles.keys.where((k) => k.z < 6).length, 6, reason: 'every ancestor z5..z0 now cached');
+        // A viewed tile downloads: online again.
+        final ip = p.getImageWithCancelLoadingSupport(
+            const TileCoordinates(10, 10, 5), layer('g.example'), Completer<void>().future);
+        final done = Completer<void>();
+        ip.resolve(ImageConfiguration.empty).addListener(ImageStreamListener((_, __) => done.complete()));
+        await done.future;
+        await idle(p);
+        expect(p.preloadPaused, isFalse);
+        expect(p.lastPlan!.tiles.every((t) => b.tiles.containsKey((source: 'g.example', z: t.$1, x: t.$2, y: t.$3))),
+            isTrue, reason: 'the whole wanted set fetched after all');
         await p.dispose();
         PaintingBinding.instance.imageCache.clear();
       });
     });
 
-    testWidgets('provider: ancestor fetch only where allowed; deduplicated; low priority', (tester) async {
+    testWidgets('viewed tiles first: nothing starts while one loads; a viewed tile on the wire as a preload waits '
+        'for it (one request)', (tester) async {
       await tester.runAsync(() async {
-        final tile = await solidPng([red, red, red, red]);
-        final requested = <String>[];
-        Client client() => MockClient((req) async {
-              requested.add(req.url.path);
-              return Response.bytes(tile, 200, headers: fresh);
-            });
-
+        final rec = ui.PictureRecorder();
+        ui.Canvas(rec).drawRect(const ui.Rect.fromLTWH(0, 0, 4, 4), ui.Paint());
+        final real = (await (await rec.endRecording().toImage(4, 4)).toByteData(format: ui.ImageByteFormat.png))!
+            .buffer
+            .asUint8List();
         final b = FakeBackend();
-        final p = CachedTileProvider(
-            backend: b, httpClient: client(), ancestorFetch: true, ancestorInterval: Duration.zero);
-        await load(p, const TileCoordinates(8, 8, 6), 'https://g.example/{z}/{x}/{y}.png');
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(p.ancestorRequests, 6, reason: 'z5..z0: every level');
-        expect(requested.first, '/6/8/8.png', reason: 'the viewed tile first');
-        expect(requested.toSet(),
-            {'/6/8/8.png', '/5/4/4.png', '/4/2/2.png', '/3/1/1.png', '/2/0/0.png', '/1/0/0.png', '/0/0/0.png'});
-        expect(b.tiles.length, 7);
-        // A neighbour shares all its ancestors: no new ancestor request.
-        await load(p, const TileCoordinates(9, 8, 6), 'https://g.example/{z}/{x}/{y}.png');
-        await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(p.ancestorRequests, 6);
-        await p.dispose();
-
-        // Default rules (user decision 2026-12-23): every source fetches its
-        // ancestors — OSM, OpenTopoMap and Geoportal.
-        expect(TileCacheTuning.ancestorFetchOsmAndTopo, isTrue);
-        expect(TileCacheTuning.ancestorFetchHosts,
-            {'mapy.geoportal.gov.pl', 'tile.openstreetmap.org', 'tile.opentopomap.org'});
-        for (final host in ['mapy.geoportal.gov.pl', 'tile.openstreetmap.org', 'tile.opentopomap.org']) {
-          final q = CachedTileProvider(backend: FakeBackend(), httpClient: client(), ancestorInterval: Duration.zero);
-          await load(q, const TileCoordinates(8, 8, 6), 'https://$host/{z}/{x}/{y}.png');
-          await Future<void>.delayed(const Duration(milliseconds: 50));
-          expect(q.ancestorRequests, 6, reason: host);
-          await q.dispose();
+        final log = <(int, int, int)>[];
+        final visibleGate = Completer<void>();
+        final preloadGate = Completer<void>();
+        const viewed = (5, 20, 20);
+        final p = make(
+            b,
+            MockClient((req) async {
+              final t = zxy(req.url.path);
+              log.add(t);
+              if (t == viewed && log.where((e) => e == viewed).length == 1 && !preloadGate.isCompleted) {
+                await preloadGate.future; // the preload of this tile is held on the wire
+              } else if (t == (5, 0, 0)) {
+                await visibleGate.future;
+              }
+              return Response.bytes(real, 200, headers: cacheControl);
+            }));
+        Future<void> show(int x, int y) {
+          final ip = p.getImageWithCancelLoadingSupport(
+              TileCoordinates(x, y, 5), layer('g.example'), Completer<void>().future);
+          final done = Completer<void>();
+          ip.resolve(ImageConfiguration.empty).addListener(ImageStreamListener((_, __) {
+            if (!done.isCompleted) done.complete();
+          }));
+          return done.future;
         }
-        // A host not in the list (and no override): view-only.
-        final other = CachedTileProvider(backend: FakeBackend(), httpClient: client());
-        await load(other, const TileCoordinates(8, 8, 6), 'https://tiles.example.org/{z}/{x}/{y}.png');
+
+        // A viewed tile is loading: the settled view waits.
+        final v = show(0, 0);
+        p.viewChanged(camAt(5, 17, 17, 2, 2)); // ring includes (20, 20)? 15..22: yes
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(log, [(5, 0, 0)], reason: 'no preload while a viewed tile loads');
+        expect(p.planCount, 0, reason: 'planned when the viewed tiles are done');
+        visibleGate.complete();
+        await v;
         await Future<void>.delayed(const Duration(milliseconds: 50));
-        expect(other.ancestorRequests, 0);
-        await other.dispose();
+        expect(p.planCount, 1);
+        // Hold the preload of `viewed` on the wire (it is in the ring), then view it.
+        while (!log.contains(viewed)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        final shown = show(viewed.$2, viewed.$3);
+        await Future<void>.delayed(const Duration(milliseconds: 50));
+        expect(log.where((t) => t == viewed).length, 1, reason: 'the viewed load waits for the preload');
+        preloadGate.complete();
+        await shown;
+        expect(log.where((t) => t == viewed).length, 1, reason: 'then served from the cache: one request in all');
+        await p.dispose();
         PaintingBinding.instance.imageCache.clear();
+      });
+    });
+
+    testWidgets('cap guard: no room → no request; asked again for the next view', (tester) async {
+      await tester.runAsync(() async {
+        final b = FakeBackend()..room = false;
+        final log = <(int, int, int)>[];
+        final p = make(b, serve(log));
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await idle(p);
+        expect(log, isEmpty);
+        expect(p.preloadRoomBlocked, isTrue);
+        expect(b.roomChecks, 1);
+        b.room = true;
+        p.viewChanged(camAt(5, 12, 10, 2, 2));
+        await idle(p);
+        expect(b.roomChecks, greaterThan(1));
+        expect(log, isNotEmpty);
+        expect(b.roomChecks, lessThanOrEqualTo(2 + log.length ~/ TileCacheTuning.preloadGuardEvery + 1),
+            reason: 'asked every ${TileCacheTuning.preloadGuardEvery} requests, not per tile');
+        await p.dispose();
+      });
+    });
+
+    testWidgets('map covered (setActive false) or app in the background: nothing; shown again: resumes',
+        (tester) async {
+      await tester.runAsync(() async {
+        final b = FakeBackend();
+        final log = <(int, int, int)>[];
+        final p = make(b, serve(log));
+        p.setActive(false);
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 80));
+        expect(log, isEmpty);
+        p.setActive(true);
+        await idle(p);
+        expect(log, isNotEmpty);
+        await p.dispose();
+      });
+    });
+
+    testWidgets('dispose cancels: a pending view, queued tiles and requests in flight', (tester) async {
+      await tester.runAsync(() async {
+        final b = FakeBackend();
+        final log = <(int, int, int)>[];
+        final p = make(b, serve(log));
+        p.viewChanged(camAt(5, 10, 10, 2, 2));
+        await p.dispose(); // before the debounce fired
+        await Future<void>.delayed(const Duration(milliseconds: 60));
+        expect(p.planCount, 0);
+        expect(log, isEmpty);
+
+        var aborted = 0;
+        final q = make(
+            b,
+            MockClient.streaming((req, _) async {
+              log.add(zxy(req.url.path));
+              await (req as Abortable).abortTrigger;
+              aborted++;
+              throw RequestAbortedException(req.url);
+            }),
+            interval: const Duration(milliseconds: 100));
+        q.viewChanged(camAt(5, 10, 10, 2, 2));
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+        expect(log.length, inInclusiveRange(1, 2));
+        await q.dispose();
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        expect(aborted, log.length, reason: 'in-flight requests aborted');
+        expect(log.length, inInclusiveRange(1, 2), reason: 'nothing started after dispose');
+        expect(q.preloadPaused, isFalse, reason: 'an abort is not "offline"');
+      });
+    });
+
+    testWidgets('per source: OSM, OpenTopoMap (subdomains) and Geoportal preload; other hosts do not',
+        (tester) async {
+      await tester.runAsync(() async {
+        expect(TileCacheTuning.preloadOsmAndTopo, isTrue);
+        expect(TileCacheTuning.preloadHosts, {'mapy.geoportal.gov.pl', 'tile.openstreetmap.org', 'tile.opentopomap.org'});
+        for (final host in ['mapy.geoportal.gov.pl', 'tile.openstreetmap.org', 'b.tile.opentopomap.org', 'tiles.example.org']) {
+          final log = <(int, int, int)>[];
+          final p = make(FakeBackend(), serve(log), host: host, preload: null);
+          p.viewChanged(camAt(3, 2, 2, 1, 1));
+          await idle(p);
+          expect(log.isNotEmpty, host != 'tiles.example.org', reason: host);
+          await p.dispose();
+        }
+      });
+    });
+
+    testWidgets('debounce: a stream of camera moves plans once, after the camera stops', (tester) async {
+      await tester.runAsync(() async {
+        final log = <(int, int, int)>[];
+        final p = CachedTileProvider(
+            backend: FakeBackend(),
+            httpClient: serve(log),
+            preload: true,
+            preloadInterval: Duration.zero,
+            preloadDebounce: const Duration(milliseconds: 60))
+          ..debugUseLayer(layer('g.example'));
+        for (var i = 0; i < 10; i++) {
+          p.viewChanged(camAt(8, 100 + i, 100, 2, 2));
+          await Future<void>.delayed(const Duration(milliseconds: 15));
+        }
+        expect(p.planCount, 0, reason: 'still moving');
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+        expect(p.planCount, 1);
+        expect(p.lastPlan!.visible.x0, 109, reason: 'the last camera');
+        await p.dispose();
+      });
+    });
+
+    testWidgets('simulated phone session: first view + 5 pans (requests vs the estimate)', (tester) async {
+      await tester.runAsync(() async {
+        final b = FakeBackend();
+        final log = <(int, int, int)>[];
+        final p = make(b, serve(log));
+        final counts = <int>[];
+        // A 3 × 5-tile phone view at z14, then 5 pans of one tile and 5 of half a screen (1.5 tiles ≈ 2).
+        p.viewChanged(camAt(14, 8000, 5000, 3, 5));
+        await idle(p);
+        counts.add(log.length);
+        for (var i = 1; i <= 5; i++) {
+          final before = log.length;
+          p.viewChanged(camAt(14, 8000 + i, 5000, 3, 5));
+          await idle(p);
+          counts.add(log.length - before);
+        }
+        for (var i = 1; i <= 5; i++) {
+          final before = log.length;
+          p.viewChanged(camAt(14, 8005 + 2 * i, 5000, 3, 5));
+          await idle(p);
+          counts.add(log.length - before);
+        }
+        // ignore: avoid_print
+        print('preload session: first view ${counts.first}, 1-tile pans ${counts.sublist(1, 6)}, '
+            '2-tile pans ${counts.sublist(6)}; total ${log.length}');
+        expect(counts.first, 143 - 15 + 450, reason: 'ring 128 + 450 below');
+        expect(log.toSet().length, log.length, reason: 'never a tile twice');
+        expect(log.every((t) => t.$1 <= 14), isTrue);
+        for (final c in counts.sublist(1, 6)) {
+          expect(c, inInclusiveRange(13, 60));
+        }
+        for (final c in counts.sublist(6)) {
+          expect(c, inInclusiveRange(26, 80));
+        }
+        await p.dispose();
       });
     });
   });

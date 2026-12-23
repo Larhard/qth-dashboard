@@ -23,31 +23,45 @@
 /// [TileCacheBackend.cachesHost] go through the cache — others load straight
 /// from the network, as without a cache.
 ///
-/// Ancestor fetch ([TileCacheTuning.ancestorFetchHosts] only): every tile
-/// shown — downloaded, from the cache, or drawn from a cached ancestor — has
-/// its ancestors (all levels to z0) that are missing or stale fetched and
-/// cached at low priority, so zooming out of any viewed area works offline:
-/// only while no viewed tile is loading, at most
-/// [TileCacheTuning.ancestorFetchConcurrency] at once and
-/// [TileCacheTuning.ancestorFetchInterval] apart, deduplicated per map,
-/// paused after a request fails without an answer (offline) until a viewed
-/// tile downloads again (or [TileCacheTuning.ancestorFetchOfflineRetry]),
-/// cancelled when the map closes.
+/// Preload ([TileCacheTuning.preloadHosts] only; `preload_plan.dart`): when
+/// the camera has settled ([viewChanged], debounced by
+/// [TileCacheTuning.preloadDebounce]) and the visible tiles have finished,
+/// the area around the view is fetched and cached at low priority: a 4-tile
+/// ring at the viewed zoom (nearest the centre first), then the parents plus
+/// a 2-tile ring one zoom lower, then a 1-tile ring at every zoom down to z0
+/// — never a higher zoom. Tiles cached and fresh are skipped (a stale-at
+/// lookup, no bytes); stale ones are re-fetched. Only while no visible tile
+/// is loading, the map is shown ([setActive]) and the app is in the
+/// foreground; at most [TileCacheTuning.preloadConcurrency] at once and
+/// [TileCacheTuning.preloadInterval] apart; paused after a request fails
+/// without an answer (offline) until a viewed tile downloads again (or
+/// [TileCacheTuning.preloadOfflineRetry]); stopped when the cache cannot
+/// take more without evicting recently used tiles
+/// ([TileCacheBackend.preloadRoom]); a new view replaces the queue (requests
+/// in flight finish); a tile is never requested twice at once (a visible
+/// tile waits for its preload); cancelled when the map closes. Preloaded
+/// tiles are stored as "older" than viewed ones ([TileCacheBackend.put]
+/// preload), so they are evicted first.
 library;
 
 import 'dart:async';
 import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
+import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/widgets.dart' show AppLifecycleListener, AppLifecycleState;
 import 'package:flutter_map/flutter_map.dart';
 import 'package:http/http.dart';
 import 'package:http/retry.dart';
 
 import '../../config/tuning.dart';
+import 'preload_plan.dart';
 import 'tile_cache_backend.dart';
 
+export 'preload_plan.dart' show PreloadPlan, TileRect, TileZxy;
 export 'tile_cache_backend.dart' show TileCacheBackend, TileKey;
 
 /// Where the bytes of a tile came from.
@@ -247,7 +261,10 @@ class _NoCache implements TileCacheBackend {
   @override
   Future<TileFallback> fallback(TileKey key, int levels) async => const TileFallback();
   @override
-  void put(TileKey key, {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes}) {}
+  void put(TileKey key,
+      {required int staleAtMs, int? lastModifiedMs, String? etag, Uint8List? bytes, bool preload = false}) {}
+  @override
+  Future<bool> preloadRoom(int incomingBytes) async => false;
 }
 
 /// Network tiles through a persistent cache; one per online source per map
@@ -257,12 +274,14 @@ class CachedTileProvider extends TileProvider {
   final Client _client;
   final bool _ownClient;
 
-  /// Fetch missing ancestors of shown tiles; null = by host
-  /// ([TileCacheTuning.ancestorFetchHosts]).
-  final bool? ancestorFetch;
+  /// Preload around the view; null = by host ([TileCacheTuning.preloadHosts]).
+  final bool? preload;
 
-  /// Minimum time between two ancestor requests starting.
-  final Duration ancestorInterval;
+  /// Minimum time between two preload requests starting.
+  final Duration preloadInterval;
+
+  /// The view is planned this long after the camera stopped.
+  final Duration preloadDebounce;
 
   /// See [TileCacheTuning.pendingFallbackDelay].
   final Duration pendingFallbackDelay;
@@ -270,8 +289,9 @@ class CachedTileProvider extends TileProvider {
   CachedTileProvider({
     required this.backend,
     Client? httpClient,
-    this.ancestorFetch,
-    this.ancestorInterval = TileCacheTuning.ancestorFetchInterval,
+    this.preload,
+    this.preloadInterval = TileCacheTuning.preloadInterval,
+    this.preloadDebounce = TileCacheTuning.preloadDebounce,
     this.pendingFallbackDelay = TileCacheTuning.pendingFallbackDelay,
     super.headers,
   })  : _client = httpClient ?? RetryClient(Client()),
@@ -285,27 +305,85 @@ class CachedTileProvider extends TileProvider {
   // Decoded tiles for the missing-tile fallback (small LRU).
   final _images = LinkedHashMap<String, ui.Image>();
 
-  // Ancestor fetch.
-  int _visibleLoading = 0;
-  int _ancestorActive = 0;
-  final _ancestorQueue = Queue<(TileKey, String)>();
-  final _ancestorSeen = <String>{};
-  int _lastAncestorRequestMs = 0;
-
   /// Slow-download stand-in timers of loading tiles (cancelled on dispose).
   final _interimTimers = <Timer>{};
-  Timer? _ancestorWait;
 
-  /// Paused (offline) until this time (ms), or a viewed tile downloads.
-  int _ancestorPausedUntilMs = 0;
+  // ── Visible tiles (flutter_map's loads) ──────────────────────────────────
+  int _visibleLoading = 0;
+  final _visibleKeys = <TileZxy, int>{};
+  final _visibleIdle = <Completer<void>>[];
 
-  /// Ancestor requests made (tests).
+  /// The layer the tiles are asked for (URL template, bounds, zooms).
+  TileLayer? _layer;
+
+  // ── Preload (see the library comment) ────────────────────────────────────
+  /// Monotonic clock (ms) for the debounce, throttle and pause.
+  static final Stopwatch _clock = Stopwatch()..start();
+  static int get _ms => _clock.elapsedMilliseconds;
+
+  MapCamera? _camera;
+  int _cameraAtMs = 0;
+  Timer? _viewTimer;
+
+  /// A settled view waits to be planned (until the visible tiles finished).
+  bool _viewPending = false;
+
+  /// Wanted tiles in priority order; [_queueAt] = the next to start.
+  List<TileZxy> _queue = const [];
+  int _queueAt = 0;
+
+  /// Preload tasks running (stale-at check, wait for a slot, request).
+  final _tasks = <TileZxy>{};
+
+  /// Preload requests on the wire; a visible load of the same tile waits.
+  final _onWire = <TileZxy, Future<void>>{};
+
+  /// Checked this map's life (fresh, fetched or refused): not looked up again.
+  final _checked = <TileZxy>{};
+
+  int _nextSlotMs = 0;
+  final _slotWaits = <(Timer, Completer<void>)>[];
+
+  /// Paused (offline) until this time ([_ms]), or a viewed tile downloads.
+  int _pausedUntilMs = -1;
+
+  bool _active = true;
+  bool _foreground = true;
+  AppLifecycleListener? _lifecycle;
+
+  bool _roomBlocked = false;
+  int _sinceRoomCheck = TileCacheTuning.preloadGuardEvery;
+  Future<bool>? _roomCheck;
+
+  /// Preload network requests made (tests, the report).
   @visibleForTesting
-  int ancestorRequests = 0;
+  int preloadRequests = 0;
 
-  /// Ancestor fetching is paused after a failed request (tests).
+  /// Views planned so far, and the last plan (tests).
   @visibleForTesting
-  bool get ancestorFetchPaused => _ancestorPausedUntilMs > DateTime.now().millisecondsSinceEpoch;
+  int planCount = 0;
+  @visibleForTesting
+  PreloadPlan? lastPlan;
+
+  /// Preload is paused after a failed request (tests).
+  @visibleForTesting
+  bool get preloadPaused => _pausedUntilMs > _ms;
+
+  /// The cache guard stopped preloading for this view (tests).
+  @visibleForTesting
+  bool get preloadRoomBlocked => _roomBlocked;
+
+  /// Tiles still queued for preload (tests).
+  @visibleForTesting
+  List<TileZxy> get preloadQueue => _queue.sublist(math.min(_queueAt, _queue.length));
+
+  /// Nothing to preload or planned, no task running (tests).
+  @visibleForTesting
+  bool get preloadIdle => _tasks.isEmpty && _queueAt >= _queue.length && !_viewPending && _viewTimer == null;
+
+  /// Uses [layer] without a tile having been asked for (tests).
+  @visibleForTesting
+  void debugUseLayer(TileLayer layer) => _layer = layer;
 
   @override
   bool get supportsCancelLoading => true;
@@ -313,6 +391,7 @@ class CachedTileProvider extends TileProvider {
   @override
   ImageProvider getImageWithCancelLoadingSupport(
       TileCoordinates coordinates, TileLayer options, Future<void> cancelLoading) {
+    _layer = options;
     final url = getTileUrl(coordinates, options);
     final key = (source: Uri.parse(url).host, z: coordinates.z, x: coordinates.x, y: coordinates.y);
     return CachedTileImageProvider(
@@ -325,96 +404,276 @@ class CachedTileProvider extends TileProvider {
     );
   }
 
-  bool _fetchAncestorsFor(String host) {
+  /// The cache for tiles of [host], or a network-only stand-in.
+  TileCacheBackend _backendFor(String host) => backend.cachesHost(host) ? backend : const _NoCache();
+
+  bool _preloadFor(String host) {
     if (!backend.cachesHost(host)) return false;
-    if (ancestorFetch case final on?) return on;
+    if (preload case final on?) return on;
     final h = host.toLowerCase();
-    for (final a in TileCacheTuning.ancestorFetchHosts) {
+    for (final a in TileCacheTuning.preloadHosts) {
       if (h == a || h.endsWith('.$a')) return true;
     }
     return false;
   }
 
-  /// The cache for tiles of [host], or a network-only stand-in.
-  TileCacheBackend _backendFor(String host) => backend.cachesHost(host) ? backend : const _NoCache();
+  String _urlOf(TileZxy t, TileLayer layer) => getTileUrl(TileCoordinates(t.$2, t.$3, t.$1), layer);
 
   /// A viewed tile was downloaded: the network is there.
-  void _online() => _ancestorPausedUntilMs = 0;
+  void _online() => _pausedUntilMs = -1;
 
-  /// Queues the ancestors of a shown tile [k] (all levels to z0). Each is
-  /// queued once per map; a tile whose parent was already queued queues
-  /// nothing (its other ancestors went with that parent).
-  void _queueAncestors(TileKey k, String Function(TileKey) urlFor) {
-    if (_disposed || !_fetchAncestorsFor(k.source)) return;
-    if (_ancestorPausedUntilMs > DateTime.now().millisecondsSinceEpoch) return;
-    for (var d = 1; d <= TileCacheTuning.ancestorLevels && k.z - d >= 0; d++) {
-      final a = (source: k.source, z: k.z - d, x: k.x >> d, y: k.y >> d);
-      if (!_ancestorSeen.add('${a.source}/${a.z}/${a.x}/${a.y}')) break; // its own ancestors were queued with it
-      _ancestorQueue.add((a, urlFor(a)));
-    }
-    if (_ancestorSeen.length > 4096) _ancestorSeen.clear();
-    _pumpAncestors();
+  /// The map shown (true) or covered by another screen (false): preloading
+  /// runs only while shown. QthMap passes its [TickerMode].
+  void setActive(bool active) {
+    if (active == _active) return;
+    _active = active;
+    if (active) _pump();
   }
 
-  void _pumpAncestors() {
+  /// The camera moved (QthMap calls this for every map event; cheap: it
+  /// keeps the camera and arms one one-shot timer per settle). The view is
+  /// planned [preloadDebounce] after the last call, once the visible tiles
+  /// have finished loading.
+  void viewChanged(MapCamera camera) {
+    if (_disposed) return;
+    _camera = camera;
+    _cameraAtMs = _ms;
+    _viewTimer ??= Timer(preloadDebounce, _viewSettled);
+  }
+
+  void _viewSettled() {
+    _viewTimer = null;
+    if (_disposed) return;
+    final left = _cameraAtMs + preloadDebounce.inMilliseconds - _ms;
+    if (left > 0) {
+      _viewTimer = Timer(Duration(milliseconds: left), _viewSettled);
+      return;
+    }
+    _viewPending = true;
+    _plan();
+  }
+
+  /// Plans the settled view (when no visible tile is loading; else when the
+  /// last one finishes) and replaces the queue: queued tiles that left the
+  /// wanted set are dropped, requests in flight finish.
+  void _plan() {
+    if (!_viewPending || _visibleLoading > 0 || _disposed) return;
+    final camera = _camera, layer = _layer;
+    if (camera == null || layer == null) return; // planned when the first tile loads
+    _viewPending = false;
+    _queue = const [];
+    _queueAt = 0;
+    if (!_preloadFor(Uri.parse(_urlOf((0, 0, 0), layer)).host)) return;
+    final visible = visibleTileRect(camera, layer);
+    if (visible == null) return;
+    final plan = preloadPlan(visible, minZoom: layer.minNativeZoom, inBounds: _boundsTest(camera, layer));
+    planCount++;
+    lastPlan = plan;
+    _queue = plan.tiles.toList(growable: false);
+    _roomBlocked = false;
+    _sinceRoomCheck = TileCacheTuning.preloadGuardEvery; // ask the guard again
+    if (_checked.length > TileCacheTuning.preloadCheckedMax) _checked.clear();
+    _watchLifecycle();
+    _pump();
+  }
+
+  /// The tiles flutter_map shows for [camera] (without its pan buffer), at
+  /// the zoom it loads (rounded, within the layer's native zooms); null when
+  /// the layer shows nothing there. Same arithmetic as flutter_map's
+  /// TileRangeCalculator.
+  static TileRect? visibleTileRect(MapCamera camera, TileLayer layer) {
+    if (layer.zoomOffset != 0 || layer.zoomReverse) return null;
+    final z = camera.zoom.round().clamp(layer.minNativeZoom, layer.maxNativeZoom);
+    if (z < layer.minZoom || z > layer.maxZoom || camera.size.isEmpty) return null;
+    final d = layer.tileDimension.toDouble();
+    final scale = camera.getZoomScale(camera.zoom, z.toDouble());
+    final c = camera.projectAtZoom(camera.center, z.toDouble());
+    final hw = camera.size.width / (scale * 2), hh = camera.size.height / (scale * 2);
+    final n = 1 << z;
+    final y0 = ((c.dy - hh) / d).floor().clamp(0, n - 1), y1 = (((c.dy + hh) / d).ceil() - 1).clamp(0, n - 1);
+    return TileRect(z, ((c.dx - hw) / d).floor(), y0, ((c.dx + hw) / d).ceil() - 1, y1);
+  }
+
+  /// The layer's coverage ([TileLayer.tileBounds]) as a per-zoom test.
+  static bool Function(int z, int x, int y)? _boundsTest(MapCamera camera, TileLayer layer) {
+    final b = layer.tileBounds;
+    if (b == null) return null;
+    final d = layer.tileDimension;
+    final rects = <int, TileRect>{};
+    return (z, x, y) => rects.putIfAbsent(z, () {
+          final nw = camera.crs.latLngToOffset(b.northWest, z.toDouble());
+          final se = camera.crs.latLngToOffset(b.southEast, z.toDouble());
+          return TileRect(z, (nw.dx / d).floor(), (nw.dy / d).floor(), (se.dx / d).ceil() - 1, (se.dy / d).ceil() - 1);
+        }).contains(x, y);
+  }
+
+  void _watchLifecycle() {
+    if (_lifecycle != null) return;
+    try {
+      _foreground = _isForeground(SchedulerBinding.instance.lifecycleState);
+      _lifecycle = AppLifecycleListener(onStateChange: (s) {
+        _foreground = _isForeground(s);
+        if (_foreground) _pump();
+      });
+    } catch (_) {
+      // No binding (a plain unit test): always in the foreground.
+    }
+  }
+
+  /// Resumed or inactive (a pulled-down shade, an unfocused browser window);
+  /// not hidden / paused / detached.
+  static bool _isForeground(AppLifecycleState? s) =>
+      s == null || s == AppLifecycleState.resumed || s == AppLifecycleState.inactive;
+
+  /// Starts preload tasks while allowed (see the library comment).
+  void _pump() {
     while (!_disposed &&
+        _active &&
+        _foreground &&
+        !_roomBlocked &&
         _visibleLoading == 0 &&
-        _ancestorWait == null &&
-        _ancestorActive < TileCacheTuning.ancestorFetchConcurrency &&
-        _ancestorQueue.isNotEmpty) {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final wait = _lastAncestorRequestMs + ancestorInterval.inMilliseconds - now;
-      if (wait > 0) {
-        // One-shot, only while ancestors are queued.
-        _ancestorWait = Timer(Duration(milliseconds: wait), () {
-          _ancestorWait = null;
-          _pumpAncestors();
-        });
-        return;
-      }
-      // The slot is taken now (so concurrent starts respect the interval) and
-      // given back if the ancestor turns out fresh (no request made).
-      final prev = _lastAncestorRequestMs;
-      _lastAncestorRequestMs = now;
-      final (k, url) = _ancestorQueue.removeFirst();
-      _ancestorActive++;
-      _fetchAncestor(k, url, () {
-        if (_lastAncestorRequestMs == now) _lastAncestorRequestMs = prev;
-      }).whenComplete(() {
-        _ancestorActive--;
-        _pumpAncestors();
+        _pausedUntilMs <= _ms &&
+        _tasks.length < TileCacheTuning.preloadConcurrency &&
+        _queueAt < _queue.length) {
+      final t = _queue[_queueAt++];
+      if (_checked.contains(t) || _tasks.contains(t) || _visibleKeys.containsKey(t)) continue;
+      final layer = _layer!;
+      _tasks.add(t);
+      _preloadOne(t, layer).whenComplete(() {
+        _tasks.remove(t);
+        _pump();
       });
     }
   }
 
-  /// Fetches one ancestor unless it is cached and fresh. A failure without
-  /// an answer (offline) pauses ancestor fetching and drops the queue.
-  Future<void> _fetchAncestor(TileKey k, String url, void Function() noRequest) async {
+  /// Waits for this request's turn: [preloadInterval] after the previous
+  /// start (one-shot timer only while a request waits).
+  Future<void> _slot() {
+    final now = _ms;
+    final at = math.max(now, _nextSlotMs);
+    _nextSlotMs = at + preloadInterval.inMilliseconds;
+    if (at <= now) return Future.value();
+    final c = Completer<void>();
+    late final (Timer, Completer<void>) entry;
+    entry = (
+      Timer(Duration(milliseconds: at - now), () {
+        _slotWaits.remove(entry);
+        c.complete();
+      }),
+      c
+    );
+    _slotWaits.add(entry);
+    return c.future;
+  }
+
+  Future<void> _whenVisibleIdle() {
+    if (_visibleLoading == 0) return Future.value();
+    final c = Completer<void>();
+    _visibleIdle.add(c);
+    return c.future;
+  }
+
+  bool _fresh(int? staleAt) => staleAt != null && staleAt > DateTime.now().millisecondsSinceEpoch;
+
+  /// One preload: skip when cached and fresh; ask the cap guard; wait for a
+  /// slot (and for the visible tiles); fetch and store as preloaded.
+  Future<void> _preloadOne(TileZxy t, TileLayer layer) async {
+    final url = _urlOf(t, layer);
+    final k = (source: Uri.parse(url).host, z: t.$1, x: t.$2, y: t.$3);
     try {
-      final staleAt = await backend.staleAt(k);
-      if (_disposed || (staleAt != null && staleAt > DateTime.now().millisecondsSinceEpoch)) {
-        noRequest(); // the throttle counts requests only
+      if (_fresh(await backend.staleAt(k))) {
+        _checked.add(t);
         return;
       }
-      ancestorRequests++;
-      final req = AbortableRequest('GET', Uri.parse(url), abortTrigger: _closed.future)..headers.addAll(headers);
-      final resp = await _client.send(req);
-      final bytes = await resp.stream.toBytes();
-      if (_disposed || resp.statusCode != 200 || !looksLikeImage(bytes)) return;
-      final m = _meta(resp.headers);
-      if (m != null) {
-        backend.put(k, staleAtMs: m.staleAtMs, lastModifiedMs: m.lastModifiedMs, etag: m.etag, bytes: bytes);
+      if (_disposed || !await _roomOk()) return;
+      var waited = false;
+      while (true) {
+        await _slot();
+        if (_disposed) return;
+        if (_visibleLoading == 0) break;
+        waited = true;
+        await _whenVisibleIdle(); // viewed tiles first
+        if (_disposed) return;
+      }
+      if (_visibleKeys.containsKey(t) || _pausedUntilMs > _ms || !_active || !_foreground) return;
+      if (waited && _fresh(await backend.staleAt(k))) {
+        _checked.add(t); // a viewed load got it meanwhile
+        return;
+      }
+      final wire = Completer<void>();
+      _onWire[t] = wire.future;
+      try {
+        preloadRequests++;
+        final req = AbortableRequest('GET', Uri.parse(url), abortTrigger: _closed.future)..headers.addAll(headers);
+        final resp = await _client.send(req);
+        final bytes = await resp.stream.toBytes();
+        _checked.add(t); // answered: not asked again this map's life
+        if (_disposed || resp.statusCode != 200 || !looksLikeImage(bytes)) return;
+        final m = _meta(resp.headers);
+        if (m != null) {
+          backend.put(k,
+              staleAtMs: m.staleAtMs, lastModifiedMs: m.lastModifiedMs, etag: m.etag, bytes: bytes, preload: true);
+        }
+      } finally {
+        _onWire.remove(t);
+        wire.complete();
       }
     } on RequestAbortedException {
       // The map closed.
     } catch (_) {
-      // Offline, DNS failure, connection reset, …: stop until back online.
+      // Offline, DNS failure, connection reset, …: stop until back online
+      // (the queue stays; this tile is tried again then).
       if (_disposed) return;
-      _ancestorPausedUntilMs =
-          DateTime.now().millisecondsSinceEpoch + TileCacheTuning.ancestorFetchOfflineRetry.inMilliseconds;
-      _ancestorQueue.clear();
-      _ancestorSeen.clear();
+      _pausedUntilMs = _ms + TileCacheTuning.preloadOfflineRetry.inMilliseconds;
+      final i = _queue.indexOf(t);
+      if (i >= 0 && i < _queueAt) _queueAt = i; // back in line
     }
+  }
+
+  /// The cap guard, asked before the first request of a view and every
+  /// [TileCacheTuning.preloadGuardEvery] requests after it.
+  Future<bool> _roomOk() async {
+    if (_roomBlocked) return false;
+    if (_sinceRoomCheck < TileCacheTuning.preloadGuardEvery) {
+      _sinceRoomCheck++;
+      return true;
+    }
+    final check = _roomCheck ??= backend.preloadRoom(TileCacheTuning.preloadGuardBytes);
+    bool ok;
+    try {
+      ok = await check;
+    } catch (_) {
+      ok = false;
+    }
+    if (identical(_roomCheck, check)) {
+      _roomCheck = null;
+      _sinceRoomCheck = 1;
+      if (!ok) _roomBlocked = true;
+    }
+    return ok && !_roomBlocked;
+  }
+
+  void _visibleStarted(TileZxy t) {
+    _visibleLoading++;
+    _visibleKeys[t] = (_visibleKeys[t] ?? 0) + 1;
+  }
+
+  void _visibleDone(TileZxy t) {
+    _visibleLoading--;
+    final n = (_visibleKeys[t] ?? 1) - 1;
+    if (n <= 0) {
+      _visibleKeys.remove(t);
+    } else {
+      _visibleKeys[t] = n;
+    }
+    if (_visibleLoading == 0) {
+      for (final c in _visibleIdle) {
+        c.complete();
+      }
+      _visibleIdle.clear();
+      _plan(); // a view that settled meanwhile
+    }
+    _pump();
   }
 
   Future<ui.Image?> _decodedForFallback(TileKey k, StoredTile t) async {
@@ -445,9 +704,20 @@ class CachedTileProvider extends TileProvider {
   Future<void> dispose() async {
     if (!_disposed) {
       _disposed = true;
-      _ancestorQueue.clear();
-      _ancestorWait?.cancel();
-      _ancestorWait = null;
+      _queue = const [];
+      _viewTimer?.cancel();
+      _viewTimer = null;
+      for (final (t, c) in _slotWaits) {
+        t.cancel();
+        c.complete(); // the task sees _disposed and ends
+      }
+      _slotWaits.clear();
+      for (final c in _visibleIdle) {
+        c.complete();
+      }
+      _visibleIdle.clear();
+      _lifecycle?.dispose();
+      _lifecycle = null;
       for (final t in _interimTimers) {
         t.cancel();
       }
@@ -575,7 +845,11 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
   Future<ImageInfo> _load(Future<TileImageStreamCompleter> sink) async {
     final p = provider;
     final backend = p._backendFor(key.source);
-    p._visibleLoading++;
+    final zxy = (key.z, key.x, key.y);
+    p._visibleStarted(zxy);
+    // The same tile on the wire as a preload: wait for it (then it is
+    // usually cached) instead of a second request.
+    if (p._onWire[zxy] case final wire?) await wire;
     // A slow download: show the cached ancestor meanwhile.
     Timer? interim;
     if (!identical(backend, const _NoCache()) && !p._disposed) {
@@ -602,7 +876,6 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
           final img = await _decode(r.bytes);
           if (r.origin == TileOrigin.stale) _evict(); // try the server again next time
           if (r.origin == TileOrigin.network || r.origin == TileOrigin.revalidated) p._online();
-          p._queueAncestors(key, urlFor);
           return ImageInfo(image: img, debugLabel: url);
         } catch (_) {
           if (r.origin == TileOrigin.cache) {
@@ -628,15 +901,13 @@ class CachedTileImageProvider extends ImageProvider<CachedTileImageProvider> {
       // Missing: draw it from cached ancestors / children.
       final img = await _fallbackImage(backend);
       if (img != null) {
-        p._queueAncestors(key, urlFor); // fills the levels between, when online
         return ImageInfo(image: img, debugLabel: '$url (fallback)');
       }
       throw NetworkImageLoadException(statusCode: 0, uri: Uri.parse(url));
     } finally {
       interim?.cancel();
       p._interimTimers.remove(interim);
-      p._visibleLoading--;
-      p._pumpAncestors();
+      p._visibleDone(zxy);
     }
   }
 

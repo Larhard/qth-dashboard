@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/config/tuning.dart';
+import 'package:qth_dashboard/map/tile_cache/tile_cache_backend.dart' show preloadAccessAt, usedRecently;
 import 'package:qth_dashboard/map/tile_cache/tile_cache_store.dart';
 
 TileKey k(int z, int x, int y, [String s = 'a.example']) => (source: s, z: z, x: x, y: y);
@@ -208,5 +209,116 @@ void main() {
     expect(s.totalBytes, 50 * 1000 * 1000);
     expect(s.debugScanBytes(), s.totalBytes);
     s.close();
+  });
+
+  group('preload (tiles fetched ahead of viewing)', () {
+    const day = 86400000;
+    final offset = TileCacheTuning.preloadAgeOffset.inMilliseconds;
+
+    test('a new preloaded tile is stored "older" than viewed ones and evicted first; viewing it refreshes it', () {
+      now = 400 * day;
+      final s = TileCacheStore.inMemory(clock: clock);
+      s.setCap(5000);
+      s.put(k(14, 1, 1), staleAtMs: 1, bytes: blob(1000)); // viewed 10 days before the preloads
+      now += 10 * day;
+      s.put(k(14, 50, 50), staleAtMs: 1, bytes: blob(1000), preload: true);
+      s.put(k(14, 60, 60), staleAtMs: 1, bytes: blob(1000), preload: true);
+      s.put(k(14, 70, 70), staleAtMs: 1, bytes: blob(1000), preload: true);
+      expect(s.debugLastAccess(k(14, 50, 50)), now - offset);
+      expect(s.debugLastAccess(k(13, 25, 25)), isNull, reason: 'a preload marks no ancestor');
+      s.get(k(14, 60, 60)); // viewed now: a normal read
+      s.flushAccess();
+      expect(s.debugLastAccess(k(14, 60, 60)), now);
+      s.put(k(14, 2, 2), staleAtMs: 1, bytes: blob(1000)); // 5000: at the cap
+      s.put(k(14, 3, 3), staleAtMs: 1, bytes: blob(1000)); // 6000 > 5000 → down to 4500: two go
+      expect(s.staleAt(k(14, 50, 50)), isNull, reason: 'preloaded, never viewed: the first to go');
+      expect(s.staleAt(k(14, 70, 70)), isNull);
+      expect(s.staleAt(k(14, 1, 1)), isNotNull, reason: 'viewed earlier than the preloads, still kept');
+      expect(s.staleAt(k(14, 60, 60)), isNotNull, reason: 'preloaded, then viewed');
+      s.close();
+    });
+
+    test('an ancestor is never older than its descendants: a preloaded parent sits above its viewed children '
+        '(stored or read since), and lifts its cached ancestors above itself', () {
+      now = 400 * day;
+      final s = TileCacheStore.inMemory(clock: clock);
+      final t0 = now;
+      s.put(k(14, 8, 8), staleAtMs: 1, bytes: blob(10)); // viewed
+      s.put(k(11, 1, 1), staleAtMs: 1, bytes: blob(10), preload: true); // no z12 child cached: the preload age
+      expect(s.debugLastAccess(k(11, 1, 1)), now - offset);
+      // Parent of the viewed tile: above it.
+      s.put(k(13, 4, 4), staleAtMs: 1, bytes: blob(10), preload: true);
+      expect(s.debugLastAccess(k(13, 4, 4)), t0 + 1);
+      expect(s.debugLastAccess(k(11, 1, 1)), t0 + 3, reason: 'lifted above it (+1 per level)');
+      // A read of the child a day later (pending), then the grandparent: above both.
+      now += day;
+      s.get(k(14, 8, 8));
+      s.put(k(12, 2, 2), staleAtMs: 1, bytes: blob(10), preload: true);
+      s.flushAccess();
+      final v = s.debugLastAccess(k(14, 8, 8))!, p = s.debugLastAccess(k(13, 4, 4))!;
+      final g = s.debugLastAccess(k(12, 2, 2))!, a = s.debugLastAccess(k(11, 1, 1))!;
+      expect(v, now);
+      expect(p, greaterThan(v));
+      expect(g, greaterThan(p));
+      expect(a, greaterThan(g));
+      s.close();
+    });
+
+    test('a stale tile re-fetched by preload keeps its access time (and bytes are replaced)', () {
+      now = 400 * day;
+      final s = TileCacheStore.inMemory(clock: clock);
+      s.put(k(9, 1, 1), staleAtMs: 1, bytes: blob(10));
+      now += day;
+      s.put(k(9, 1, 1), staleAtMs: 5, bytes: blob(20, 2), preload: true);
+      expect(s.debugLastAccess(k(9, 1, 1)), 400 * day);
+      expect(s.get(k(9, 1, 1), touch: false)!.bytes, blob(20, 2));
+      expect(s.totalBytes, 20);
+      s.close();
+    });
+
+    test('cap guard: room when it fits; over the cap only if what would be evicted is not recently used', () {
+      now = 400 * day;
+      final s = TileCacheStore.inMemory(clock: clock);
+      s.setCap(10000);
+      expect(s.preloadRoom(5000), isTrue, reason: 'fits');
+      for (var i = 0; i < 9; i++) {
+        s.put(k(14, i, 0), staleAtMs: 1, bytes: blob(1000)); // viewed now
+      }
+      expect(s.preloadRoom(500), isTrue, reason: '9500 ≤ 10000: no eviction');
+      expect(s.preloadRoom(2000), isFalse, reason: 'would evict tiles viewed just now');
+      now += 11 * 60000; // 11 minutes later
+      expect(s.preloadRoom(2000), isTrue, reason: 'the oldest were viewed > 10 min ago');
+      // Recent preloads are kept too (no thrash among them).
+      s.put(k(14, 20, 0), staleAtMs: 1, bytes: blob(1000), preload: true);
+      s.setCap(10000);
+      expect(s.preloadRoom(2000), isFalse, reason: 'would evict the preload made just now');
+      s.setCap(0);
+      expect(s.preloadRoom(1), isFalse, reason: 'cache off');
+      s.close();
+    });
+
+    test('oldestAccess walks the LRU order from its oldest end', () {
+      now = 1000;
+      final s = TileCacheStore.inMemory(clock: clock);
+      expect(s.oldestAccess(10), isEmpty);
+      for (var i = 0; i < 5; i++) {
+        now = 1000 + i * 10;
+        s.put(k(14, i, 0), staleAtMs: 1, bytes: blob(100));
+      }
+      expect(s.oldestAccess(1), [1000]);
+      expect(s.oldestAccess(250), [1000, 1010, 1020]);
+      expect(s.oldestAccess(10000), [1000, 1010, 1020, 1030, 1040]);
+      expect(s.oldestAccess(0), isEmpty);
+      s.close();
+    });
+
+    test('usedRecently: viewed within 10 min, or preloaded within 10 min', () {
+      const n = 1000 * day;
+      expect(usedRecently(n - 60000, n), isTrue);
+      expect(usedRecently(n - 11 * 60000, n), isFalse);
+      expect(usedRecently(preloadAccessAt(n - 60000), n), isTrue);
+      expect(usedRecently(preloadAccessAt(n - 11 * 60000), n), isFalse);
+      expect(usedRecently(n - 30 * day, n), isFalse);
+    });
   });
 }

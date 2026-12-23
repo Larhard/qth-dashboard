@@ -585,8 +585,8 @@ abstract final class TileCacheTuning {
   /// Levels of ancestors (lower zooms) of a viewed tile that (a) are marked
   /// "in use" with it (LRU; an ancestor always counts as used a little more
   /// recently than its descendants, so eviction drops deep tiles before the
-  /// few, valuable low-zoom ones), (b) the missing-tile fallback searches (the
-  /// highest cached zoom wins) and (c) the ancestor fetch fills. At least the
+  /// few, valuable low-zoom ones) and (b) the missing-tile fallback searches
+  /// (the highest cached zoom wins). At least the
   /// deepest zoom of any source (≤ 20), i.e. every level down to z0.
   static const int ancestorLevels = 24;
 
@@ -603,38 +603,67 @@ abstract final class TileCacheTuning {
   /// show do this (no timer work otherwise beyond one timer per loading tile).
   static const Duration pendingFallbackDelay = Duration(milliseconds: 700);
 
-  /// Ancestor fetch for OpenStreetMap's and OpenTopoMap's tile servers — the
-  /// one-line switch. ON by user decision 2026-12-23 ("save lower zoom
-  /// levels in all cases"): only the lower zooms of tiles actually viewed
-  /// (~1 tile per zoom level per viewed area), throttled and only while
+  /// Preload for OpenStreetMap's and OpenTopoMap's tile servers — the
+  /// one-line switch. ON by user decision 2026-12-23 (every source): the
+  /// area around the view (see [preloadRadius]), throttled and only while
   /// online. The OSM tile usage policy discourages pre-emptive fetching and
   /// OpenTopoMap is a small volunteer server — set false to make both
-  /// view-only again. No higher-zoom (+N) prefetch for any source.
-  static const bool ancestorFetchOsmAndTopo = true;
+  /// view-only again. Never a higher zoom than the one viewed, for any source.
+  static const bool preloadOsmAndTopo = true;
 
-  /// Ancestor fetch: every tile shown (downloaded, from the cache, or drawn
-  /// from a cached ancestor) gets its missing or stale ancestors (all levels
-  /// down to z0) fetched and cached at low priority, so zooming OUT of any
-  /// viewed area always works offline. Only for these hosts (and their
-  /// subdomains): GUGiK's Geoportal (no access restrictions); OSM /
-  /// OpenTopoMap per [ancestorFetchOsmAndTopo].
-  static const Set<String> ancestorFetchHosts = {
+  /// Preload (lower zooms and a ring around the view) only for these hosts
+  /// (and their subdomains): GUGiK's Geoportal (no access restrictions); OSM
+  /// / OpenTopoMap per [preloadOsmAndTopo].
+  static const Set<String> preloadHosts = {
     'mapy.geoportal.gov.pl',
-    if (ancestorFetchOsmAndTopo) 'tile.openstreetmap.org',
-    if (ancestorFetchOsmAndTopo) 'tile.opentopomap.org',
+    if (preloadOsmAndTopo) 'tile.openstreetmap.org',
+    if (preloadOsmAndTopo) 'tile.opentopomap.org',
   };
 
-  /// Ancestor requests in flight at once (per map)…
-  static const int ancestorFetchConcurrency = 2;
+  /// Preload ring at the viewed zoom: the tiles on screen plus this many
+  /// tiles around them. Each lower zoom takes the parents of the level above
+  /// plus a ring of ceil(previous ring / 2), never less than
+  /// [preloadMinRing]: 4 at z, 2 at z−1, 1 at z−2 … z0 (user decision
+  /// 2026-12-23; a 3 × 5-tile phone view: 143 tiles at z, ~450 below).
+  static const int preloadRadius = 4;
+
+  /// Smallest preload ring at the lower zooms (see [preloadRadius]).
+  static const int preloadMinRing = 1;
+
+  /// The preload set is computed this long after the camera stopped moving
+  /// (one one-shot timer per settle; nothing while idle).
+  static const Duration preloadDebounce = Duration(milliseconds: 400);
+
+  /// Preload requests in flight at once (per map)…
+  static const int preloadConcurrency = 2;
 
   /// …and at least this long between two of them starting (≤ 4 per second),
   /// only while no viewed tile is loading.
-  static const Duration ancestorFetchInterval = Duration(milliseconds: 250);
+  static const Duration preloadInterval = Duration(milliseconds: 250);
 
-  /// After an ancestor request fails without an answer (offline), ancestor
-  /// fetching pauses until a viewed tile is downloaded again, or this long
-  /// has passed (checked when the next tile is shown; no timer).
-  static const Duration ancestorFetchOfflineRetry = Duration(minutes: 1);
+  /// After a preload request fails without an answer (offline), preloading
+  /// pauses until a viewed tile is downloaded again, or this long has passed
+  /// (checked on the next camera move or tile load; no timer).
+  static const Duration preloadOfflineRetry = Duration(minutes: 1);
+
+  /// A preloaded, never-viewed tile is stored this much "older" than now in
+  /// the LRU order, so eviction drops it before any tile viewed in this
+  /// span (an ancestor of a cached tile still counts as used with it).
+  /// Viewing it later records it as used normally.
+  static const Duration preloadAgeOffset = Duration(days: 365);
+
+  /// Preloading stops when making room for it would evict a tile viewed (or
+  /// preloaded) within this span — a small cap does not thrash.
+  static const Duration preloadGuardRecent = Duration(minutes: 10);
+
+  /// The cap guard is asked before the first preload request of a view and
+  /// again after every this many requests, for this many bytes each time.
+  static const int preloadGuardEvery = 16;
+  static const int preloadGuardBytes = 16 * 40 * 1000;
+
+  /// Tiles already checked (fresh, fetched or refused) during one map's life
+  /// that are not looked up again; cleared when it grows past this.
+  static const int preloadCheckedMax = 8192;
 
   /// Decoded ancestor images kept for the missing-tile fallback (neighbouring
   /// missing tiles usually share an ancestor).

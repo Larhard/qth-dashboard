@@ -353,12 +353,15 @@ should fit one of these rather than invent a new structure:
   - **online map layers the user picked** (OpenStreetMap, OpenTopoMap, GUGiK
     aerial photo), loaded only for the tiles in view while the map is shown —
     cached per HTTP headers (capped), never downloaded in bulk (tile usage
-    policies forbid bulk download). The one exception: the lower-zoom
-    ancestors of tiles actually viewed (about one tile per zoom level per
-    viewed area) are fetched and cached at low priority — throttled, only
-    while online, never re-fetched while fresh — so zooming out always works
-    offline (user decision 2026-12-23, every source; docs/tile-cache.md). No
-    higher-zoom (+N) or area prefetch, for any source;
+    policies forbid bulk download). The one exception: around the viewed
+    area — a 4-tile ring at the viewed zoom, 2 at one zoom lower, 1 below
+    that, all lower zooms — tiles are fetched and cached ahead at low
+    priority: throttled (≤ 4/s, 2 at once, only while no viewed tile loads),
+    only while online and the map is shown, never re-fetched while fresh,
+    stored as least recently used (evicted before viewed tiles), stopped
+    rather than evict recently used tiles — so panning a little and zooming
+    out work offline (user decision 2026-12-23, every source;
+    docs/tile-cache.md). No higher zooms (+N), for any source;
   - **explicit user actions**: reference-list *Update* (`RefUpdater`),
     offline-map catalogue fetch, region / link / aerial-photo / POI-pack
     download (`MapDownloadService`, resumable, one at a time; pack updates
