@@ -239,6 +239,22 @@ abstract final class PlannerTuning {
 
   /// A press that moves less than this (px) and lifts within [clickMaxMs] is a
   /// click (add waypoint in "Add" mode / right-click), not a drag.
+  /// Below this window width (px) the planner uses its phone layout: a short
+  /// toolbar (GPX, bandplan, guides in the ⋮ menu), a "Programs (N on)" button
+  /// instead of the category chips, a full-width search box and the
+  /// waypoint list under the map. Decided by the window, not the platform,
+  /// so a narrow desktop window gets it too.
+  static const double compactMaxWidth = 600;
+
+  /// Below this window height (px; landscape phones) the category chips give
+  /// way to a "Programs (N on)" button beside the search box, so the map
+  /// keeps the height; the toolbar stays the wide one.
+  static const double shortMaxHeight = 500;
+
+  /// Phone layout, portrait: the open waypoint list takes this share of the
+  /// height under the map.
+  static const double compactPanelHeightFraction = 0.42;
+
   static const double clickSlopPx = 6;
   static const int clickMaxMs = 600;
 

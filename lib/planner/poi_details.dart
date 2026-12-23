@@ -33,6 +33,7 @@ Future<void> showPlannerPoiDetails(
     context: context,
     backgroundColor: p.sheetBg,
     isScrollControlled: true,
+    useSafeArea: true, // below a phone's notch / status bar
     constraints: BoxConstraints(maxWidth: maxWidth),
     shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
     builder: (ctx) => PlannerPoiDetails(

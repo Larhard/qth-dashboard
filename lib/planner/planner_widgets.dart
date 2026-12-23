@@ -72,6 +72,198 @@ class CategoryChips extends StatelessWidget {
   }
 }
 
+// ── Programs button + sheet (phone / short-window layout) ───────────────────
+
+/// "Programs (N on)": stands in for the category chips on a small window;
+/// opens [showProgramsSheet].
+class ProgramsButton extends StatelessWidget {
+  final PlannerController controller;
+
+  /// Drawn over the map (a filled background so it reads on any tiles).
+  final bool overlay;
+  const ProgramsButton({super.key, required this.controller, this.overlay = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller;
+    final p = Palette.of(c.dayMode);
+    final n = c.categories.where(c.isEnabled).length;
+    return TextButton.icon(
+      key: const ValueKey('planner_programs_button'),
+      style: TextButton.styleFrom(
+        foregroundColor: p.textPrimary,
+        backgroundColor: overlay ? p.sheetBg.withValues(alpha: 0.92) : null,
+        minimumSize: const Size(48, 48),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        shape: RoundedRectangleBorder(side: BorderSide(color: p.border), borderRadius: BorderRadius.circular(8)),
+      ),
+      onPressed: () => showProgramsSheet(context, controller: c),
+      icon: c.anyLoading
+          ? SizedBox.square(dimension: 16, child: CircularProgressIndicator(strokeWidth: 1.5, color: p.textSecondary))
+          : Icon(Icons.layers, size: 20, color: p.textSecondary),
+      label: Text('Programs ($n on)', maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 14)),
+    );
+  }
+}
+
+/// Bottom sheet with one 48 dp row per program (a tap toggles it), All /
+/// None, and a filter field (never focused by itself, so no on-screen
+/// keyboard pops up) — the touch version of the chips and the `p` picker.
+Future<void> showProgramsSheet(BuildContext context, {required PlannerController controller}) {
+  final p = Palette.of(controller.dayMode);
+  return showModalBottomSheet<void>(
+    context: context,
+    backgroundColor: p.sheetBg,
+    isScrollControlled: true,
+    useSafeArea: true,
+    constraints: BoxConstraints(maxWidth: 600, maxHeight: MediaQuery.sizeOf(context).height * 0.85),
+    shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
+    builder: (_) => ProgramsSheet(controller: controller),
+  );
+}
+
+class ProgramsSheet extends StatefulWidget {
+  final PlannerController controller;
+  const ProgramsSheet({super.key, required this.controller});
+
+  @override
+  State<ProgramsSheet> createState() => _ProgramsSheetState();
+}
+
+class _ProgramsSheetState extends State<ProgramsSheet> {
+  final _filter = TextEditingController();
+
+  @override
+  void dispose() {
+    _filter.dispose();
+    super.dispose();
+  }
+
+  List<PoiCategory> _shown(PlannerController c) {
+    final q = _filter.text.trim().toLowerCase();
+    if (q.isEmpty) return c.categories;
+    return [
+      for (final cat in c.categories)
+        if (cat.tag.toLowerCase().contains(q) || cat.label.toLowerCase().contains(q) || cat.id.contains(q)) cat,
+    ];
+  }
+
+  void _setAll(PlannerController c, List<PoiCategory> cats, bool on) {
+    for (final cat in cats) {
+      c.setEnabled(cat, on);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: widget.controller,
+      builder: (context, _) {
+        final c = widget.controller;
+        final p = Palette.of(c.dayMode);
+        final shown = _shown(c);
+        final inset = MediaQuery.viewInsetsOf(context).bottom; // on-screen keyboard
+        return Padding(
+          padding: EdgeInsets.only(bottom: inset),
+          child: Column(key: const ValueKey('planner_programs_sheet'), mainAxisSize: MainAxisSize.min, children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 4, 0),
+              child: Row(children: [
+                Expanded(
+                  child: Text('Programs on the map',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(color: p.textPrimary, fontSize: 16, fontWeight: FontWeight.w600)),
+                ),
+                TextButton(
+                  key: const ValueKey('programs_all'),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: () => _setAll(c, shown, true),
+                  child: const Text('All'),
+                ),
+                TextButton(
+                  key: const ValueKey('programs_none'),
+                  style: TextButton.styleFrom(minimumSize: const Size(48, 48)),
+                  onPressed: () => _setAll(c, shown, false),
+                  child: const Text('None'),
+                ),
+                IconButton(
+                  key: const ValueKey('programs_close'),
+                  tooltip: 'Close',
+                  icon: Icon(Icons.close, color: p.textSecondary),
+                  onPressed: () => Navigator.pop(context),
+                ),
+              ]),
+            ),
+            if (c.categories.length > 8)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                child: TextField(
+                  key: const ValueKey('programs_filter'),
+                  controller: _filter,
+                  style: TextStyle(color: p.textPrimary, fontSize: 14),
+                  decoration: InputDecoration(
+                    hintText: 'Filter — SOTA, parks, islands…',
+                    prefixIcon: Icon(Icons.search, color: p.textDim, size: 20),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+              ),
+            Divider(height: 1, color: p.divider),
+            Flexible(
+              child: ListView.builder(
+                shrinkWrap: true,
+                itemCount: shown.length,
+                itemBuilder: (_, i) => _row(c, p, shown[i]),
+              ),
+            ),
+          ]),
+        );
+      },
+    );
+  }
+
+  Widget _row(PlannerController c, Palette p, PoiCategory cat) {
+    final on = c.isEnabled(cat);
+    final empty = c.isEmpty(cat);
+    return InkWell(
+      key: ValueKey('programs_row_${cat.id}'),
+      onTap: () => c.setEnabled(cat, !on),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          child: Row(children: [
+            c.isLoading(cat)
+                ? SizedBox.square(dimension: 10, child: CircularProgressIndicator(strokeWidth: 1.5, color: p.poi(cat)))
+                : _Dot(color: p.poi(cat), hollow: !on),
+            const SizedBox(width: 12),
+            SizedBox(
+              width: 64,
+              child: Text(cat.tag,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                      color: on ? p.textPrimary : p.textDim,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      decoration: empty ? TextDecoration.lineThrough : null)),
+            ),
+            Expanded(
+              child: Text(empty ? '${cat.label} — no data in this build' : cat.label,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: on ? p.textPrimary : p.textSecondary, fontSize: 13)),
+            ),
+            const SizedBox(width: 8),
+            Icon(on ? Icons.check_box : Icons.check_box_outline_blank, size: 22, color: on ? p.poi(cat) : p.textDim),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
 class _Dot extends StatelessWidget {
   final Color color;
   final bool hollow;
@@ -98,7 +290,10 @@ class MapLegend extends StatelessWidget {
 
   /// POIs of a category hidden by the activation filter (default none).
   final int Function(PoiCategory)? hiddenCount;
-  const MapLegend({super.key, required this.controller, this.hiddenCount});
+
+  /// At most this many rows (a short map): the rest as "+N more".
+  final int? maxRows;
+  const MapLegend({super.key, required this.controller, this.hiddenCount, this.maxRows});
 
   @override
   Widget build(BuildContext context) {
@@ -106,6 +301,9 @@ class MapLegend extends StatelessWidget {
     final p = Palette.of(c.dayMode);
     final cats = [for (final cat in c.categories) if (c.isEnabled(cat)) cat];
     if (cats.isEmpty) return const SizedBox.shrink();
+    final max = maxRows;
+    final more = max != null && cats.length > max ? cats.length - (max < 2 ? 1 : max - 1) : 0;
+    final rows = more > 0 ? cats.sublist(0, cats.length - more) : cats;
     return IgnorePointer(
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
@@ -118,7 +316,7 @@ class MapLegend extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
-            for (final cat in cats)
+            for (final cat in rows)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 1),
                 child: Row(mainAxisSize: MainAxisSize.min, children: [
@@ -126,17 +324,21 @@ class MapLegend extends StatelessWidget {
                   const SizedBox(width: 6),
                   SizedBox(
                       width: 44,
-                      child: Text(cat.tag, style: TextStyle(color: p.textPrimary, fontSize: 11))),
+                      child: Text(cat.tag,
+                          maxLines: 1, softWrap: false, style: TextStyle(color: p.textPrimary, fontSize: 11))),
                   Text(
                     c.isLoading(cat)
                         ? 'loading…'
                         : c.isEmpty(cat)
                             ? 'no data'
                             : _shown(c.pointCount(cat), hiddenCount?.call(cat) ?? 0),
+                    maxLines: 1,
                     style: TextStyle(color: p.textDim, fontSize: 11),
                   ),
                 ]),
               ),
+            if (more > 0)
+              Text('+$more more', key: const ValueKey('legend_more'), style: TextStyle(color: p.textDim, fontSize: 11)),
           ],
         ),
       ),
@@ -188,11 +390,19 @@ class PlannerSearchBox extends StatefulWidget {
   /// A query was submitted with Enter (the planner hands the keyboard back
   /// to the map, so n / N step through the results).
   final VoidCallback? onSubmitted;
+
+  /// Phone layout: a shorter hint (no keyboard hints).
+  final bool compact;
+
+  /// The results list is at most this tall (a short map leaves less room).
+  final double maxListHeight;
   const PlannerSearchBox(
       {super.key,
       required this.dayMode,
       required this.onSearch,
       required this.onPick,
+      this.compact = false,
+      this.maxListHeight = 340,
       this.onWarmUp,
       this.onQuery,
       this.onCleared,
@@ -394,7 +604,9 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
               focusNode: _focus,
               style: TextStyle(color: p.textPrimary, fontSize: 14),
               decoration: InputDecoration(
-                hintText: 'Reference, name, lat lon or locator — Enter  ( / )',
+                hintText: widget.compact
+                    ? 'Reference, name, lat lon, locator'
+                    : 'Reference, name, lat lon or locator — Enter  ( / )',
                 // Static while searching (see [_run]).
                 prefixIcon: Icon(_busy ? Icons.hourglass_top : Icons.search, color: p.textDim, size: 20),
                 suffixIcon: _text.text.isEmpty && results == null && !_busy
@@ -405,6 +617,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                         onPressed: clear,
                       ),
               ),
+              textInputAction: TextInputAction.search,
               onChanged: (_) => setState(() {}),
               onSubmitted: _submit,
             ),
@@ -420,7 +633,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
             ),
           if (shown != null && (!_busy || shown.isNotEmpty))
             Container(
-              constraints: const BoxConstraints(maxHeight: 340),
+              constraints: BoxConstraints(maxHeight: widget.maxListHeight),
               decoration: BoxDecoration(
                 color: p.sheetBg.withValues(alpha: 0.96),
                 border: Border.all(color: p.border),
@@ -484,7 +697,10 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
 class AddModeBanner extends StatelessWidget {
   final bool dayMode;
   final VoidCallback onCancel;
-  const AddModeBanner({super.key, required this.dayMode, required this.onCancel});
+
+  /// Phone layout: touch wording; the text may wrap.
+  final bool compact;
+  const AddModeBanner({super.key, required this.dayMode, required this.onCancel, this.compact = false});
 
   @override
   Widget build(BuildContext context) {
@@ -497,8 +713,14 @@ class AddModeBanner extends StatelessWidget {
         child: Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.add_location_alt_outlined, color: p.nav, size: 18),
           const SizedBox(width: 8),
-          Text('Click the map to place a waypoint', style: TextStyle(color: p.textPrimary, fontSize: 13)),
-          TextButton(onPressed: onCancel, child: const Text('Cancel (Esc)')),
+          Flexible(
+            child: Text(compact ? 'Tap the map to place a waypoint' : 'Click the map to place a waypoint',
+                style: TextStyle(color: p.textPrimary, fontSize: 13)),
+          ),
+          TextButton(
+              style: compact ? TextButton.styleFrom(minimumSize: const Size(48, 48)) : null,
+              onPressed: onCancel,
+              child: Text(compact ? 'Cancel' : 'Cancel (Esc)')),
         ]),
       ),
     );

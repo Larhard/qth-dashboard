@@ -716,6 +716,8 @@ class _PlannerScreenState extends State<PlannerScreen>
         _More.importActivations =>
           importActivations(context, dayMode: c.dayMode, io: widget.activationIo, snack: _safeSnack),
         _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
+        _More.openGpx => _openGpx(),
+        _More.saveGpx => _saveGpx(),
         _More.offline => _openOffline(),
         _More.tileCache => _openTileCache(),
         _More.myLocation => _myLoc.toggle(),
@@ -972,8 +974,42 @@ class _PlannerScreenState extends State<PlannerScreen>
 
   Widget _build(BuildContext context) {
     final p = Palette.of(c.dayMode);
-    final width = MediaQuery.sizeOf(context).width;
+    final size = MediaQuery.sizeOf(context);
+    final width = size.width;
+    // Phone layout (narrow window) / landscape phone (short window): decided
+    // by the window size, never the platform.
+    final compact = width < PlannerTuning.compactMaxWidth;
+    final short = !compact && size.height < PlannerTuning.shortMaxHeight;
     final panelOpen = _panelOpen ?? width >= PlannerTuning.panelAutoCollapseWidth;
+
+    final panel = WaypointPanel(controller: c, onFlyTo: (w) => _flyTo(w.lat, w.lon));
+    final Widget body;
+    if (compact && size.height >= size.width) {
+      // Portrait phone: the list under the map.
+      body = Column(children: [
+        Expanded(child: _mapArea(p, compact: true)),
+        if (panelOpen) ...[
+          Divider(height: 1, color: p.divider),
+          SizedBox(
+              key: const ValueKey('planner_panel_bottom'),
+              height: size.height * PlannerTuning.compactPanelHeightFraction,
+              child: panel),
+        ],
+      ]);
+    } else {
+      body = Row(children: [
+        Expanded(child: _mapArea(p, compact: compact, short: short)),
+        if (panelOpen) ...[
+          VerticalDivider(width: 1, color: p.divider),
+          SizedBox(
+            width: compact || short
+                ? math.min(PlannerTuning.panelWidth, width * 0.45)
+                : PlannerTuning.panelWidth,
+            child: panel,
+          ),
+        ],
+      ]);
+    }
 
     // Keys arrive through the app shell's handler (planner_app.dart; Esc etc.
     // in [escape]); this node keeps the keyboard on the map page.
@@ -983,100 +1019,153 @@ class _PlannerScreenState extends State<PlannerScreen>
         child: Scaffold(
           appBar: AppBar(
             titleSpacing: 12,
-            title: Text('QTH Planner', style: TextStyle(color: p.textPrimary, fontSize: 18)),
-            actions: [
-              ValueListenableBuilder<int>(
-                valueListenable: _act.revision,
-                builder: (_, __, ___) => Row(mainAxisSize: MainAxisSize.min, children: [
-                  _ShowMenu(dayMode: c.dayMode, service: _act, compact: width < PlannerTuning.showLabelMinWidth),
-                  _RatingFilterButton(dayMode: c.dayMode, service: _act),
-                  if (c.isEnabled(PoiCategory.playground)) _RestrictedToggle(dayMode: c.dayMode, service: _act),
-                ]),
-              ),
-              _TilesMenu(controller: c, compact: width < PlannerTuning.showLabelMinWidth),
-              IconButton(
-                key: const ValueKey('planner_bandplan_button'),
-                tooltip: _cmd(Cmd.bandplan).tip(),
-                icon: Icon(_More.bandplan.icon),
-                onPressed: toggleBandplan,
-              ),
-              IconButton(
-                key: const ValueKey('planner_guides_button'),
-                tooltip: _cmd(Cmd.guides).tip(),
-                icon: Icon(_More.programGuides.icon),
-                onPressed: toggleGuides,
-              ),
-              IconButton(
-                tooltip: 'Open GPX (adds its waypoints)',
-                icon: const Icon(Icons.file_open_outlined),
-                onPressed: _openGpx,
-              ),
-              IconButton(
-                tooltip: 'Save GPX (download — import it on the phone)',
-                icon: const Icon(Icons.download_outlined),
-                onPressed: _saveGpx,
-              ),
-              if (_offline case final OfflineController o)
-                OfflineIndicator(controller: o, dayMode: c.dayMode, onOpen: _openOffline),
-              _MoreMenu(
-                  dayMode: c.dayMode,
-                  onSelected: _onMore,
-                  offline: _offline != null,
-                  tileCache: _tileCache != null,
-                  myLocation: _myLoc.offered ? _myLoc : null,
-                  keyOf: (m) => switch (m) {
-                        _More.programGuides => _cmd(Cmd.guides).keys.first.label,
-                        _More.bandplan => _cmd(Cmd.bandplan).keys.first.label,
-                        _More.shortcuts => _cmd(Cmd.help).keys.first.label,
-                        _ => null,
-                      }),
-              IconButton(
-                key: const ValueKey('planner_help_button'),
-                tooltip: _cmd(Cmd.help).tip(),
-                icon: const Icon(Icons.keyboard_outlined),
-                onPressed: showHelp,
-              ),
-              IconButton(
-                tooltip: _cmd(Cmd.night).tip(c.dayMode ? 'Night mode (red)' : 'Day mode'),
-                icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
-                onPressed: c.toggleDayMode,
-              ),
-              IconButton(
-                tooltip: panelOpen ? 'Hide waypoints' : 'Show waypoints',
-                icon: Icon(panelOpen ? Icons.view_sidebar : Icons.view_sidebar_outlined),
-                onPressed: () => setState(() => _panelOpen = !panelOpen),
-              ),
-              const SizedBox(width: 4),
-            ],
+            title: Text('QTH Planner',
+                maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(color: p.textPrimary, fontSize: 18)),
+            actions: compact ? _compactActions(p, panelOpen) : _wideActions(p, width, panelOpen),
           ),
           body: Column(
             children: [
-              CategoryChips(controller: c),
+              if (compact)
+                _compactTools(p)
+              else if (!short)
+                CategoryChips(controller: c),
               Divider(height: 1, color: p.divider),
-              Expanded(
-                child: Row(
-                  children: [
-                    Expanded(child: _mapArea(p)),
-                    if (panelOpen) ...[
-                      VerticalDivider(width: 1, color: p.divider),
-                      SizedBox(
-                        width: PlannerTuning.panelWidth,
-                        child: WaypointPanel(
-                          controller: c,
-                          onFlyTo: (w) => _flyTo(w.lat, w.lon),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
+              Expanded(child: body),
             ],
           ),
         ),
     );
   }
 
-  Widget _mapArea(Palette p) {
+  /// The wide window's toolbar (unchanged desktop layout).
+  List<Widget> _wideActions(Palette p, double width, bool panelOpen) => [
+        ValueListenableBuilder<int>(
+          valueListenable: _act.revision,
+          builder: (_, __, ___) => Row(mainAxisSize: MainAxisSize.min, children: [
+            _ShowMenu(dayMode: c.dayMode, service: _act, compact: width < PlannerTuning.showLabelMinWidth),
+            _RatingFilterButton(dayMode: c.dayMode, service: _act),
+            if (c.isEnabled(PoiCategory.playground)) _RestrictedToggle(dayMode: c.dayMode, service: _act),
+          ]),
+        ),
+        _TilesMenu(controller: c, compact: width < PlannerTuning.showLabelMinWidth),
+        IconButton(
+          key: const ValueKey('planner_bandplan_button'),
+          tooltip: _cmd(Cmd.bandplan).tip(),
+          icon: Icon(_More.bandplan.icon),
+          onPressed: toggleBandplan,
+        ),
+        IconButton(
+          key: const ValueKey('planner_guides_button'),
+          tooltip: _cmd(Cmd.guides).tip(),
+          icon: Icon(_More.programGuides.icon),
+          onPressed: toggleGuides,
+        ),
+        IconButton(
+          tooltip: 'Open GPX (adds its waypoints)',
+          icon: const Icon(Icons.file_open_outlined),
+          onPressed: _openGpx,
+        ),
+        IconButton(
+          tooltip: 'Save GPX (download — import it on the phone)',
+          icon: const Icon(Icons.download_outlined),
+          onPressed: _saveGpx,
+        ),
+        if (_offline case final OfflineController o)
+          OfflineIndicator(controller: o, dayMode: c.dayMode, onOpen: _openOffline),
+        _moreMenu(compact: false),
+        IconButton(
+          key: const ValueKey('planner_help_button'),
+          tooltip: _cmd(Cmd.help).tip(),
+          icon: const Icon(Icons.keyboard_outlined),
+          onPressed: showHelp,
+        ),
+        _nightButton(),
+        _panelButton(panelOpen),
+        const SizedBox(width: 4),
+      ];
+
+  /// The phone toolbar: offline state, day / night, waypoints, ⋮ (bandplan,
+  /// guides, GPX, location, offline, shortcuts, licences). The `?` button
+  /// stays in the ⋮ menu only.
+  List<Widget> _compactActions(Palette p, bool panelOpen) => [
+        if (_offline case final OfflineController o)
+          OfflineIndicator(controller: o, dayMode: c.dayMode, onOpen: _openOffline),
+        _nightButton(),
+        _panelButton(panelOpen),
+        _moreMenu(compact: true),
+      ];
+
+  /// Phone layout: one row under the toolbar — "Programs (N on)" (the chips'
+  /// sheet) and the map filters / background, scrolling sideways if the text
+  /// is large.
+  Widget _compactTools(Palette p) => SizedBox(
+        key: const ValueKey('planner_compact_tools'),
+        height: 52,
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+          child: Row(children: [
+            ProgramsButton(controller: c),
+            const SizedBox(width: 4),
+            ValueListenableBuilder<int>(
+              valueListenable: _act.revision,
+              builder: (_, __, ___) => Row(mainAxisSize: MainAxisSize.min, children: [
+                SizedBox(height: 48, child: _ShowMenu(dayMode: c.dayMode, service: _act, compact: true)),
+                _RatingFilterButton(dayMode: c.dayMode, service: _act),
+                if (c.isEnabled(PoiCategory.playground)) _RestrictedToggle(dayMode: c.dayMode, service: _act),
+              ]),
+            ),
+            SizedBox(height: 48, child: _TilesMenu(controller: c, compact: true)),
+          ]),
+        ),
+      );
+
+  Widget _moreMenu({required bool compact}) => _MoreMenu(
+      dayMode: c.dayMode,
+      onSelected: _onMore,
+      offline: _offline != null,
+      tileCache: _tileCache != null,
+      myLocation: _myLoc.offered ? _myLoc : null,
+      compact: compact,
+      keyOf: (m) => switch (m) {
+            _More.programGuides => _cmd(Cmd.guides).keys.first.label,
+            _More.bandplan => _cmd(Cmd.bandplan).keys.first.label,
+            _More.shortcuts => _cmd(Cmd.help).keys.first.label,
+            _ => null,
+          });
+
+  Widget _nightButton() => IconButton(
+        key: const ValueKey('planner_night_button'),
+        tooltip: _cmd(Cmd.night).tip(c.dayMode ? 'Night mode (red)' : 'Day mode'),
+        icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
+        onPressed: c.toggleDayMode,
+      );
+
+  Widget _panelButton(bool panelOpen) => IconButton(
+        key: const ValueKey('planner_panel_button'),
+        tooltip: panelOpen ? 'Hide waypoints' : 'Show waypoints',
+        icon: Icon(panelOpen ? Icons.view_sidebar : Icons.view_sidebar_outlined),
+        onPressed: () => setState(() => _panelOpen = !panelOpen),
+      );
+
+  /// The map and what floats on it. [compact]: phone layout (full-width
+  /// search, overlays clear of the attribution line); [short]: a landscape
+  /// phone ("Programs" button beside the search instead of the chips).
+  Widget _mapArea(Palette p, {bool compact = false, bool short = false}) =>
+      LayoutBuilder(builder: (context, box) => _mapStack(context, p, box.biggest, compact: compact, short: short));
+
+  Widget _mapStack(BuildContext context, Palette p, Size area, {required bool compact, required bool short}) {
+    // Search box: 360 wide, or the map's width less the margins.
+    var searchW = math.min(360.0, area.width - 20);
+    // Landscape phone: room for "Programs (N on)" beside the search box.
+    if (short) searchW = math.max(180.0, math.min(searchW, area.width - 200));
+    final small = compact || short;
+    // Overlays at the bottom stay above the attribution line (which may wrap
+    // to two lines on a narrow map): licence requirement.
+    final legendBottom = small ? 44.0 : 22.0;
+    // The legend never runs into the search box (a row: 11 px text + gaps).
+    final rowH = MediaQuery.textScalerOf(context).scale(13) + 4;
+    final legendRows = ((area.height - legendBottom - 76 - 14) / rowH).floor();
     return Stack(
       children: [
         Positioned.fill(
@@ -1138,9 +1227,9 @@ class _PlannerScreenState extends State<PlannerScreen>
         ),
         if (!_pins.isEmpty)
           Positioned(
-            top: 66,
+            top: c.addMode && compact ? 122 : 66,
             left: 10,
-            width: 360,
+            width: searchW,
             child: ZonesBar(
               pins: _pins,
               dayMode: c.dayMode,
@@ -1158,10 +1247,12 @@ class _PlannerScreenState extends State<PlannerScreen>
         Positioned(
           top: 10,
           left: 10,
-          width: 360,
+          width: searchW,
           child: PlannerSearchBox(
               key: _searchKey,
               dayMode: c.dayMode,
+              compact: small,
+              maxListHeight: math.max(96.0, math.min(340.0, area.height - 80)),
               onSearch: _search,
               onWarmUp: _warmSearch,
               onPick: _pickResult,
@@ -1175,10 +1266,18 @@ class _PlannerScreenState extends State<PlannerScreen>
           bottom: 30,
           child: KeyCountHint(pending: _keys.pending, dayMode: c.dayMode),
         ),
+        // Landscape phone: the programs beside the search box (no chips row).
+        if (short)
+          Positioned(
+            top: 10,
+            left: searchW + 20,
+            right: 10,
+            child: Align(alignment: Alignment.centerLeft, child: ProgramsButton(controller: c, overlay: true)),
+          ),
         if (_myLoc.available)
           Positioned(
             right: 10,
-            bottom: 64,
+            bottom: small ? 52 : 64,
             child: _MyLocationButton(
                 state: _myLoc.state,
                 dayMode: c.dayMode,
@@ -1187,17 +1286,25 @@ class _PlannerScreenState extends State<PlannerScreen>
                 onPressed: () => _goToMyLocation(turnOn: true)),
           ),
         if (c.addMode)
-          Positioned(
-            top: 10,
-            right: 10,
-            child: AddModeBanner(dayMode: c.dayMode, onCancel: () => c.setAddMode(false)),
-          ),
+          compact
+              ? Positioned(
+                  top: 66,
+                  left: 10,
+                  right: 10,
+                  child: AddModeBanner(dayMode: c.dayMode, compact: true, onCancel: () => c.setAddMode(false)),
+                )
+              : Positioned(
+                  top: short ? 66 : 10,
+                  right: 10,
+                  child: AddModeBanner(dayMode: c.dayMode, onCancel: () => c.setAddMode(false)),
+                ),
         Positioned(
           left: 10,
-          bottom: 22,
+          bottom: legendBottom,
           child: ValueListenableBuilder<int>(
             valueListenable: _act.revision,
-            builder: (_, __, ___) => MapLegend(controller: c, hiddenCount: _hiddenCount),
+            builder: (_, __, ___) =>
+                MapLegend(controller: c, hiddenCount: _hiddenCount, maxRows: math.max(1, legendRows)),
           ),
         ),
       ],
@@ -1251,6 +1358,9 @@ class _ShowMenu extends StatelessWidget {
 enum _More {
   programGuides('Program guides', Icons.checklist),
   bandplan('Bandplan', Icons.settings_input_antenna),
+  // Phone layout only (on a wide window these are toolbar buttons).
+  openGpx('Open GPX (adds its waypoints)…', Icons.file_open_outlined),
+  saveGpx('Save GPX (download)', Icons.download_outlined),
   importActivations('Import activations (ADIF / backup)…', Icons.upload_file_outlined),
   exportActivations('Export activations…', Icons.save_alt_outlined),
   offline('Make available offline…', Icons.offline_pin_outlined),
@@ -1280,13 +1390,24 @@ class _MoreMenu extends StatelessWidget {
 
   /// The key of an item (shown at its right), null for none.
   final String? Function(_More)? keyOf;
+
+  /// Phone layout: also offers the GPX open / save of the wide toolbar.
+  final bool compact;
   const _MoreMenu(
       {required this.dayMode,
       required this.onSelected,
       this.offline = false,
       this.tileCache = false,
       this.myLocation,
-      this.keyOf});
+      this.keyOf,
+      this.compact = false});
+
+  bool _offers(_More m) => switch (m) {
+        _More.offline => offline,
+        _More.tileCache => tileCache,
+        _More.openGpx || _More.saveGpx => compact,
+        _ => true,
+      };
 
   @override
   Widget build(BuildContext context) {
@@ -1300,14 +1421,14 @@ class _MoreMenu extends StatelessWidget {
         for (final m in _More.values)
           if (m == _More.myLocation && myLocation != null)
             _locationItem(myLocation!, p)
-          else if (m != _More.myLocation && (m != _More.offline || offline) && (m != _More.tileCache || tileCache))
+          else if (m != _More.myLocation && _offers(m))
             PopupMenuItem(
               value: m,
               child: Row(children: [
                 Icon(m.icon, color: p.textSecondary, size: 20),
                 const SizedBox(width: 12),
                 Flexible(child: Text(m.label, style: TextStyle(color: p.textPrimary))),
-                if (keyOf?.call(m) case final k?) ...[
+                if (compact ? null : keyOf?.call(m) case final k?) ...[
                   const SizedBox(width: 16),
                   Text(k, style: TextStyle(color: p.textDim, fontSize: 12, fontFamily: 'monospace')),
                 ],

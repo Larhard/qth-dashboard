@@ -254,6 +254,16 @@ browser on Windows or Linux. It is a static site (see
   position stays in this browser: it is never sent anywhere, stored, or put in
   the address bar (the online map tiles for the area you view are loaded as
   usual).
+- **Phones and small windows** (decided by the window size, so a narrow
+  desktop window gets it too): below 600 px wide the category chips collapse
+  into one **Programs (N on)** button that opens a sheet with a 48 dp row per
+  program, All / None and a filter field; the toolbar keeps day / night,
+  waypoints and ⋮ (bandplan, program guides, open / save GPX, location,
+  offline, tile cache, keyboard shortcuts and licences move there); the search
+  box spans the map; the waypoint list opens under the map. Below 500 px high
+  (landscape phones) the toolbar stays as on a PC and the **Programs** button
+  sits beside the search box instead of the chips. The legend shortens to
+  "+N more" on a short map, and nothing covers the map attribution.
 
 #### Keyboard shortcuts
 

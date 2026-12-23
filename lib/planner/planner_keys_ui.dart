@@ -30,6 +30,9 @@ class ShortcutHelp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(dayMode);
+    // A phone-width window: a narrower keys column, so the descriptions keep
+    // room for whole words.
+    final keysW = MediaQuery.sizeOf(context).width < 600 ? 112.0 : 200.0;
     final groups = <Widget>[];
     for (final g in ShortcutGroup.values) {
       final rows = [
@@ -46,7 +49,7 @@ class ShortcutHelp extends StatelessWidget {
           padding: const EdgeInsets.symmetric(vertical: 2),
           child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             SizedBox(
-              width: 200,
+              width: keysW,
               child: c.keys.isEmpty
                   ? Text(c.keysNote!, style: TextStyle(color: p.textSecondary, fontSize: 12))
                   : Wrap(spacing: 4, runSpacing: 4, children: [
@@ -147,7 +150,14 @@ Widget _filterField(Palette p,
       onSubmitted: onSubmitted,
     );
 
-Widget _sheet(Palette p, {required Key key, required List<Widget> children}) => Align(
+/// The palette / picker panel: 560 wide (less on a phone: 8 px margins),
+/// clear of the notch and of the on-screen keyboard.
+Widget _sheet(Palette p, {required Key key, required List<Widget> children}) => Builder(
+    builder: (context) => Padding(
+    padding: MediaQuery.paddingOf(context) +
+        EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(context).bottom) +
+        const EdgeInsets.all(8),
+    child: Align(
       alignment: const Alignment(0, -0.6),
       child: Material(
         key: key,
@@ -161,7 +171,9 @@ Widget _sheet(Palette p, {required Key key, required List<Widget> children}) => 
           ),
         ),
       ),
-    );
+    ),
+    ),
+  );
 
 // ── Palette ──────────────────────────────────────────────────────────────────
 

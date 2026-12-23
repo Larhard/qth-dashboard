@@ -188,13 +188,16 @@ class _TileCacheDialogState extends State<_TileCacheDialog> {
             key: ValueKey('tileCacheCap$mb'),
             onTap: _busy ? null : () => _pick(mb),
             child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
+              // 20 px icon + 2 × 14: a full 48 dp touch row.
+              padding: const EdgeInsets.symmetric(vertical: 14),
               child: Row(children: [
                 Icon(capMb == mb ? Icons.radio_button_checked : Icons.radio_button_unchecked,
                     size: 20, color: capMb == mb ? _pal.textPrimary : _pal.textDim),
                 const SizedBox(width: 12),
-                Text(_capLabel(mb) + (mb * 1000 * 1000 == TileCacheTuning.defaultCapBytes ? ' (default)' : ''),
-                    style: TextStyle(color: _pal.textPrimary)),
+                Flexible(
+                  child: Text(_capLabel(mb) + (mb * 1000 * 1000 == TileCacheTuning.defaultCapBytes ? ' (default)' : ''),
+                      style: TextStyle(color: _pal.textPrimary)),
+                ),
               ]),
             ),
           ),
