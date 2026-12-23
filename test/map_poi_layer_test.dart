@@ -1,4 +1,6 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart' show Offset, PaintingStyle;
 import 'package:flutter_test/flutter_test.dart';
@@ -190,6 +192,72 @@ void main() {
       const edge = MapTuning.poiDotRadiusPx + MapTuning.tapSlopPx;
       expect(hs.hitTest(hs.x[i] + (edge - 0.5) / hv.worldWidth, hs.y[i], hv.worldWidth), isNotNull);
       expect(hs.hitTest(hs.x[i] + (edge + 0.5) / hv.worldWidth, hs.y[i], hv.worldWidth), isNull);
+    });
+  });
+
+  group('dots picture (audit C)', () {
+    // A 6 × 6 grid of summits ~145 px apart at z12, plus tight groups of 5
+    // that cluster, and ports offset from them: nothing overlaps.
+    final rows = <(String, double, double)>[];
+    for (var i = 0; i < 6; i++) {
+      for (var j = 0; j < 6; j++) {
+        final lat = 49.0 + i * 0.033, lon = 19.0 + j * 0.05;
+        rows.add(('S/$i-$j', lat, lon));
+        if ((i + j) % 3 == 0) {
+          for (var k = 0; k < 4; k++) {
+            rows.add(('S/$i-$j-$k', lat, lon)); // same spot: always one bubble
+          }
+        }
+      }
+    }
+    final grid = RefPoiSource(PoiCategory.pota, _table(rows));
+    final harbours = CityPoiSource(PoiCategory.port, [
+      for (var i = 0; i < 6; i++) City(name: 'P$i', country: 'PL', lat: 49.0 + i * 0.033 + 0.016, lon: 19.025),
+    ]);
+    const w = 900, h = 700;
+    final ww = 256.0 * (1 << 12);
+    final origin = (unitX(18.97) * ww, unitY(49.2) * ww);
+    final view = MapViewport.fromPixels(origin.$1, origin.$2, w.toDouble(), h.toDouble(), ww);
+
+    Future<Uint8List> render(PoiScenePicture pic) async {
+      final rec = ui.PictureRecorder();
+      pic.paint(ui.Canvas(rec), view, labels: false);
+      final img = await rec.endRecording().toImage(w, h);
+      return (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer.asUint8List();
+    }
+
+    testWidgets('batched (web) draws the same dots as per item (phone), marked ones included', (tester) async {
+      await tester.runAsync(() async {
+        final d = [
+          (grid, await clusterIndexFor(grid, background: false)),
+          (harbours, await clusterIndexFor(harbours, background: false)),
+        ];
+        final scene = PoiScene.build(d, view, 12, favourites: [{0}, null], avoided: [{1}, null]);
+        final clusters = [for (var k = 0; k < scene.length; k++) if (scene.count[k] > 1) k];
+        expect(clusters, isNotEmpty, reason: 'the test needs bubbles with counts');
+        expect(scene.length - clusters.length, greaterThan(20));
+        for (final day in [true, false]) {
+          final pal = Palette.of(day);
+          final one = PoiScenePicture.recordForTest(scene, 12, ww, pal, batched: false);
+          final batch = PoiScenePicture.recordForTest(scene, 12, ww, pal, batched: true);
+          final a = await render(one), b = await render(batch);
+          var ink = 0, differ = 0;
+          for (var p = 0; p < a.length; p += 4) {
+            final inkA = a[p + 3] > 0, inkB = b[p + 3] > 0;
+            if (inkA || inkB) ink++;
+            var m = 0;
+            for (var ch = 0; ch < 4; ch++) {
+              m = math.max(m, (a[p + ch] - b[p + ch]).abs());
+            }
+            if (m > 96) differ++;
+          }
+          expect(ink, greaterThan(5000), reason: 'dots drawn (day $day)');
+          // Only antialiased rim edges and ½-px bubble rounding differ.
+          expect(differ / ink, lessThan(0.02), reason: 'day $day: $differ of $ink pixels differ');
+          one.dispose();
+          batch.dispose();
+        }
+      });
     });
   });
 

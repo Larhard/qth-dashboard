@@ -22,6 +22,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart' show MapCamera, MobileLayerTransformer;
 
@@ -109,11 +110,16 @@ class PoiScene {
   /// [favourites] / [avoided] (parallel too) give favourite / avoided rows
   /// per source → [fav].
   /// [cellPx] is the cluster grid cell in screen pixels (larger = coarser).
+  /// Scenes built and the time spent (µs, total / longest) — benchmarks.
+  static int debugBuilds = 0, debugBuildMicros = 0, debugBuildMaxMicros = 0;
+
   static PoiScene build(List<(PoiSource, ClusterIndex)> data, MapViewport view, double zoom,
       {List<Map<int, ActivationMark>?>? marks,
       List<Set<int>?>? favourites,
       List<Set<int>?>? avoided,
       double cellPx = MapTuning.clusterCellPx}) {
+    debugBuilds++;
+    final sw = Stopwatch()..start();
     final area = view.padded(MapTuning.poiQueryPadFraction);
     final parts = <List<PointCluster>>[];
     var n = 0;
@@ -150,6 +156,9 @@ class PoiScene {
         k++;
       }
     }
+    final us = sw.elapsedMicroseconds;
+    debugBuildMicros += us;
+    if (us > debugBuildMaxMicros) debugBuildMaxMicros = us;
     return PoiScene._(area, levelFor(zoom, cellPx: cellPx), cellPx, [for (final (s, _) in data) s], lat, lon, x, y, count,
         src, index, mark, fav);
   }
@@ -304,6 +313,10 @@ class PoiScenePicture {
   /// Recordings made (dots / labels) — for tests and benchmarks.
   static int debugDotRecords = 0, debugLabelRecords = 0;
 
+  /// Time spent recording dots (µs, total and the longest one) and the items
+  /// of the last recording — benchmarks.
+  static int debugDotRecordMicros = 0, debugDotRecordMaxMicros = 0, debugDotRecordItems = 0;
+
   PoiScenePicture._(this.scene, this.day, this.halo, this.zoomBucket, this.scale, this.ox, this.oy, this.ux,
       this.minX, this.maxX, this.dots, this.singles);
 
@@ -316,9 +329,30 @@ class PoiScenePicture {
 
   ui.Picture? get labels => _labels;
 
+  /// [record] with a private count-text cache (tests: batched vs per item).
+  @visibleForTesting
+  static PoiScenePicture recordForTest(PoiScene scene, double zoom, double worldWidth, Palette pal,
+          {required bool batched}) =>
+      record(scene, zoom, worldWidth, pal, _TextCache(256), halo: true, batched: batched);
+
+  /// Records the dots picture of [scene].
+  ///
+  /// [batched] (default on the web): plain dots and bubbles — not activated,
+  /// favourite or avoided — are drawn per source with ONE `drawRawPoints`
+  /// per drawn size (a rim-coloured disc of radius r + ½ under a fill disc
+  /// of r − ½: the same dot as fill + 1 px rim), then the count texts; the
+  /// marked ones follow one by one, on top. On CanvasKit every `drawCircle`
+  /// is a round trip into WASM with a paint converted each time: measured
+  /// (audit C, headless Chrome, SOTA+POTA+WWFF+GMA over Europe) ~135 ms per
+  /// recording drawn per item, re-recorded at every 0.25 zoom step. Bubble
+  /// radii are rounded to ½ px for the grouping. Overlapping dots of one
+  /// source then share one outline instead of each drawing its own. The
+  /// phone (Skia / Impeller draw calls are cheap there) keeps drawing per
+  /// item.
   static PoiScenePicture record(PoiScene scene, double zoom, double worldWidth, Palette pal, _TextCache counts,
-      {required bool halo}) {
+      {required bool halo, bool batched = kIsWeb}) {
     debugDotRecords++;
+    final sw = Stopwatch()..start();
     final area = scene.area;
     final w = worldWidth;
     final ox = area.x0, oy = area.y0;
@@ -351,10 +385,12 @@ class PoiScenePicture {
       ..strokeWidth = MapTuning.avoidedStrikeStrokePx
       ..strokeCap = StrokeCap.round;
     Path? star; // built on the first favourite only
-    for (var i = 0; i < n; i++) {
+    Offset at(int i) => Offset((ux[i] - ox) * w, (scene.y[i] - oy) * w);
+
+    void drawItem(int i) {
       final cnt = scene.count[i];
       final r = PoiScene.radiusPx(cnt);
-      final c = Offset((ux[i] - ox) * w, (scene.y[i] - oy) * w);
+      final c = at(i);
       final base = pal.poi(scene.sources[scene.sourceIx[i]].category);
       final mark = scene.mark[i];
       final rating = scene.fav[i];
@@ -381,10 +417,63 @@ class PoiScenePicture {
         strike.color = base;
         drawAvoidedStrike(canvas, c, r, strike);
       }
-      if (mark != 0) continue;
+      if (mark != 0) return;
       if (cnt > 1) {
         final tp = counts.get(clusterCountLabel(cnt), countStyle);
         tp.paint(canvas, c - Offset(tp.width / 2, tp.height / 2));
+      }
+    }
+
+    if (!batched) {
+      for (var i = 0; i < n; i++) {
+        drawItem(i);
+      }
+    } else {
+      final dots = Paint()..strokeCap = StrokeCap.round;
+      var i = 0;
+      while (i < n) {
+        // Items of one source are contiguous (PoiScene.build).
+        final s = scene.sourceIx[i];
+        var end = i;
+        while (end < n && scene.sourceIx[end] == s) {
+          end++;
+        }
+        // Plain items grouped by drawn radius (½ px steps), in key order.
+        final groups = SplayTreeMap<int, List<int>>();
+        final marked = <int>[];
+        for (var k = i; k < end; k++) {
+          if (scene.mark[k] != 0 || scene.fav[k] != 0) {
+            marked.add(k);
+          } else {
+            (groups[(PoiScene.radiusPx(scene.count[k]) * 2).round()] ??= []).add(k);
+          }
+        }
+        final color = pal.poi(scene.sources[s].category);
+        groups.forEach((r2, items) {
+          final pts = Float32List(items.length * 2);
+          for (var j = 0; j < items.length; j++) {
+            final c = at(items[j]);
+            pts[2 * j] = c.dx;
+            pts[2 * j + 1] = c.dy;
+          }
+          final r = r2 / 2;
+          canvas.drawRawPoints(ui.PointMode.points, pts, dots
+            ..color = pal.mapWater
+            ..strokeWidth = 2 * r + 1);
+          canvas.drawRawPoints(ui.PointMode.points, pts, dots
+            ..color = color
+            ..strokeWidth = 2 * r - 1);
+        });
+        for (final items in groups.values) {
+          for (final k in items) {
+            final cnt = scene.count[k];
+            if (cnt <= 1) continue;
+            final tp = counts.get(clusterCountLabel(cnt), countStyle);
+            tp.paint(canvas, at(k) - Offset(tp.width / 2, tp.height / 2));
+          }
+        }
+        marked.forEach(drawItem);
+        i = end;
       }
     }
     // Margin: radius + stroke, ×1.2 for the scale drift within a bucket.
@@ -395,8 +484,13 @@ class PoiScenePicture {
                 1) *
             1.2 /
             w;
-    return PoiScenePicture._(scene, pal.day, halo, bucketOf(zoom), w, ox, oy, ux, n == 0 ? 0 : lo - m,
+    final out = PoiScenePicture._(scene, pal.day, halo, bucketOf(zoom), w, ox, oy, ux, n == 0 ? 0 : lo - m,
         n == 0 ? -1 : hi + m, rec.endRecording(), singles);
+    final us = sw.elapsedMicroseconds;
+    debugDotRecordMicros += us;
+    debugDotRecordItems = n;
+    if (us > debugDotRecordMaxMicros) debugDotRecordMaxMicros = us;
+    return out;
   }
 
   /// Single points of the scene visible in [view] ([height] px tall), counted

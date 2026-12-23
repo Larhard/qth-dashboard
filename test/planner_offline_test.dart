@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
@@ -213,6 +215,133 @@ void main() {
       b.finish(const OfflineSyncResult(OfflineSyncOutcome.error, 'QuotaExceededError'));
       await f;
       expect(c.message, 'Download failed: QuotaExceededError');
+    });
+
+    test('audit C: after an interrupted download, cancelling says what was kept (not "nothing changed")', () async {
+      // A tab was closed mid-download: groups asked for, not all here.
+      final b = FakeBridge(
+          st: const OfflineStatus(active: true, groups: {OfflineGroup.poi, OfflineGroup.cities}, pending: true));
+      final c = ctl(b);
+      await c.load();
+      expect(c.isHeld(OfflineGroup.app), isTrue, reason: 'installed with the worker');
+      expect(c.isHeld(OfflineGroup.poi), isFalse, reason: 'pending: not known to be complete');
+      expect(c.isHeld(OfflineGroup.cities), isFalse);
+      final f = c.start();
+      await Future<void>.delayed(Duration.zero);
+      // The browser pruned to the complete groups (qth_offline.js rollback).
+      b.finish(const OfflineSyncResult(OfflineSyncOutcome.cancelled),
+          after: const OfflineStatus(active: true, groups: {OfflineGroup.poi}));
+      await f;
+      expect(c.message, isNot(contains('nothing changed')));
+      expect(c.message, contains('interrupted'));
+      expect(c.message, contains(OfflineGroup.poi.label));
+      expect(c.message, isNot(contains(OfflineGroup.cities.label)));
+      expect(c.isHeld(OfflineGroup.poi), isTrue);
+      expect(c.isHeld(OfflineGroup.cities), isFalse);
+
+      // Failing while the app shell itself is incomplete: honest too.
+      b.st = const OfflineStatus(active: true, groups: {OfflineGroup.poi}, pending: true);
+      await c.refreshStatus();
+      final g = c.start();
+      await Future<void>.delayed(Duration.zero);
+      b.finish(const OfflineSyncResult(OfflineSyncOutcome.error, 'HTTP 500'),
+          after: const OfflineStatus(active: true, pending: true));
+      await g;
+      expect(c.message, startsWith('Download failed: HTTP 500'));
+      expect(c.message, contains('still incomplete'));
+      expect(c.messageIsError, isTrue);
+
+      // Without an earlier interruption the old wording stays.
+      b.st = const OfflineStatus(active: true, groups: {OfflineGroup.poi});
+      await c.refreshStatus();
+      final h = c.start();
+      await Future<void>.delayed(Duration.zero);
+      c.cancel();
+      await h;
+      expect(c.message, 'Cancelled: nothing changed.');
+    });
+
+    test('audit C: qth_offline.js rollback (node, when installed): an interrupted run keeps only complete groups',
+        () async {
+      final dir = Directory.systemTemp.createTempSync('qth_sw_rollback');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final script = File('${dir.path}/rb.js')
+        ..writeAsStringSync('''
+global.self = global;
+// A minimal Cache Storage in memory (url -> Response).
+const store = new Map();
+function cacheFor(name) {
+  if (!store.has(name)) store.set(name, new Map());
+  const m = store.get(name);
+  return {
+    match: async (u) => { const r = m.get(typeof u === 'string' ? u : u.url); return r ? r.clone() : undefined; },
+    put: async (u, r) => { m.set(typeof u === 'string' ? u : u.url, r); },
+    delete: async (u) => m.delete(typeof u === 'string' ? u : u.url),
+    keys: async () => Array.from(m.keys()).map((url) => ({url})),
+  };
+}
+global.caches = {
+  open: async (n) => cacheFor(n),
+  keys: async () => Array.from(store.keys()),
+  delete: async (n) => store.delete(n),
+};
+require(${jsonEncode(File('web/qth_offline.js').absolute.path)});
+const core = self.qthOfflineCore;
+const base = 'https://x.test/';
+const f = (path, group, sha) => ({path, group, size: 1, sha256: sha});
+const manifest = {version: 'v1', files: [
+  f('index.html', 'app', 'a1'), f('main.dart.js', 'app', 'a2'),
+  f('assets/sota.tsv', 'poi', 'p1'), f('assets/pota.tsv', 'poi', 'p2'),
+  f('assets/cities.bin', 'cities', 'c1'), f('assets/cities2.bin', 'cities', 'c2'),
+]};
+async function put(path, sha) {
+  const h = new Headers(); h.set('x-qth-sha256', sha);
+  await cacheFor('qth-offline-v-v1').put(base + path, new Response('x', {headers: h}));
+}
+(async () => {
+  const out = {};
+  // Installed app + all of poi; cities only half (the tab was closed).
+  for (const [p, s] of [['index.html', 'a1'], ['main.dart.js', 'a2'], ['assets/sota.tsv', 'p1'],
+                        ['assets/pota.tsv', 'p2'], ['assets/cities.bin', 'c1']]) await put(p, s);
+  const prev = {groups: ['poi', 'cities'], variant: null, ext: [], pending: true};
+  const cur = {groups: ['poi', 'cities', 'zones'], variant: null, ext: [], pending: true};
+  await core.writeState(base, cur);
+  out.how = await core.rollback(manifest, prev, cur, base, true);
+  out.state = await core.readState(base);
+  out.files = (await cacheFor('qth-offline-v-v1').keys()).map((r) => r.url.slice(base.length)).sort();
+  // A wrong SHA counts as missing.
+  await put('assets/sota.tsv', 'old');
+  out.complete2 = (await core.completeGroups(manifest, {groups: ['poi']}, base)).sort();
+  // Previous choice complete: restored as it was.
+  out.how2 = await core.rollback(manifest, {groups: ['poi'], pending: false}, cur, base, true);
+  out.state2 = await core.readState(base);
+  // Nothing installed: cleared.
+  out.how3 = await core.rollback(manifest, null, cur, base, false);
+  out.state3 = await core.readState(base);
+  out.v1 = store.has('qth-offline-v-v1');
+  console.log(JSON.stringify(out));
+})().catch((e) => { console.error(e); process.exit(1); });
+''');
+      final ProcessResult r;
+      try {
+        r = await Process.run('node', [script.path]);
+      } on ProcessException {
+        markTestSkipped('node not installed');
+        return;
+      }
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final o = jsonDecode('${r.stdout}'.trim()) as Map<String, dynamic>;
+      expect(o['how'], 'kept');
+      expect(o['state'], {'groups': ['poi'], 'variant': null, 'ext': <String>[], 'pending': false},
+          reason: 'cities half-downloaded, zones never started: dropped; the app is complete so not pending');
+      expect(o['files'], ['assets/pota.tsv', 'assets/sota.tsv', 'index.html', 'main.dart.js'],
+          reason: 'the partial cities file was pruned');
+      expect(o['complete2'], ['app'], reason: 'a file of another build does not count');
+      expect(o['how2'], 'restored');
+      expect((o['state2'] as Map)['groups'], ['poi']);
+      expect(o['how3'], 'cleared');
+      expect(o['state3'], isNull);
+      expect(o['v1'], isFalse);
     });
 
     test('a waiting new version blocks downloads until reloaded; the screen hears about it once', () async {

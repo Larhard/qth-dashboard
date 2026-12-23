@@ -514,6 +514,12 @@ abstract final class TileCacheTuning {
   /// within this time the cached tile is shown instead (offline / weak signal).
   static const Duration revalidateTimeout = Duration(seconds: 4);
 
+  /// Web: how long missing-tile fallbacks are collected for one IndexedDB
+  /// read. Offline, the failed requests of a zoom step end in separate
+  /// event-loop turns a few ms apart, so a microtask would batch none of
+  /// them. One frame; the fallback image is only that much later.
+  static const Duration webFallbackWindow = Duration(milliseconds: 16);
+
   /// How long after going stale a cached tile of these hosts may still be
   /// shown when the server can't be reached (offline, error, timeout); past
   /// that it counts as missing (offline packs / basemap / nothing). Staleness

@@ -52,6 +52,10 @@ class BasemapStore extends ChangeNotifier {
 
   AssetBundle get _assets => _bundle ?? rootBundle;
 
+  /// Decode time per file (µs; on the web it runs on the UI thread) —
+  /// benchmarks.
+  static final debugDecodeMicros = <String, int>{};
+
   /// Everything loaded so far, merged (null until the first file is ready).
   Basemap? get basemap => _merged;
 
@@ -106,7 +110,9 @@ class BasemapStore extends ChangeNotifier {
     try {
       final data = await _assets.load('$assetDir$file');
       final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+      final sw = Stopwatch()..start();
       final map = _background ? await compute(Basemap.decode, bytes) : Basemap.decode(bytes);
+      debugDecodeMicros[file] = sw.elapsedMicroseconds;
       // Trimmed while loading: drop the result (it reloads when needed).
       if (!_requested.contains(file)) return;
       _loaded[file] = map;
@@ -222,7 +228,21 @@ class BasemapScene {
       // zoomed in a lot → re-cull so the paths shrink with the view
       view.width * (1 + 2 * MapTuning.queryPadFraction) * 2 > area.width;
 
+  /// Scenes built (paths merged anew) and the time spent (µs, total /
+  /// longest) — benchmarks.
+  static int debugBuilds = 0, debugBuildMicros = 0, debugBuildMaxMicros = 0;
+
   static BasemapScene build(Basemap map, MapViewport view, double zoom, {BasemapScene? previous}) {
+    final sw = Stopwatch()..start();
+    final s = _build(map, view, zoom, previous);
+    final us = sw.elapsedMicroseconds;
+    debugBuilds++;
+    debugBuildMicros += us;
+    if (us > debugBuildMaxMicros) debugBuildMaxMicros = us;
+    return s;
+  }
+
+  static BasemapScene _build(Basemap map, MapViewport view, double zoom, BasemapScene? previous) {
     final area = view.padded(MapTuning.queryPadFraction);
     final sel = BasemapSelection.select(map, area, zoom);
     final zb = basemapZoomBucket(zoom);

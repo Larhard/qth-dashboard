@@ -123,7 +123,11 @@ class OfflineController extends ChangeNotifier {
 
   int sizeOf(OfflineGroup g) => manifest?.manifest.sizeOf(g, variant: status.variant) ?? 0;
 
-  bool isHeld(OfflineGroup g) => status.active && (g == OfflineGroup.app || status.groups.contains(g));
+  /// Kept offline. While a download is unfinished ([OfflineStatus.pending]:
+  /// a tab closed mid-way) the listed groups are what was asked for, not
+  /// what is here — only the app shell (installed with the worker) counts.
+  bool isHeld(OfflineGroup g) =>
+      status.active && (g == OfflineGroup.app || (!status.pending && status.groups.contains(g)));
 
   int get selectedBytes => selection.fold(0, (a, g) => a + sizeOf(g));
 
@@ -153,6 +157,7 @@ class OfflineController extends ChangeNotifier {
     _notify();
     final names = [for (final g in OfflineGroup.values) if (selection.contains(g)) g.name];
     saveSelection(names);
+    final before = status;
     if (!persisted) persisted = await bridge.persist();
     final r = await bridge.sync(selection, _progress);
     running = false;
@@ -171,6 +176,17 @@ class OfflineController extends ChangeNotifier {
         messageIsError = true;
     }
     await refreshStatus();
+    // An earlier download had been interrupted (tab closed): the browser
+    // kept only the groups that are complete (web/qth_offline.js rollback),
+    // so "nothing changed" would not be true.
+    if (r.outcome != OfflineSyncOutcome.ok && before.pending) {
+      final kept = [for (final g in OfflineGroup.values) if (g != OfflineGroup.app && isHeld(g)) g.label];
+      final what = status.pending
+          ? 'it is still incomplete — download again to finish'
+          : 'kept offline ${kept.isEmpty ? 'only the planner itself' : 'only what was complete: ${kept.join(', ')}'}';
+      message = '${r.outcome == OfflineSyncOutcome.cancelled ? 'Cancelled.' : message} '
+          'An earlier download had been interrupted; $what.';
+    }
     storage = await bridge.estimate() ?? storage;
     _notify();
   }

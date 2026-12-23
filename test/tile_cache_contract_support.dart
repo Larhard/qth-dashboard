@@ -33,6 +33,16 @@ class FakeTileRecordStore implements TileRecordStore {
   /// Makes the next put fail like a full quota.
   bool failNextPut = false;
 
+  /// Makes the next put fail with this error instead (e.g. a transient
+  /// abort: `TileStoreException('AbortError', …)`).
+  Object? failNextPutWith;
+
+  /// Set by tests: the connection was closed under the cache.
+  bool closed = false;
+
+  @override
+  bool get isClosed => closed;
+
   int get debugScanBytes => _tiles.values.fold(0, (a, r) => a + r.size);
   int? debugAccess(String id) => _tiles[id]?.access;
   bool has(String id) => _tiles.containsKey(id);
@@ -86,7 +96,11 @@ class FakeTileRecordStore implements TileRecordStore {
       Map<String, int> access = const {}}) {
     if (failNextPut) {
       failNextPut = false;
-      return Future.error(StateError('QuotaExceededError: fake'));
+      return Future.error(const TileStoreException('QuotaExceededError', 'fake'));
+    }
+    if (failNextPutWith case final Object e) {
+      failNextPutWith = null;
+      return Future.error(e);
     }
     return _tx(() {
       _touch(access);

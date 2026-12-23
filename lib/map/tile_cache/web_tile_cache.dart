@@ -18,8 +18,11 @@
 /// and never more than [TileCacheTuning.webQuotaFraction] of the free storage
 /// the browser grants the site (navigator.storage.estimate), read on open,
 /// after every [TileCacheTuning.webQuotaRecheckBytes] written and when the
-/// dialog asks. A write the browser refuses (QuotaExceededError) shrinks the
-/// cache instead of failing the tile.
+/// dialog asks. A write the browser refuses for space (QuotaExceededError)
+/// shrinks the cache instead of failing the tile; any other failed write (a
+/// transaction aborted while the tab closes, a database another tab's upgrade
+/// closed) only skips that tile — and a closed database is opened again on
+/// the next use.
 library;
 
 import 'dart:async';
@@ -35,6 +38,25 @@ export 'tile_cache_backend.dart'
 /// Record id of a tile: `source/z/x/y`.
 String tileRecordId(TileKey k) => '${k.source}/${k.z}/${k.x}/${k.y}';
 
+/// A failed store transaction; [name] is the browser's error name
+/// (DOMException.name, e.g. `QuotaExceededError`, `InvalidStateError`,
+/// `AbortError`).
+class TileStoreException implements Exception {
+  final String name;
+  final String message;
+  const TileStoreException(this.name, this.message);
+
+  bool get isQuota => name == 'QuotaExceededError';
+
+  @override
+  String toString() => '$name: $message';
+}
+
+/// Whether [e] is the browser refusing the space (only then the cache
+/// shrinks). Also recognised in an exception that is not a
+/// [TileStoreException] (a DOMException thrown straight from a request).
+bool isQuotaError(Object e) => e is TileStoreException ? e.isQuota : '$e'.contains('QuotaExceededError');
+
 /// Storage quota of the site: [quota] and what it already uses ([usage]).
 typedef StorageEstimate = ({int quota, int usage});
 
@@ -44,6 +66,10 @@ typedef StorageEstimate = ({int quota, int usage});
 /// write and delete, so totals never need a scan and stay exact when two
 /// planner tabs share the cache.
 abstract interface class TileRecordStore {
+  /// The connection was closed under the cache (another tab's upgrade, the
+  /// browser): it is opened again on the next use.
+  bool get isClosed;
+
   /// The stored cap, or null when none was chosen yet.
   Future<int?> readCap();
   Future<void> writeCap(int capBytes);
@@ -95,6 +121,10 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
   final int _ancestorLevels;
   final Set<String> _hosts;
   final void Function(String message)? _log;
+  final Duration _fallbackWindow;
+
+  /// See [TileCacheTuning.webFallbackWindow].
+  static const Duration defaultFallbackWindow = TileCacheTuning.webFallbackWindow;
 
   WebTileCache({
     required Future<TileRecordStore?> Function() openStore,
@@ -104,7 +134,9 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
     int? ancestorLevels,
     Set<String> hosts = TileCacheTuning.webCacheHosts,
     void Function(String message)? log,
+    Duration fallbackWindow = defaultFallbackWindow,
   })  : _openStore = openStore,
+        _fallbackWindow = fallbackWindow,
         _estimate = estimate,
         _now = clock ?? _wallClock,
         _flushDelay = flushDelay,
@@ -115,6 +147,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
   static int _wallClock() => DateTime.now().millisecondsSinceEpoch;
 
   Future<TileRecordStore?>? _store;
+  TileRecordStore? _opened;
   int _refs = 0;
   int _cap = TileCacheTuning.defaultCapBytes;
   int _total = 0;
@@ -176,6 +209,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
       openCount++;
       final s = await _openStore();
       if (s == null) return null;
+      _opened = s;
       _cap = await s.readCap() ?? TileCacheTuning.defaultCapBytes;
       _total = _sum(await s.usage());
       await _readEstimate();
@@ -185,6 +219,22 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
       return null;
     }
   }
+
+  /// A failed store call: logged once; when the database was closed under
+  /// the cache, the next use opens it again (the tile goes to the network
+  /// meanwhile).
+  void _failed(Object e) {
+    _warn(e);
+    final s = _opened;
+    if (s != null && (s.isClosed || '$e'.contains('InvalidStateError'))) {
+      _opened = null;
+      _store = null;
+      reopens++;
+    }
+  }
+
+  /// Times the store was dropped to be opened again (tests).
+  int reopens = 0;
 
   static int _sum(Map<String, SourceUsage> u) => u.values.fold(0, (a, v) => a + v.bytes);
 
@@ -240,7 +290,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
     final s = await _open();
     final access = _takePending();
     if (s == null || access.isEmpty) return;
-    final f = s.touch(access).catchError(_warn);
+    final f = s.touch(access).catchError(_failed);
     _track(f);
     await f;
   }
@@ -276,7 +326,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
         got = await s.getMany([for (final (k, _) in batch) tileRecordId(k)]);
       }
     } catch (e) {
-      _warn(e);
+      _failed(e);
     }
     final now = _now();
     for (var i = 0; i < batch.length; i++) {
@@ -294,40 +344,97 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
     try {
       return await s?.staleAt(tileRecordId(key));
     } catch (e) {
-      _warn(e);
+      _failed(e);
       return null;
     }
   }
 
+  /// Fallbacks asked for in the current window; read together.
+  final List<(TileKey, int, Completer<TileFallback>)> _fallbacks = [];
+
+  /// Fallback read transactions run so far (tests: batching).
+  int fallbackBatches = 0;
+
+  static const _quads = [(0, 0), (1, 0), (0, 1), (1, 1)];
+
+  /// The nearest cached ancestor (up to [levels] up) and the cached children
+  /// of a missing tile. Asked for one by one (each after its request failed),
+  /// answered together: every fallback asked for within [_fallbackWindow]
+  /// is read in ONE transaction over the union of their ancestor and child
+  /// ids (neighbours share most ancestors). Was one transaction per missing
+  /// tile — ~50 per zoom step offline.
   @override
-  Future<TileFallback> fallback(TileKey key, int levels) async {
-    if (_refs == 0) return const TileFallback();
-    final s = await _open();
-    if (s == null) return const TileFallback();
-    final up = <TileKey>[
-      for (var d = 1; d <= levels && key.z - d >= 0; d++) (source: key.source, z: key.z - d, x: key.x >> d, y: key.y >> d),
+  Future<TileFallback> fallback(TileKey key, int levels) {
+    if (_refs == 0) return Future.value(const TileFallback());
+    final c = Completer<TileFallback>();
+    _fallbacks.add((key, levels, c));
+    if (_fallbacks.length == 1) {
+      if (_fallbackWindow <= Duration.zero) {
+        scheduleMicrotask(_fallbackBatch);
+      } else {
+        Timer(_fallbackWindow, _fallbackBatch);
+      }
+    }
+    return c.future;
+  }
+
+  Future<void> _fallbackBatch() async {
+    final batch = List.of(_fallbacks);
+    _fallbacks.clear();
+    final index = <String, int>{};
+    final ids = <String>[];
+    int at(TileKey k) {
+      final id = tileRecordId(k);
+      return index.putIfAbsent(id, () {
+        ids.add(id);
+        return ids.length - 1;
+      });
+    }
+
+    final plans = [
+      for (final (key, levels, _) in batch)
+        (
+          up: [
+            for (var d = 1; d <= levels && key.z - d >= 0; d++)
+              at((source: key.source, z: key.z - d, x: key.x >> d, y: key.y >> d)),
+          ],
+          kids: [
+            for (final (dx, dy) in _quads) at((source: key.source, z: key.z + 1, x: key.x * 2 + dx, y: key.y * 2 + dy)),
+          ],
+        ),
     ];
-    const quads = [(0, 0), (1, 0), (0, 1), (1, 1)];
-    final kids = [for (final (dx, dy) in quads) (source: key.source, z: key.z + 1, x: key.x * 2 + dx, y: key.y * 2 + dy)];
+    List<StoredTile?>? got;
     try {
-      final got = await s.getMany([for (final k in [...up, ...kids]) tileRecordId(k)]);
+      final s = await _open();
+      if (s != null) {
+        fallbackBatches++;
+        got = await s.getMany(ids);
+      }
+    } catch (e) {
+      _failed(e);
+    }
+    for (var i = 0; i < batch.length; i++) {
+      final c = batch[i].$3;
+      final g = got;
+      if (g == null) {
+        c.complete(const TileFallback());
+        continue;
+      }
+      final p = plans[i];
       var dz = 0;
       StoredTile? ancestor;
-      for (var i = 0; i < up.length; i++) {
-        if (got[i] != null) {
-          dz = i + 1;
-          ancestor = got[i];
+      for (var j = 0; j < p.up.length; j++) {
+        if (g[p.up[j]] case final StoredTile t) {
+          dz = j + 1;
+          ancestor = t;
           break;
         }
       }
       final children = <(int, int), StoredTile>{
-        for (var i = 0; i < quads.length; i++)
-          if (got[up.length + i] case final StoredTile t) quads[i]: t,
+        for (var q = 0; q < _quads.length; q++)
+          if (g[p.kids[q]] case final StoredTile t) _quads[q]: t,
       };
-      return TileFallback(dz: dz, ancestor: ancestor, children: children);
-    } catch (e) {
-      _warn(e);
-      return const TileFallback();
+      c.complete(TileFallback(dz: dz, ancestor: ancestor, children: children));
     }
   }
 
@@ -351,12 +458,23 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
       _writtenSinceEstimate += bytes?.length ?? 0;
       if (_writtenSinceEstimate >= TileCacheTuning.webQuotaRecheckBytes) await _readEstimate();
     } catch (e) {
-      // Most likely the browser refused the space (QuotaExceededError): hold
-      // the cache below what it has now and below the fresh estimate.
+      if (!isQuotaError(e)) {
+        // Transient (aborted while the tab closes, the database closed by
+        // another tab's upgrade, …): this tile is just not kept. Shrinking
+        // here evicted ~19 % of the cache and, from empty, disabled it for
+        // the session.
+        _failed(e);
+        return;
+      }
+      // The browser refused the space: hold the cache below what it has now
+      // and below the fresh estimate (from empty: the estimate alone — a
+      // limit of 0 would turn the cache off for the session).
       _warn(e);
       await _readEstimate();
-      final lowered = (_total * TileCacheTuning.trimToFraction).floor();
-      _quotaLimit = math.min(_quotaLimit ?? lowered, lowered);
+      if (_total > 0) {
+        final lowered = (_total * TileCacheTuning.trimToFraction).floor();
+        _quotaLimit = math.min(_quotaLimit ?? lowered, lowered);
+      }
     }
     final cap = effectiveCapBytes;
     if (_total > cap) await _trim(_target(cap));
@@ -388,7 +506,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
         next = _trimAgain;
       }
     } catch (e) {
-      _warn(e);
+      _failed(e);
     } finally {
       _trimming = false;
     }
@@ -412,7 +530,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
       await _readEstimate();
       return await _stats(s);
     } catch (e) {
-      _warn(e);
+      _failed(e);
       return null;
     }
   }
@@ -435,7 +553,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
       }
       return await _stats(s);
     } catch (e) {
-      _warn(e);
+      _failed(e);
       return null;
     }
   }
@@ -451,7 +569,7 @@ class WebTileCache implements TileCacheBackend, TileCacheAdmin {
       _total = 0;
       return await _stats(s);
     } catch (e) {
-      _warn(e);
+      _failed(e);
       return null;
     }
   }

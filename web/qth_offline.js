@@ -183,6 +183,59 @@
     return {done: done, total: total};
   }
 
+  /*
+   * Groups of [state] (plus 'app') whose files are ALL in this version's
+   * cache with the right SHA-256.
+   */
+  async function completeGroups(manifest, state, base) {
+    var cache = await caches.open(VPREFIX + manifest.version);
+    var files = wantedFiles(manifest, state);
+    var ok = {};
+    files.forEach(function (f) { if (!(f.group in ok)) ok[f.group] = true; });
+    for (var i = 0; i < files.length; i++) {
+      var f = files[i];
+      if (!ok[f.group]) continue;
+      var hit = await cache.match(key(base, f.path));
+      if (!hit || hit.headers.get(SHA_HEADER) !== f.sha256) ok[f.group] = false;
+    }
+    return Object.keys(ok).filter(function (g) { return ok[g]; });
+  }
+
+  /*
+   * A sync that failed or was cancelled: back to what was there before.
+   *  - the previous choice was complete -> it again ('restored');
+   *  - no offline mode installed -> nothing ('cleared');
+   *  - installed, but the previous run was itself interrupted (pending) ->
+   *    only the groups whose files are all here, the rest pruned ('kept');
+   *    pending stays only when the app shell itself is incomplete.
+   * Returns what it did.
+   */
+  async function rollback(manifest, prev, cur, base, registered) {
+    if (prev && !prev.pending) {
+      await writeState(base, prev);
+      await prune(manifest, prev, base);
+      return 'restored';
+    }
+    if (!registered) {
+      await writeState(base, null);
+      await caches.delete(VPREFIX + manifest.version);
+      return 'cleared';
+    }
+    var asked = Array.from(new Set(((cur && cur.groups) || []).concat((prev && prev.groups) || [])));
+    var base0 = cur || prev || {};
+    var probe = {groups: asked, variant: base0.variant || null, ext: base0.ext || []};
+    var done = await completeGroups(manifest, probe, base);
+    var kept = {
+      groups: asked.filter(function (g) { return done.indexOf(g) >= 0; }),
+      variant: probe.variant,
+      ext: probe.ext,
+      pending: done.indexOf('app') < 0
+    };
+    await writeState(base, kept);
+    await prune(manifest, kept, base);
+    return 'kept';
+  }
+
   /* Fonts / CDN CanvasKit the page loaded (immutable, versioned URLs). */
   async function cacheExt(urls, signal) {
     var c = await caches.open(EXT);
@@ -276,7 +329,7 @@
   var core = {
     VPREFIX: VPREFIX, META: META, EXT: EXT, PREFIX: PREFIX, MANIFEST: MANIFEST,
     wantedFiles: wantedFiles, readState: readState, writeState: writeState, readManifest: readManifest,
-    syncVersion: syncVersion, prune: prune, cacheExt: cacheExt, dropOtherVersions: dropOtherVersions,
+    syncVersion: syncVersion, prune: prune, cacheExt: cacheExt, completeGroups: completeGroups, rollback: rollback, dropOtherVersions: dropOtherVersions,
     installVersion: installVersion, handleFetch: handleFetch, sha256: sha256,
     navigationFile: navigationFile, ROUTE_RE: ROUTE_RE
   };
@@ -490,17 +543,12 @@
         await waitActive(reg);
         return 'ok';
       } catch (e) {
-        // Back to what was there before: the previous choice, or nothing.
+        // Back to what was there before: the previous choice, or nothing, or
+        // (after an earlier interrupted run) what is complete (rollback).
         try {
           if (manifest) {
-            if (prev && !prev.pending) {
-              await writeState(base, prev);
-              await prune(manifest, prev, base);
-            } else if (!(await registration())) {
-              await writeState(base, null);
-              await caches.delete(VPREFIX + manifest.version);
-              localStorage.removeItem('qth_offline');
-            }
+            var how = await rollback(manifest, prev, cur, base, !!(await registration()));
+            if (how === 'cleared') localStorage.removeItem('qth_offline');
           }
         } catch (e2) { /* best effort */ }
         if (isAbort(e)) return 'cancelled';

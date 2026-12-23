@@ -57,10 +57,21 @@ const _tiles = 'tiles', _bytes = 'bytes', _sources = 'sources', _state = 'state'
 
 class IdbTileStore implements TileRecordStore {
   final web.IDBDatabase _db;
+  bool _closed = false;
   IdbTileStore._(this._db) {
     // A future version of the planner in another tab wants to upgrade.
-    _db.onversionchange = ((web.Event _) => _db.close()).toJS;
+    _db.onversionchange = ((web.Event _) {
+      _closed = true;
+      _db.close();
+    }).toJS;
+    // The browser closed it (storage cleared, …).
+    _db.onclose = ((web.Event _) {
+      _closed = true;
+    }).toJS;
   }
+
+  @override
+  bool get isClosed => _closed;
 
   /// Opens (creating if needed) the database; null without IndexedDB.
   static Future<TileRecordStore?> open({String name = TileCacheTuning.webDbName}) {
@@ -84,12 +95,26 @@ class IdbTileStore implements TileRecordStore {
 
   static String _err(web.DOMException? e) => e == null ? 'error' : '${e.name}: ${e.message}';
 
+  /// The transaction's error, its DOMException name kept ([isQuotaError]
+  /// tells a full quota from a transient abort by it).
+  static TileStoreException _txError(web.IDBTransaction tx) {
+    final e = tx.error;
+    return TileStoreException(e?.name ?? 'AbortError', e?.message ?? 'transaction aborted');
+  }
+
   /// Runs [body] in one transaction; completes when it commits.
   Future<void> _run(List<String> stores, String mode, void Function(web.IDBTransaction tx) body) {
     final c = Completer<void>();
-    final tx = _db.transaction([for (final s in stores) s.toJS].toJS, mode);
+    final web.IDBTransaction tx;
+    try {
+      tx = _db.transaction([for (final s in stores) s.toJS].toJS, mode);
+    } catch (e) {
+      // InvalidStateError: the connection is closing / closed.
+      _closed = true;
+      return Future.error(TileStoreException('InvalidStateError', '$e'));
+    }
     void fail(web.Event _) {
-      if (!c.isCompleted) c.completeError(StateError(_err(tx.error)));
+      if (!c.isCompleted) c.completeError(_txError(tx));
     }
 
     tx.oncomplete = ((web.Event _) {

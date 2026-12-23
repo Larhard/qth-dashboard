@@ -175,6 +175,131 @@ void main() {
       expect(c.effectiveCapBytes, lessThanOrEqualTo(9000));
     });
 
+    test('audit C: missing-tile fallbacks asked for together are read in ONE transaction, same answers', () async {
+      final c = make();
+      c.acquire();
+      // Cached: a z10 ancestor, a z11 ancestor of some tiles, z13 children.
+      c.put(k(10, 100, 200), staleAtMs: 1, bytes: blob(10));
+      c.put(k(11, 201, 400), staleAtMs: 2, bytes: blob(11));
+      for (final (x, y) in [(808, 1604), (810, 1605), (812, 1606)]) {
+        c.put(k(13, x, y), staleAtMs: 3, bytes: blob(13));
+      }
+      await c.idle();
+      // A zoom step offline: an 8 × 6 block of z12 tiles goes missing.
+      final keys = [for (var x = 400; x < 408; x++) for (var y = 800; y < 806; y++) k(12, x, y)];
+
+      // Reference: the old per-tile answer, straight from the store.
+      Future<TileFallback> oracle(TileKey key, int levels) async {
+        var dz = 0;
+        StoredTile? a;
+        for (var d = 1; d <= levels && key.z - d >= 0; d++) {
+          final t = await store.get(tileRecordId((source: key.source, z: key.z - d, x: key.x >> d, y: key.y >> d)));
+          if (t != null) {
+            dz = d;
+            a = t;
+            break;
+          }
+        }
+        final kids = <(int, int), StoredTile>{};
+        for (final q in [(0, 0), (1, 0), (0, 1), (1, 1)]) {
+          final t = await store.get(tileRecordId((source: key.source, z: key.z + 1, x: key.x * 2 + q.$1, y: key.y * 2 + q.$2)));
+          if (t != null) kids[q] = t;
+        }
+        return TileFallback(dz: dz, ancestor: a, children: kids);
+      }
+
+      final before = store.transactions;
+      final got = await Future.wait([for (final key in keys) c.fallback(key, TileCacheTuning.ancestorLevels)]);
+      expect(store.transactions - before, 1, reason: '${keys.length} fallbacks, one getMany');
+      expect(c.fallbackBatches, 1);
+      var withAncestor = 0, withKids = 0;
+      for (var i = 0; i < keys.length; i++) {
+        final want = await oracle(keys[i], TileCacheTuning.ancestorLevels);
+        final have = got[i];
+        expect(have.dz, want.dz, reason: '${keys[i]}');
+        expect(have.ancestor?.staleAtMs, want.ancestor?.staleAtMs, reason: '${keys[i]}');
+        expect(have.children.keys.toSet(), want.children.keys.toSet(), reason: '${keys[i]}');
+        if (have.ancestor != null) withAncestor++;
+        if (have.children.isNotEmpty) withKids++;
+      }
+      expect(withAncestor, greaterThan(0));
+      expect(withKids, 3, reason: 'the three tiles with cached children');
+      expect(got[keys.indexOf(k(12, 402, 801))].dz, 1, reason: 'nearest ancestor (z11) wins over z10');
+
+      // Fallbacks in separate windows: one transaction each; levels respected.
+      expect((await c.fallback(k(12, 400, 800), 1)).ancestor, isNull, reason: 'z10 is 2 levels up');
+      expect((await c.fallback(k(1, 0, 0), 4)).isEmpty, isTrue);
+      expect(c.fallbackBatches, 3);
+    });
+
+    test('audit C: a failed fallback read answers empty for every tile (no throw)', () async {
+      final c = WebTileCache(openStore: () async => _FailingReads(), fallbackWindow: Duration.zero);
+      c.acquire();
+      final got = await Future.wait([c.fallback(k(5, 1, 1), 4), c.fallback(k(5, 2, 1), 4)]);
+      expect(got.every((f) => f.isEmpty), isTrue);
+    });
+
+    test('audit C: a transient write failure skips the tile only — no shrink, the cache stays on', () async {
+      final c = make();
+      c.acquire();
+      for (var i = 0; i < 10; i++) {
+        c.put(k(12, i, 0), staleAtMs: 1, bytes: blob(1000));
+        now++;
+      }
+      await c.idle();
+      final cap = c.effectiveCapBytes;
+      // A transaction aborted while the tab closes.
+      store.failNextPutWith = const TileStoreException('AbortError', 'transaction aborted');
+      c.put(k(12, 99, 0), staleAtMs: 1, bytes: blob(1000));
+      await c.idle();
+      expect(store.has('tile.openstreetmap.org/12/99/0'), isFalse);
+      expect(store.debugScanBytes, 10000, reason: 'nothing evicted');
+      expect(c.effectiveCapBytes, cap, reason: 'limit unchanged');
+      c.put(k(12, 100, 0), staleAtMs: 1, bytes: blob(1000));
+      await c.idle();
+      expect(store.has('tile.openstreetmap.org/12/100/0'), isTrue, reason: 'later writes go on');
+      expect(c.reopens, 0, reason: 'the database was not closed');
+    });
+
+    test('audit C: a quota error on an EMPTY cache does not turn it off for the session', () async {
+      final c = make();
+      c.acquire();
+      store.failNextPut = true;
+      c.put(k(12, 0, 0), staleAtMs: 1, bytes: blob(1000));
+      await c.idle();
+      expect(c.effectiveCapBytes, greaterThan(0));
+      c.put(k(12, 1, 0), staleAtMs: 1, bytes: blob(1000));
+      await c.idle();
+      expect(store.has('tile.openstreetmap.org/12/1/0'), isTrue);
+    });
+
+    test('audit C: the error name survives as TileStoreException; quota is told apart by it', () {
+      expect(isQuotaError(const TileStoreException('QuotaExceededError', 'x')), isTrue);
+      expect(isQuotaError(const TileStoreException('AbortError', 'x')), isFalse);
+      expect(isQuotaError(const TileStoreException('InvalidStateError', 'x')), isFalse);
+      expect(isQuotaError(StateError('QuotaExceededError: from a request')), isTrue);
+      expect(isQuotaError(StateError('UnknownError')), isFalse);
+    });
+
+    test('audit C: a database closed under the cache (another tab upgrades) is opened again', () async {
+      var opens = 0;
+      final stores = [FakeTileRecordStore(), FakeTileRecordStore()];
+      final c = WebTileCache(openStore: () async => stores[opens++], flushDelay: const Duration(hours: 1));
+      c.acquire();
+      c.put(k(12, 0, 0), staleAtMs: 1, bytes: blob(100));
+      await c.idle();
+      stores[0].closed = true;
+      stores[0].failNextPutWith = const TileStoreException('InvalidStateError', 'The database connection is closing.');
+      c.put(k(12, 1, 0), staleAtMs: 1, bytes: blob(100));
+      await c.idle();
+      expect(c.reopens, 1);
+      expect(c.effectiveCapBytes, TileCacheTuning.defaultCapBytes, reason: 'no shrink');
+      c.put(k(12, 2, 0), staleAtMs: 1, bytes: blob(100));
+      await c.idle();
+      expect(c.openCount, 2, reason: 'opened again on the next use');
+      expect(stores[1].has('tile.openstreetmap.org/12/2/0'), isTrue);
+    });
+
     test('eviction runs in chunks of trimChunk tiles and the counters stay exact', () async {
       final c = make();
       c.acquire();
