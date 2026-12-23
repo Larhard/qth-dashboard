@@ -4,7 +4,9 @@
 /// Performance design (one CustomPainter, no widget per feature):
 /// * [BasemapStore] loads each level-of-detail file only when the zoom first
 ///   enters its range (world_10m.bin — 4 MB — only on the first zoom ≥ 7) and
-///   decodes it off the UI thread ([compute]; on web that runs inline).
+///   decodes it off the UI thread ([compute]); on the web, which has no
+///   isolates, in time slices on the event loop ([Basemap.decodeAsync]) while
+///   the coarser file already loaded fills in.
 /// * [BasemapScene] culls features to the viewport grown by
 ///   [MapTuning.queryPadFraction] and merges them into ONE `Path` per kind, in
 ///   unit (Web-Mercator 0..1) coordinates relative to the scene origin. It is
@@ -34,15 +36,21 @@ import 'map_projection.dart';
 /// Loads the bundled basemap files lazily, by zoom. One shared [instance] per
 /// app; tests build their own with a fake [AssetBundle].
 class BasemapStore extends ChangeNotifier {
-  BasemapStore({AssetBundle? bundle, this.assetDir = 'assets/basemap/', bool? decodeInBackground})
+  BasemapStore(
+      {AssetBundle? bundle, this.assetDir = 'assets/basemap/', bool? decodeInBackground, bool? decodeSliced})
       : _bundle = bundle,
-        _background = decodeInBackground ?? !kIsWeb;
+        _background = decodeInBackground ?? !kIsWeb,
+        _sliced = decodeSliced ?? kIsWeb;
 
   static final instance = BasemapStore();
 
   final AssetBundle? _bundle;
   final String assetDir;
   final bool _background;
+
+  /// Without a background isolate: decode in time slices
+  /// ([Basemap.decodeAsync]) instead of one go (web: yes).
+  final bool _sliced;
 
   List<BasemapFileInfo>? _files;
   Future<void>? _manifest;
@@ -52,8 +60,8 @@ class BasemapStore extends ChangeNotifier {
 
   AssetBundle get _assets => _bundle ?? rootBundle;
 
-  /// Decode time per file (µs; on the web it runs on the UI thread) —
-  /// benchmarks.
+  /// Decode time per file (µs; on the web the wall time of the time-sliced
+  /// decode) — benchmarks.
   static final debugDecodeMicros = <String, int>{};
 
   /// Everything loaded so far, merged (null until the first file is ready).
@@ -111,7 +119,9 @@ class BasemapStore extends ChangeNotifier {
       final data = await _assets.load('$assetDir$file');
       final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
       final sw = Stopwatch()..start();
-      final map = _background ? await compute(Basemap.decode, bytes) : Basemap.decode(bytes);
+      final map = _background
+          ? await compute(Basemap.decode, bytes)
+          : (_sliced ? await Basemap.decodeAsync(bytes) : Basemap.decode(bytes));
       debugDecodeMicros[file] = sw.elapsedMicroseconds;
       // Trimmed while loading: drop the result (it reloads when needed).
       if (!_requested.contains(file)) return;

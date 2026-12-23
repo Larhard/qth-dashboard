@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/refdata/basemap.dart';
@@ -287,5 +288,68 @@ void main() {
         }
       }
     }, skip: present ? false : 'assets/basemap not generated');
+  });
+  group('decodeAsync (web: time-sliced)', () {
+    void expectSame(Basemap a, Basemap b) {
+      expect(a.layers.length, b.layers.length);
+      for (var li = 0; li < a.layers.length; li++) {
+        final la = a.layers[li], lb = b.layers[li];
+        expect((la.kind, la.minZoom, la.maxZoom, la.clipped, la.scale, la.features.length),
+            (lb.kind, lb.minZoom, lb.maxZoom, lb.clipped, lb.scale, lb.features.length));
+        for (var fi = 0; fi < la.features.length; fi++) {
+          final fa = la.features[fi], fb = lb.features[fi];
+          expect((fa.west, fa.south, fa.east, fa.north, fa.minZoom), (fb.west, fb.south, fb.east, fb.north, fb.minZoom));
+          expect(fa.partStarts, fb.partStarts);
+          expect(fa.coords, fb.coords);
+        }
+      }
+    }
+
+    test('equals the sync decode, also when it yields after every feature', () async {
+      final bytes = encodeBasemap([
+        for (final kind in [BasemapKind.land, BasemapKind.river, BasemapKind.lake])
+          _layer(kind, [
+            for (var i = 0; i < 40; i++)
+              BasemapSourceFeature([
+                [i * 1.0, 10.0, i + 0.5, 10.0, i + 0.5, 10.7, i * 1.0, 10.5],
+                if (i.isEven) [i + 0.1, 10.1, i + 0.3, 10.1, i + 0.2, 10.3],
+              ], minZoom: i / 10),
+          ], minZoom: kind.code, maxZoom: kind.code + 5),
+        _layer(BasemapKind.border, const []), // empty layer
+      ]);
+      final sync = Basemap.decode(bytes);
+      expectSame(await Basemap.decodeAsync(bytes), sync);
+      expectSame(await Basemap.decodeAsync(bytes, sliceMs: 0, checkEvery: 1), sync);
+      expect(sync.featureCount, 120);
+    });
+
+    test('format errors are thrown as by the sync decode', () async {
+      final good = encodeBasemap([
+        _layer(BasemapKind.land, [
+          BasemapSourceFeature([
+            [0.0, 0.0, 1.0, 0.0, 1.0, 1.0]
+          ])
+        ])
+      ]);
+      await expectLater(Basemap.decodeAsync(Uint8List.fromList(utf8.encode('nope'))), throwsFormatException);
+      await expectLater(
+          Basemap.decodeAsync(good.sublist(0, good.length - 2), sliceMs: 0, checkEvery: 1), throwsFormatException);
+    });
+
+    final f10 = File('assets/basemap/world_10m.bin');
+    test('world_10m.bin: identical to the sync decode, in many slices', () async {
+      final bytes = f10.readAsBytesSync();
+      final sync = Basemap.decode(bytes);
+      var yields = 0;
+      final done = Basemap.decodeAsync(bytes, sliceMs: 1, checkEvery: 16);
+      var finished = false;
+      done.whenComplete(() => finished = true);
+      while (!finished) {
+        await Future<void>.delayed(Duration.zero);
+        yields++;
+      }
+      expectSame(await done, sync);
+      expect(yields, greaterThan(5), reason: 'decoded in several slices');
+    }, skip: f10.existsSync() ? false : 'assets/basemap not generated');
   });
 }

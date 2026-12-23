@@ -21,8 +21,11 @@
 /// same order.
 library;
 
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
+
+import '../config/tuning.dart';
 
 /// One drawable item: a cluster of [count] points, or a single point when
 /// [count] == 1.
@@ -61,59 +64,27 @@ class ClusterIndex {
 
   /// Builds the index. Points with non-finite coordinates are skipped; the
   /// arrays are kept (not copied), so don't modify them afterwards.
-  factory ClusterIndex(Float64List lats, Float64List lons) {
-    final total = math.min(lats.length, lons.length);
-    final hiK = Int32List(total), loK = Int32List(total), rows = Int32List(total);
-    var n = 0;
-    for (var i = 0; i < total; i++) {
-      final la = lats[i], lo = lons[i];
-      if (!la.isFinite || !lo.isFinite) continue;
-      var fx = (lo + 180) * (1 / 360);
-      if (fx < 0 || fx >= 1) fx = _mercX(lo);
-      final x = (fx * _two24).toInt(); // fx in [0,1) → [0, 2^24)
-      final y = _cellOf(_mercY(la), _two24);
-      hiK[n] = _interleave(x >> 12, y >> 12);
-      loK[n] = _interleave(x & 0xFFF, y & 0xFFF);
-      rows[n] = i;
-      n++;
-    }
+  factory ClusterIndex(Float64List lats, Float64List lons) =>
+      (ClusterIndexBuilder(lats, lons)..run()).result;
 
-    // Stable LSD radix sort of positions by (hi, lo): 4 passes of 12 bits.
-    var idx = Int32List(n), tmp = Int32List(n);
-    for (var k = 0; k < n; k++) {
-      idx[k] = k;
-    }
-    final bucket = Int32List(4097);
-    for (var pass = 0; pass < 4; pass++) {
-      final keys = pass < 2 ? loK : hiK;
-      final shift = (pass & 1) * 12;
-      bucket.fillRange(0, 4097, 0);
-      for (var k = 0; k < n; k++) {
-        bucket[((keys[k] >> shift) & 0xFFF) + 1]++;
-      }
-      for (var b = 0; b < 4096; b++) {
-        bucket[b + 1] += bucket[b];
-      }
-      for (var k = 0; k < n; k++) {
-        final p = idx[k];
-        tmp[bucket[(keys[p] >> shift) & 0xFFF]++] = p;
-      }
-      final t = idx;
-      idx = tmp;
-      tmp = t;
-    }
-
-    final perm = Int32List(n), codes = Float64List(n);
-    final latSum = Float64List(n + 1), lonSum = Float64List(n + 1);
-    var sLat = 0.0, sLon = 0.0;
-    for (var k = 0; k < n; k++) {
-      final p = idx[k], row = rows[p];
-      perm[k] = row;
-      codes[k] = hiK[p] * _two24 + loK[p];
-      latSum[k + 1] = sLat += lats[row];
-      lonSum[k + 1] = sLon += lons[row];
-    }
-    return ClusterIndex._(lats, lons, perm, codes, latSum, lonSum);
+  /// [ClusterIndexBuilder] run in slices of about [sliceMs], yielding to the
+  /// event loop between them (web: no isolates — a 1 M-point build in one go
+  /// would block the page for hundreds of ms). The result is identical to the
+  /// one-shot build. Returns null, without finishing, as soon as [cancelled]
+  /// says so (asked after every yield, never before the first one).
+  static Future<ClusterIndex?> buildSliced(ClusterIndexBuilder builder,
+      {int sliceMs = PlannerTuning.webWorkSliceMs, bool Function()? cancelled}) async {
+    final sw = Stopwatch();
+    final budgetUs = sliceMs * 1000;
+    bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
+    do {
+      await Future<void>.delayed(Duration.zero);
+      if (cancelled != null && cancelled()) return null;
+      sw
+        ..reset()
+        ..start();
+    } while (!builder.run(timeUp));
+    return builder.result;
   }
 
   /// The same index over other coordinate arrays holding the same values —
@@ -137,36 +108,15 @@ class ClusterIndex {
   /// [lats] / [lons] — the kept coordinates in the same order. O(n): reuses
   /// this index's Morton order (no re-sort) and only rebuilds the prefix sums.
   /// Same clusters as `ClusterIndex(lats, lons)`.
-  ClusterIndex subset(Int32List keep, Float64List lats, Float64List lons) {
-    var rows = 0;
-    for (var i = 0; i < _perm.length; i++) {
-      if (_perm[i] >= rows) rows = _perm[i] + 1;
-    }
-    for (var j = 0; j < keep.length; j++) {
-      if (keep[j] >= rows) rows = keep[j] + 1;
-    }
-    final newRow = Int32List(rows)..fillRange(0, rows, -1);
-    for (var j = 0; j < keep.length; j++) {
-      newRow[keep[j]] = j;
-    }
-    var n = 0;
-    for (var i = 0; i < _perm.length; i++) {
-      if (newRow[_perm[i]] >= 0) n++;
-    }
-    final perm = Int32List(n), codes = Float64List(n);
-    final latSum = Float64List(n + 1), lonSum = Float64List(n + 1);
-    var sLat = 0.0, sLon = 0.0, k = 0;
-    for (var i = 0; i < _perm.length; i++) {
-      final r = newRow[_perm[i]];
-      if (r < 0) continue;
-      perm[k] = r;
-      codes[k] = _codes[i];
-      latSum[k + 1] = sLat += lats[r];
-      lonSum[k + 1] = sLon += lons[r];
-      k++;
-    }
-    return ClusterIndex._(lats, lons, perm, codes, latSum, lonSum);
-  }
+  ClusterIndex subset(Int32List keep, Float64List lats, Float64List lons) =>
+      (ClusterIndexBuilder.subset(this, keep, lats, lons)..run()).result;
+
+  /// Read-only views of the index arrays (Morton order): point index, Morton
+  /// code, and the lat / lon prefix sums — for tests and serialisation.
+  Int32List get order => _perm;
+  Float64List get codes => _codes;
+  Float64List get latPrefixSums => _latSum;
+  Float64List get lonPrefixSums => _lonSum;
 
   /// Number of indexed (finite) points.
   int get length => _perm.length;
@@ -260,6 +210,246 @@ class ClusterIndex {
   static int _interleave(int x, int y) => _spread(x) | (_spread(y) << 1);
 
   static final List<double> _pow4 = [for (var i = 0, v = 1.0; i <= maxLevel; i++, v *= 4) v];
+}
+
+/// Resumable construction of a [ClusterIndex] — a full build (Morton codes,
+/// 4-pass radix sort, prefix sums) or a [ClusterIndex.subset] — cut into
+/// chunks of [chunk] points, so the web (no isolates) can time-slice it
+/// ([ClusterIndex.buildSliced]). [run] without a time limit does it all in
+/// one go; either way the arithmetic and its order are the same, so the
+/// result is bit-for-bit the one-shot build.
+class ClusterIndexBuilder {
+  /// A fresh index over [lats] / [lons] (kept, not copied).
+  ClusterIndexBuilder(this._lats, this._lons)
+      : _base = null,
+        _keep = null,
+        _total = math.min(_lats.length, _lons.length);
+
+  /// The index of only rows [keep] of [base] (see [ClusterIndex.subset]).
+  ClusterIndexBuilder.subset(ClusterIndex base, Int32List keep, this._lats, this._lons)
+      : _base = base,
+        _keep = keep,
+        _total = 0;
+
+  /// Points per chunk between time checks when sliced.
+  static const chunk = 16384;
+
+  final Float64List _lats, _lons;
+  final ClusterIndex? _base;
+  final Int32List? _keep;
+  final int _total;
+
+  ClusterIndex? _result;
+  int _phase = 0, _k = 0, _n = 0, _out = 0, _limit = 0;
+  double _sLat = 0, _sLon = 0;
+  // Full build.
+  Int32List _hiK = _none, _loK = _none, _rows = _none, _idx = _none, _tmp = _none;
+  final Int32List _bucket = Int32List(4097);
+  // Subset.
+  int _maxRow = 0;
+  Int32List _newRow = _none;
+  // Output.
+  Int32List _perm = _none;
+  Float64List _codes = _noneF, _latSum = _noneF, _lonSum = _noneF;
+
+  static final _none = Int32List(0);
+  static final _noneF = Float64List(0);
+
+  bool get isDone => _result != null;
+
+  /// The finished index ([run] returned true).
+  ClusterIndex get result => _result ?? (throw StateError('ClusterIndexBuilder: not finished'));
+
+  /// Works until done (true) or until [timeUp] — asked after every chunk —
+  /// returns true (false: call again to continue).
+  bool run([bool Function()? timeUp]) {
+    _limit = timeUp == null ? 0x3FFFFFFF : chunk;
+    while (_result == null) {
+      _base == null ? _buildStep() : _subsetStep();
+      if (_result == null && timeUp != null && timeUp()) return false;
+    }
+    return true;
+  }
+
+  /// End of the next chunk starting at [_k] in a loop of [len].
+  int _end(int len) => len - _k > _limit ? _k + _limit : len;
+
+  void _buildStep() {
+    final lats = _lats, lons = _lons;
+    switch (_phase) {
+      case 0: // Morton halves of every finite point.
+        if (_k == 0 && _hiK.isEmpty) {
+          _hiK = Int32List(_total);
+          _loK = Int32List(_total);
+          _rows = Int32List(_total);
+          _idx = Int32List(_total);
+        }
+        final hiK = _hiK, loK = _loK, rows = _rows, idx = _idx;
+        var n = _n;
+        final end = _end(_total);
+        for (var i = _k; i < end; i++) {
+          final la = lats[i], lo = lons[i];
+          if (!la.isFinite || !lo.isFinite) continue;
+          var fx = (lo + 180) * (1 / 360);
+          if (fx < 0 || fx >= 1) fx = ClusterIndex._mercX(lo);
+          final x = (fx * ClusterIndex._two24).toInt(); // fx in [0,1) → [0, 2^24)
+          final y = ClusterIndex._cellOf(ClusterIndex._mercY(la), ClusterIndex._two24);
+          hiK[n] = ClusterIndex._interleave(x >> 12, y >> 12);
+          loK[n] = ClusterIndex._interleave(x & 0xFFF, y & 0xFFF);
+          rows[n] = i;
+          idx[n] = n;
+          n++;
+        }
+        _n = n;
+        _k = end;
+        if (end == _total) {
+          _tmp = Int32List(_total);
+          _next(1);
+        }
+      case >= 1 && <= 8:
+        // Stable LSD radix sort of positions by (hi, lo): 4 passes of 12 bits,
+        // each a count step (odd phase) and a scatter step (even phase).
+        final pass = (_phase - 1) >> 1;
+        final keys = pass < 2 ? _loK : _hiK;
+        final shift = (pass & 1) * 12;
+        final bucket = _bucket, idx = _idx, n = _n;
+        final end = _end(n);
+        if (_phase.isOdd) {
+          if (_k == 0) bucket.fillRange(0, 4097, 0);
+          for (var k = _k; k < end; k++) {
+            bucket[((keys[k] >> shift) & 0xFFF) + 1]++;
+          }
+          _k = end;
+          if (end == n) {
+            for (var b = 0; b < 4096; b++) {
+              bucket[b + 1] += bucket[b];
+            }
+            _next(_phase + 1);
+          }
+        } else {
+          final tmp = _tmp;
+          for (var k = _k; k < end; k++) {
+            final p = idx[k];
+            tmp[bucket[(keys[p] >> shift) & 0xFFF]++] = p;
+          }
+          _k = end;
+          if (end == n) {
+            _tmp = idx;
+            _idx = tmp;
+            _next(_phase + 1);
+          }
+        }
+      default: // 9: output arrays in Morton order + prefix sums.
+        final n = _n;
+        if (_k == 0) _allocOut(n);
+        final idx = _idx, rows = _rows, hiK = _hiK, loK = _loK;
+        final perm = _perm, codes = _codes, latSum = _latSum, lonSum = _lonSum;
+        var sLat = _sLat, sLon = _sLon;
+        final end = _end(n);
+        for (var k = _k; k < end; k++) {
+          final p = idx[k], row = rows[p];
+          perm[k] = row;
+          codes[k] = hiK[p] * ClusterIndex._two24 + loK[p];
+          latSum[k + 1] = sLat += lats[row];
+          lonSum[k + 1] = sLon += lons[row];
+        }
+        _sLat = sLat;
+        _sLon = sLon;
+        _k = end;
+        if (end == n) {
+          _hiK = _loK = _rows = _idx = _tmp = _none;
+          _finish();
+        }
+    }
+  }
+
+  void _subsetStep() {
+    final base = _base!, keep = _keep!, bPerm = base._perm;
+    switch (_phase) {
+      case 0: // Highest row number among the base's points…
+        var rows = _maxRow;
+        final end = _end(bPerm.length);
+        for (var i = _k; i < end; i++) {
+          if (bPerm[i] >= rows) rows = bPerm[i] + 1;
+        }
+        _maxRow = rows;
+        _k = end;
+        if (end == bPerm.length) _next(1);
+      case 1: // …and the kept rows.
+        var rows = _maxRow;
+        final end = _end(keep.length);
+        for (var j = _k; j < end; j++) {
+          if (keep[j] >= rows) rows = keep[j] + 1;
+        }
+        _maxRow = rows;
+        _k = end;
+        if (end == keep.length) {
+          _newRow = Int32List(_maxRow)..fillRange(0, _maxRow, -1);
+          _next(2);
+        }
+      case 2: // Old row → new row (-1: dropped).
+        final newRow = _newRow;
+        final end = _end(keep.length);
+        for (var j = _k; j < end; j++) {
+          newRow[keep[j]] = j;
+        }
+        _k = end;
+        if (end == keep.length) _next(3);
+      case 3: // Count the kept points.
+        final newRow = _newRow;
+        var n = _n;
+        final end = _end(bPerm.length);
+        for (var i = _k; i < end; i++) {
+          if (newRow[bPerm[i]] >= 0) n++;
+        }
+        _n = n;
+        _k = end;
+        if (end == bPerm.length) {
+          _allocOut(_n);
+          _next(4);
+        }
+      default: // 4: kept points in the base's Morton order + prefix sums.
+        final newRow = _newRow, bCodes = base._codes, lats = _lats, lons = _lons;
+        final perm = _perm, codes = _codes, latSum = _latSum, lonSum = _lonSum;
+        var sLat = _sLat, sLon = _sLon, k = _out;
+        final end = _end(bPerm.length);
+        for (var i = _k; i < end; i++) {
+          final r = newRow[bPerm[i]];
+          if (r < 0) continue;
+          perm[k] = r;
+          codes[k] = bCodes[i];
+          latSum[k + 1] = sLat += lats[r];
+          lonSum[k + 1] = sLon += lons[r];
+          k++;
+        }
+        _sLat = sLat;
+        _sLon = sLon;
+        _k = end;
+        _out = k;
+        if (end == bPerm.length) {
+          _newRow = _none;
+          _finish();
+        }
+    }
+  }
+
+  void _allocOut(int n) {
+    _perm = Int32List(n);
+    _codes = Float64List(n);
+    _latSum = Float64List(n + 1);
+    _lonSum = Float64List(n + 1);
+  }
+
+  void _next(int phase) {
+    _phase = phase;
+    _k = 0;
+  }
+
+  void _finish() {
+    _result = ClusterIndex._(_lats, _lons, _perm, _codes, _latSum, _lonSum);
+    _perm = _none;
+    _codes = _latSum = _lonSum = _noneF;
+  }
 }
 
 /// One query: quadtree descent over the Morton-sorted points, emitting one

@@ -51,6 +51,8 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import '../config/tuning.dart';
+
 /// What a layer contains. [code] is the stable on-disk value.
 enum BasemapKind {
   land(0, true),
@@ -264,62 +266,24 @@ class Basemap {
 
   // ── decode ────────────────────────────────────────────────────────────────
 
-  static Basemap decode(Uint8List bytes) {
-    final r = _Reader(bytes);
-    for (final m in _magic) {
-      if (r.u8() != m) throw const FormatException('basemap: bad magic');
+  static Basemap decode(Uint8List bytes) => (_Decoder(bytes)..run(null)).result;
+
+  /// [decode] for the web, where there are no isolates: the same work cut into
+  /// slices of about [sliceMs] (checked every [checkEvery] features), yielding
+  /// to the event loop between them, so a big file (world_10m.bin, ≈ 200 ms
+  /// of work in a browser) never blocks the page in one long task. The result
+  /// is identical to [decode]; format errors are thrown the same way.
+  static Future<Basemap> decodeAsync(Uint8List bytes,
+      {int sliceMs = PlannerTuning.webWorkSliceMs, int checkEvery = 64}) async {
+    final d = _Decoder(bytes, checkEvery: checkEvery);
+    final sw = Stopwatch()..start();
+    final budgetUs = sliceMs * 1000;
+    bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
+    while (!d.run(timeUp)) {
+      await Future<void>.delayed(Duration.zero);
+      sw.reset();
     }
-    final version = r.uv();
-    if (version != formatVersion) throw FormatException('basemap: unsupported version $version');
-    final layerCount = r.uv();
-    final layers = <BasemapLayer>[];
-    for (var li = 0; li < layerCount; li++) {
-      final kind = BasemapKind.fromCode(r.u8());
-      final minZ = r.u8(), maxZ = r.u8(), flags = r.u8();
-      final scale = r.uv();
-      final inv = 1.0 / scale;
-      final n = r.uv();
-      final feats = List<BasemapFeature>.filled(n, _empty, growable: false);
-      for (var fi = 0; fi < n; fi++) {
-        final x0 = r.sv(), y0 = r.sv();
-        final w = r.uv(), h = r.uv();
-        final fz = r.u8();
-        final parts = r.uv();
-        final totalPts = r.uv();
-        final starts = Int32List(parts + 1);
-        final coords = Float32List(totalPts * 2);
-        var total = 0, o = 0;
-        var x = x0, y = y0;
-        for (var p = 0; p < parts; p++) {
-          starts[p] = total;
-          final cnt = r.uv();
-          total += cnt;
-          if (total > totalPts) throw const FormatException('basemap: point count mismatch');
-          x = x0;
-          y = y0;
-          for (var k = 0; k < cnt; k++) {
-            x += r.sv();
-            y += r.sv();
-            coords[o++] = x * inv;
-            coords[o++] = y * inv;
-          }
-        }
-        if (total != totalPts) throw const FormatException('basemap: point count mismatch');
-        starts[parts] = total;
-        feats[fi] = BasemapFeature(
-          west: x0 * inv,
-          south: y0 * inv,
-          east: (x0 + w) * inv,
-          north: (y0 + h) * inv,
-          minZoom: fz == 255 ? double.infinity : fz / 10,
-          coords: coords,
-          partStarts: starts,
-        );
-      }
-      layers.add(BasemapLayer(
-          kind: kind, minZoom: minZ, maxZoom: maxZ, clipped: flags & 1 != 0, scale: scale, features: feats));
-    }
-    return Basemap(layers);
+    return d.result;
   }
 
   static final _empty = BasemapFeature(
@@ -627,6 +591,102 @@ List<BasemapFileInfo> parseBasemapManifest(String json) {
 }
 
 // ── varint I/O ──────────────────────────────────────────────────────────────
+
+/// Incremental [Basemap.decode]: header, then layer by layer, feature by
+/// feature; [run] can stop between features and resume.
+class _Decoder {
+  _Decoder(Uint8List bytes, {this.checkEvery = 64}) : _r = _Reader(bytes);
+
+  final _Reader _r;
+  final int checkEvery;
+  final _layers = <BasemapLayer>[];
+  int _layerCount = -1; // -1: header not read yet
+  // Current layer (while _feats != null).
+  List<BasemapFeature>? _feats;
+  late BasemapKind _kind;
+  late int _minZ, _maxZ, _flags, _scale;
+  late double _inv;
+  int _fi = 0;
+  Basemap? _result;
+
+  Basemap get result => _result!;
+
+  /// Works until done (true) or until [timeUp] — asked every [checkEvery]
+  /// features — returns true (false: call again to continue).
+  bool run(bool Function()? timeUp) {
+    final r = _r;
+    if (_layerCount < 0) {
+      for (final m in Basemap._magic) {
+        if (r.u8() != m) throw const FormatException('basemap: bad magic');
+      }
+      final version = r.uv();
+      if (version != Basemap.formatVersion) throw FormatException('basemap: unsupported version $version');
+      _layerCount = r.uv();
+    }
+    var tick = 0;
+    while (true) {
+      var feats = _feats;
+      if (feats == null) {
+        if (_layers.length == _layerCount) break;
+        _kind = BasemapKind.fromCode(r.u8());
+        _minZ = r.u8();
+        _maxZ = r.u8();
+        _flags = r.u8();
+        _scale = r.uv();
+        _inv = 1.0 / _scale;
+        feats = _feats = List<BasemapFeature>.filled(r.uv(), Basemap._empty, growable: false);
+        _fi = 0;
+      }
+      final inv = _inv;
+      while (_fi < feats.length) {
+        final x0 = r.sv(), y0 = r.sv();
+        final w = r.uv(), h = r.uv();
+        final fz = r.u8();
+        final parts = r.uv();
+        final totalPts = r.uv();
+        final starts = Int32List(parts + 1);
+        final coords = Float32List(totalPts * 2);
+        var total = 0, o = 0;
+        var x = x0, y = y0;
+        for (var p = 0; p < parts; p++) {
+          starts[p] = total;
+          final cnt = r.uv();
+          total += cnt;
+          if (total > totalPts) throw const FormatException('basemap: point count mismatch');
+          x = x0;
+          y = y0;
+          for (var k = 0; k < cnt; k++) {
+            x += r.sv();
+            y += r.sv();
+            coords[o++] = x * inv;
+            coords[o++] = y * inv;
+          }
+        }
+        if (total != totalPts) throw const FormatException('basemap: point count mismatch');
+        starts[parts] = total;
+        feats[_fi++] = BasemapFeature(
+          west: x0 * inv,
+          south: y0 * inv,
+          east: (x0 + w) * inv,
+          north: (y0 + h) * inv,
+          minZoom: fz == 255 ? double.infinity : fz / 10,
+          coords: coords,
+          partStarts: starts,
+        );
+        // Checked after a feature, so every call makes progress.
+        if (timeUp != null && ++tick >= checkEvery) {
+          tick = 0;
+          if (timeUp()) return false;
+        }
+      }
+      _layers.add(BasemapLayer(
+          kind: _kind, minZoom: _minZ, maxZoom: _maxZ, clipped: _flags & 1 != 0, scale: _scale, features: feats));
+      _feats = null;
+    }
+    _result = Basemap(_layers);
+    return true;
+  }
+}
 
 class _Writer {
   final _b = BytesBuilder(copy: false);

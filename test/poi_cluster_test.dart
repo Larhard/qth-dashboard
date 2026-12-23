@@ -227,4 +227,169 @@ void main() {
       expect(e.query(south: -90, west: -180, north: 90, east: 180, zoom: 3), isEmpty);
     });
   });
+  group('ClusterIndexBuilder (web: time-sliced build)', () {
+    // > 2 chunks per phase, with non-finite points, duplicates and the dateline.
+    final r = Random(11);
+    final n = ClusterIndexBuilder.chunk * 3 + 123;
+    final bl = Float64List(n), bo = Float64List(n);
+    for (var i = 0; i < n; i++) {
+      bl[i] = i % 997 == 5 ? double.nan : -88 + r.nextDouble() * 176;
+      bo[i] = i % 1013 == 7 ? double.infinity : (i % 50 == 0 ? 180.0 : -180 + r.nextDouble() * 360);
+    }
+    bl[100] = bl[101] = 50;
+    bo[100] = bo[101] = 20;
+
+    void expectBits(ClusterIndex a, ClusterIndex b) {
+      expect(a.length, b.length);
+      expect(a.order, b.order);
+      expect(a.codes, b.codes);
+      expect(a.latPrefixSums, b.latPrefixSums);
+      expect(a.lonPrefixSums, b.lonPrefixSums);
+    }
+
+    test('the one-shot build equals the reference (pre-builder) algorithm bit for bit', () {
+      final ref = _reference(bl, bo);
+      final ix = ClusterIndex(bl, bo);
+      expect(ix.length, ref.perm.length);
+      expect(ix.order, ref.perm);
+      expect(ix.codes, ref.codes);
+      expect(ix.latPrefixSums, ref.latSum);
+      expect(ix.lonPrefixSums, ref.lonSum);
+    });
+
+    test('stepped one chunk at a time equals the one-shot build', () {
+      final b = ClusterIndexBuilder(bl, bo);
+      var steps = 1;
+      while (!b.run(() => true)) {
+        steps++;
+      }
+      expect(steps, greaterThan(20), reason: 'every phase split into chunks');
+      expectBits(b.result, ClusterIndex(bl, bo));
+    });
+
+    test('buildSliced equals the one-shot build and yields to the event loop', () async {
+      var ticks = 0;
+      var done = false;
+      final f = ClusterIndex.buildSliced(ClusterIndexBuilder(bl, bo), sliceMs: 0)..whenComplete(() => done = true);
+      while (!done) {
+        await Future<void>.delayed(Duration.zero);
+        ticks++;
+      }
+      expect(ticks, greaterThan(10));
+      expectBits((await f)!, ClusterIndex(bl, bo));
+    });
+
+    test('a subset stepped in chunks equals the one-shot subset', () {
+      final full = ClusterIndex(bl, bo);
+      final keep = Int32List.fromList([for (var i = 0; i < n; i++) if (i % 3 != 0) i]);
+      final kl = Float64List.fromList([for (final i in keep) bl[i]]);
+      final ko = Float64List.fromList([for (final i in keep) bo[i]]);
+      final b = ClusterIndexBuilder.subset(full, keep, kl, ko);
+      var steps = 1;
+      while (!b.run(() => true)) {
+        steps++;
+      }
+      expect(steps, greaterThan(10));
+      final one = full.subset(keep, kl, ko);
+      expectBits(b.result, one);
+      // …which is the same index as a fresh build over the kept points.
+      expectBits(one, ClusterIndex(kl, ko));
+    });
+
+    test('cancel mid-build: null, no result; empty input finishes at once', () async {
+      var asked = 0;
+      final b = ClusterIndexBuilder(bl, bo);
+      final ix = await ClusterIndex.buildSliced(b, sliceMs: 0, cancelled: () => ++asked > 3);
+      expect(ix, isNull);
+      expect(b.isDone, isFalse);
+      expect(() => b.result, throwsStateError);
+      expect(asked, 4);
+      final e = await ClusterIndex.buildSliced(ClusterIndexBuilder(Float64List(0), Float64List(0)));
+      expect(e!.isEmpty, isTrue);
+    });
+  });
+}
+
+/// The ClusterIndex build before it was made resumable (audit D) — kept as the
+/// reference the builder must match bit for bit.
+({Int32List perm, Float64List codes, Float64List latSum, Float64List lonSum}) _reference(
+    Float64List lats, Float64List lons) {
+  const two24 = 16777216.0;
+  const maxLat = 85.05112877980659;
+  double mercX(double lon) {
+    final x = (((lon + 180) % 360 + 360) % 360) / 360;
+    return x < 1 ? x : 0.0;
+  }
+
+  double mercY(double lat) {
+    final la = lat < -maxLat ? -maxLat : (lat > maxLat ? maxLat : lat);
+    final s = sin(la * pi / 180);
+    return 0.5 - log((1 + s) / (1 - s)) / (4 * pi);
+  }
+
+  int cellOf(double v, double size) {
+    final c = (v * size).floor();
+    final max = size.toInt() - 1;
+    return c < 0 ? 0 : (c > max ? max : c);
+  }
+
+  int spread(int v) {
+    v &= 0xFFF;
+    v = (v | (v << 8)) & 0x00FF00FF;
+    v = (v | (v << 4)) & 0x0F0F0F0F;
+    v = (v | (v << 2)) & 0x33333333;
+    return (v | (v << 1)) & 0x55555555;
+  }
+
+  int interleave(int x, int y) => spread(x) | (spread(y) << 1);
+
+  final total = min(lats.length, lons.length);
+  final hiK = Int32List(total), loK = Int32List(total), rows = Int32List(total);
+  var n = 0;
+  for (var i = 0; i < total; i++) {
+    final la = lats[i], lo = lons[i];
+    if (!la.isFinite || !lo.isFinite) continue;
+    var fx = (lo + 180) * (1 / 360);
+    if (fx < 0 || fx >= 1) fx = mercX(lo);
+    final x = (fx * two24).toInt();
+    final y = cellOf(mercY(la), two24);
+    hiK[n] = interleave(x >> 12, y >> 12);
+    loK[n] = interleave(x & 0xFFF, y & 0xFFF);
+    rows[n] = i;
+    n++;
+  }
+  var idx = Int32List(n), tmp = Int32List(n);
+  for (var k = 0; k < n; k++) {
+    idx[k] = k;
+  }
+  final bucket = Int32List(4097);
+  for (var pass = 0; pass < 4; pass++) {
+    final keys = pass < 2 ? loK : hiK;
+    final shift = (pass & 1) * 12;
+    bucket.fillRange(0, 4097, 0);
+    for (var k = 0; k < n; k++) {
+      bucket[((keys[k] >> shift) & 0xFFF) + 1]++;
+    }
+    for (var b = 0; b < 4096; b++) {
+      bucket[b + 1] += bucket[b];
+    }
+    for (var k = 0; k < n; k++) {
+      final p = idx[k];
+      tmp[bucket[(keys[p] >> shift) & 0xFFF]++] = p;
+    }
+    final t = idx;
+    idx = tmp;
+    tmp = t;
+  }
+  final perm = Int32List(n), codes = Float64List(n);
+  final latSum = Float64List(n + 1), lonSum = Float64List(n + 1);
+  var sLat = 0.0, sLon = 0.0;
+  for (var k = 0; k < n; k++) {
+    final p = idx[k], row = rows[p];
+    perm[k] = row;
+    codes[k] = hiK[p] * two24 + loK[p];
+    latSum[k + 1] = sLat += lats[row];
+    lonSum[k + 1] = sLon += lons[row];
+  }
+  return (perm: perm, codes: codes, latSum: latSum, lonSum: lonSum);
 }

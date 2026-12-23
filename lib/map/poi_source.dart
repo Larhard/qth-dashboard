@@ -412,10 +412,25 @@ final _indexCache = Expando<Future<ClusterIndex>>('clusterIndex');
 @visibleForTesting
 bool clusterIndexInBackground = !kIsWeb;
 
+/// Whether a build that does not go to an isolate is time-sliced on the event
+/// loop ([ClusterIndex.buildSliced], slices of [PlannerTuning.webWorkSliceMs])
+/// instead of running in one go. Web: yes — there are no isolates, and the
+/// playground table (1 M points) would otherwise block the page for one long
+/// task. Native: no (builds go to isolates; tests that pass
+/// `background: false` get the one-shot build).
+@visibleForTesting
+bool clusterIndexSliced = kIsWeb;
+
 /// The cluster index of [source], built once per data object. Built in a
-/// background isolate on native platforms (SOTA ≈ 50 ms); on web [compute]
-/// runs inline. The index shares [source]'s coordinate arrays (the isolate
-/// sends back only the sort order and prefix sums).
+/// background isolate on native platforms (SOTA ≈ 50 ms); on web in
+/// time-sliced steps on the event loop ([clusterIndexSliced]) — the map keeps
+/// its last drawn state for the category (or nothing) until it is ready. The
+/// index shares [source]'s coordinate arrays (the isolate sends back only the
+/// sort order and prefix sums).
+///
+/// [releaseClusterIndex] during a sliced build stops it; its future then
+/// completes with an empty index that is never cached, so whoever waits for
+/// it just asks again ([clusterIndexFor] starts a new build).
 ///
 /// A filtered view ([FilteredPoiSource], the public playgrounds
 /// [RefSubsetPoiSource]) gets its index from its parent's when that is ready
@@ -429,24 +444,28 @@ Future<ClusterIndex> clusterIndexFor(PoiSource source, {bool? background}) {
   final cached = _indexCache[data];
   if (cached != null) return cached;
   final bg = background ?? clusterIndexInBackground;
+  final token = _tokens[data] = _BuildToken();
   if (source is RefSubsetPoiSource) {
     final base = _ready[source.table];
-    if (base != null) return _store(data, _deriveIndex(source, base, source.rows, bg));
+    if (base != null) return _store(data, _deriveIndex(source, base, source.rows, bg, token));
   }
   if (source is FilteredPoiSource) {
     final base = _ready[source.root.data];
-    if (base != null) return _store(data, _deriveIndex(source, base, source.keep, bg));
+    if (base != null) return _store(data, _deriveIndex(source, base, source.keep, bg, token));
     return _store(
         data,
-        clusterIndexFor(source.root, background: background)
-            .then<ClusterIndex>((b) => _deriveIndex(source, b, source.keep, bg)));
+        clusterIndexFor(source.root, background: background).then<ClusterIndex>((b) =>
+            // The parent's build was released: so is this one (asked again later).
+            identical(b, _released) ? b : _deriveIndex(source, b, source.keep, bg, token)));
   }
   if (bg) return _store(data, _buildInIsolate(source.lats, source.lons));
+  if (clusterIndexSliced) return _store(data, _sliced(ClusterIndexBuilder(source.lats, source.lons), token));
   return _store(data, ClusterIndex(source.lats, source.lons));
 }
 
 /// Caches [r] as [data]'s index: a ready one at once (same frame), a pending
-/// one when it lands — unless [releaseClusterIndex] dropped it meanwhile.
+/// one when it lands — unless [releaseClusterIndex] dropped it meanwhile. A
+/// build stopped by a release ([_released]) is never cached.
 Future<ClusterIndex> _store(Object data, FutureOr<ClusterIndex> r) {
   if (r is ClusterIndex) {
     _ready[data] = r;
@@ -454,20 +473,47 @@ Future<ClusterIndex> _store(Object data, FutureOr<ClusterIndex> r) {
   }
   late final Future<ClusterIndex> f;
   f = r.then((ix) {
-    if (identical(_indexCache[data], f)) _ready[data] = ix;
+    if (identical(_indexCache[data], f)) {
+      if (identical(ix, _released)) {
+        _indexCache[data] = null;
+        _tokens[data] = null;
+      } else {
+        _ready[data] = ix;
+      }
+    }
     return ix;
   });
   return _indexCache[data] = f;
 }
 
+/// Cancellation flag of one [clusterIndexFor] build (set by
+/// [releaseClusterIndex]); only time-sliced builds look at it.
+class _BuildToken {
+  bool cancelled = false;
+}
+
+final _tokens = Expando<_BuildToken>('clusterBuildToken');
+
+/// What a released time-sliced build completes with: an empty index, never
+/// cached (see [_store]).
+final ClusterIndex _released = ClusterIndex(Float64List(0), Float64List(0));
+
+/// [b] run in time slices on the event loop; [_released] if [token] is
+/// cancelled before it finishes.
+Future<ClusterIndex> _sliced(ClusterIndexBuilder b, _BuildToken token) =>
+    ClusterIndex.buildSliced(b, cancelled: () => token.cancelled).then((ix) => ix ?? _released);
+
 /// [source]'s index from its parent's [base] index (see [clusterIndexFor]).
-FutureOr<ClusterIndex> _deriveIndex(PoiSource source, ClusterIndex base, Int32List keep, bool background) {
+FutureOr<ClusterIndex> _deriveIndex(
+    PoiSource source, ClusterIndex base, Int32List keep, bool background, _BuildToken token) {
   if (keep.length <= MapTuning.clusterFreshIndexMaxRows) return ClusterIndex(source.lats, source.lons);
-  if (!background || base.length <= MapTuning.clusterSyncSubsetMaxRows) {
-    return base.subset(keep, source.lats, source.lons);
-  }
+  if (base.length <= MapTuning.clusterSyncSubsetMaxRows) return base.subset(keep, source.lats, source.lons);
   final lats = source.lats, lons = source.lons;
-  return compute(_subsetIsolate, (base.orderOnly(), keep, lats, lons)).then((ix) => ix.withCoords(lats, lons));
+  if (background) {
+    return compute(_subsetIsolate, (base.orderOnly(), keep, lats, lons)).then((ix) => ix.withCoords(lats, lons));
+  }
+  if (clusterIndexSliced) return _sliced(ClusterIndexBuilder.subset(base, keep, lats, lons), token);
+  return base.subset(keep, lats, lons);
 }
 
 ClusterIndex _subsetIsolate((ClusterIndex, Int32List, Float64List, Float64List) a) =>
@@ -478,9 +524,12 @@ ClusterIndex? readyClusterIndex(PoiSource source) => _ready[source.data];
 final _ready = Expando<ClusterIndex>('clusterIndexReady');
 
 /// Forgets [source]'s cluster index (built or building) so its memory can be
-/// freed; a later [clusterIndexFor] builds it again.
+/// freed; a later [clusterIndexFor] builds it again. A time-sliced build in
+/// progress stops at its next slice.
 void releaseClusterIndex(PoiSource source) {
   final data = source.data;
+  _tokens[data]?.cancelled = true;
+  _tokens[data] = null;
   _indexCache[data] = null;
   _ready[data] = null;
 }
