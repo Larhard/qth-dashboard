@@ -245,6 +245,9 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
           // SOTA): restore the table from the browser's table cache, or parse
           // in short slices on the main thread.
           table = await _webTable(c, await _bundledBytes(c));
+          // The map hides restricted playgrounds: their rows, also in slices
+          // (computed later in one go, it was a ~100 ms task on web).
+          if (playground) restricted = await scanRestrictedPlaygroundRowsSliced(table);
         } else if (_storage != null) {
           (table, restricted) = await _storage!.loadMerged(_bundledAsset(c), const [], playground: playground);
         } else if (playground) {

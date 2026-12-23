@@ -532,6 +532,25 @@ Int32List scanRestrictedPlaygroundRows(RefTable table) {
   return Int32List.fromList(out);
 }
 
+/// [scanRestrictedPlaygroundRows] for the web (no isolates): the same scan in
+/// slices of about [sliceMs], yielding to the event loop in between (the
+/// world table's 1 M rows are ~100 ms in one go). Same result.
+Future<Int32List> scanRestrictedPlaygroundRowsSliced(RefTable table,
+    {int sliceMs = PlannerTuning.webWorkSliceMs}) async {
+  final b = table.rawBytes;
+  final out = <int>[];
+  final sw = Stopwatch()..start();
+  final budgetUs = sliceMs * 1000;
+  for (var i = 0; i < table.length; i++) {
+    if (_rowRestricted(b, table.rowStart(i), table.rowEnd(i))) out.add(i);
+    if ((i & 4095) == 4095 && sw.elapsedMicroseconds >= budgetUs) {
+      await Future<void>.delayed(Duration.zero);
+      sw.reset();
+    }
+  }
+  return Int32List.fromList(out);
+}
+
 /// True when the row bytes [start, end) carry the `R` flag in the 8th column.
 bool _rowRestricted(Uint8List b, int start, int end) {
   var p = start, tabs = 0;

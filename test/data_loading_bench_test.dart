@@ -40,6 +40,25 @@ void main() {
     });
   });
 
+  // First (singletons): nothing parsed yet, like a fresh launch.
+  test('phone start-up: city / port lists parsed before the dashboard settles (shown category only)', () async {
+    final cs = CityService.instance;
+    final rss0 = ProcessInfo.currentRss;
+    final parses0 = CityService.parseCount;
+    final sw = Stopwatch()..start();
+    final gap = await maxEventLoopGapMs(() async {
+      final large = cs.load(); // main(): not awaited
+      PoiService.instance.init(); // preloads the shown category only
+      await large;
+      final m = PoiService.cityModeOf(PoiService.instance.current);
+      if (m != null) await cs.ensureMode(m);
+      await Future<void>.delayed(const Duration(milliseconds: 200)); // anything queued behind
+    });
+    print('start-up (shown: ${PoiService.instance.current.id}): ${CityService.parseCount - parses0} list(s) parsed, '
+        '${sw.elapsedMilliseconds - 200} ms wall, longest UI-isolate block $gap ms, '
+        'RSS +${((ProcessInfo.currentRss - rss0) / 1e6).toStringAsFixed(0)} MB');
+  });
+
   test('city / port lists: load time, UI-isolate blocking, memory', () async {
     final cs = CityService.instance;
     for (final m in CityMode.values) {

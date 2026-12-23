@@ -4,6 +4,8 @@
 /// there is none on the phone. Pure Dart.
 library;
 
+import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import '../refdata/ref_table.dart';
@@ -24,7 +26,8 @@ abstract interface class RefTableCache {
   Future<void> write(String id, String key, List<Uint8List> parts);
 }
 
-/// `<id>-<sha256 of the file, lower-case hex>-f<binary format version>`: the
+/// `<id>-<content hash of the file ([contentHashHex]), lower-case hex>-f<binary
+/// format version>`: the
 /// file's content identity (never just its name — a rebuilt list can keep its
 /// name, size and date) plus the layout version, so a cached index is only
 /// used for exactly the bytes and the code it was built for.
@@ -37,6 +40,32 @@ final _keyShape = RegExp(r'^(.+)-([0-9a-f]{64})-f(\d+)$');
 /// for deleting a category's stale entries without touching another
 /// category whose id merely starts the same way.
 bool isRefTableCacheKeyOf(String key, String id) => _keyShape.firstMatch(key)?.group(1) == id;
+
+/// Bytes per SHA-256 call in [contentHashHex]: ~2 MB hash in a few ms, so
+/// no single call is a long task on the page's thread (SubtleCrypto hashes
+/// the 34 MB playground table synchronously: 100–240 ms in one task).
+const contentHashChunkBytes = 2 << 20;
+
+/// Content identity of [source] as 64 lower-case hex digits, hashed with
+/// [sha256] (one call per chunk, each in its own event-loop task):
+///  - up to [chunk] bytes: the file's own SHA-256;
+///  - bigger: SHA-256 of a tag (chunk size and file length) followed by the
+///    SHA-256 of each [chunk]-byte piece in order: a hash tree of depth 1,
+///    as collision-resistant as the plain hash, so any change to the bytes
+///    (or the chunk size) changes it.
+Future<String> contentHashHex(Uint8List source, Future<Uint8List> Function(Uint8List bytes) sha256,
+    {int chunk = contentHashChunkBytes}) async {
+  if (source.length <= chunk) return hexOf(await sha256(source));
+  final b = BytesBuilder(copy: false)..add(utf8.encode('qth-chunked-sha256:$chunk:${source.length}\n'));
+  for (var off = 0; off < source.length; off += chunk) {
+    b.add(await sha256(Uint8List.sublistView(source, off, math.min(off + chunk, source.length))));
+    // A new event-loop task per chunk: Chrome resolves SubtleCrypto digests
+    // as microtasks, so awaiting them alone would still run every chunk in
+    // one task.
+    await Future<void>.delayed(Duration.zero);
+  }
+  return hexOf(await sha256(b.takeBytes()));
+}
 
 /// Lower-case hex of [bytes] (a digest).
 String hexOf(Uint8List bytes) {

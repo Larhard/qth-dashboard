@@ -51,6 +51,12 @@ class CategoryChips extends StatelessWidget {
     );
   }
 
+  /// What a chip says while [cat] loads: 'Loading places…' for the city /
+  /// port lists (TOWN takes a few seconds on web), 'Loading…' otherwise.
+  @visibleForTesting
+  static String loadingLabel(PoiCategory cat) =>
+      cat.kind == PoiKind.city || cat.kind == PoiKind.port ? 'Loading places…' : 'Loading…';
+
   /// One chip; [keyText] is the key shown before the tag (a digit for a
   /// pinned program, `t` + letters for an emerged one).
   static Widget _chip(BuildContext context, PlannerController c, PoiCategory cat, String? keyText) {
@@ -59,7 +65,10 @@ class CategoryChips extends StatelessWidget {
       message: '${c.isEmpty(cat) ? '${cat.label} — no data in this build' : cat.label}'
           '${pinned && keyText != null ? ' ($keyText)' : ''}'
           '${letters == null ? '' : ' · t $letters toggles, T $letters only'}'
-          '${pinned ? '' : ' · on, not pinned: right-click to pin'}',
+          '${pinned ? '' : ' · on, not pinned: right-click to pin'}'
+          // The spinner in the chip says the same; the page keeps taking
+          // keys while a big list loads (sliced on web).
+          '${c.isLoading(cat) ? ' · ${loadingLabel(cat)}' : ''}',
       child: GestureDetector(
         // Right-click / long-press: pin to / remove from the bar.
         onSecondaryTapUp: (d) => _barMenu(context, c, cat, d.globalPosition),

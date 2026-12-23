@@ -287,6 +287,11 @@ nginx serves the planner with `Cache-Control: no-cache`: browsers keep their
 copy and revalidate it with the ETag on each visit. Unchanged files cost a
 tiny `304 Not Modified`, a new deploy is picked up immediately, and an old
 CanvasKit is never mixed with a new app. Icons are cached for a day.
+nginx's ETag is the file's mtime + size; every build writes fresh mtimes, so
+`deploy/qth-remote.sh` gives each file that is byte-identical to the live
+release that release's mtime (before the `.gz` copies are made): after a
+deploy, unchanged files (CanvasKit, unchanged reference lists, the basemap)
+still answer `304`, and only the changed ones are downloaded again.
 
 ### 3.2 Offline mode ("Make available offline…")
 
@@ -346,24 +351,34 @@ Groups that are not kept still load from the network when online.
   `/poi/…`, §3.3) gets that version's `index.html`, so bookmarks open offline
   too. Everything else is left alone: map tiles (the page's
   own IndexedDB tile cache handles them, `docs/tile-cache.md`), Overpass,
-  `/maps/`, `qth_sw.js`, `offline_manifest.json`. Google Fonts files the page
+  `/maps/`, `qth_sw.js`, `offline_manifest.json`. A file of the build whose
+  group was not chosen (e.g. the city lists when only "POI lists" is ticked)
+  comes from the server the first time it is used and is then kept in the
+  version's cache too (only if its size and SHA-256 match the manifest), so
+  every later start reads it from the cache: with offline mode on, a start
+  needs no network at all. Google Fonts files the page
   used are kept too (`qth-offline-ext`). Part A's table cache
   (`qth-ref-tables-*`) is separate and keeps working offline (its keys are the
   files' SHA-256).
 - `web/flutter_bootstrap.js` is the planner's own Flutter loader: Flutter's
-  service worker (deprecated) is not used. Once the user opted in it
-  re-registers the worker on each visit, which is the update check.
+  service worker (deprecated) is not used. Once the user opted in it keeps
+  the worker registered and asks it to check for an update once per visit
+  when online (`registration.update()`: a fetch of the <1 kB `qth_sw.js`;
+  re-registering alone does not check).
 
 **Updates.** On a visit after a deploy the browser fetches the new
 `qth_sw.js` (`no-cache`), and the new worker prepares the new version next to
 the old one: files with an unchanged SHA-256 are copied from the old cache,
 only changed ones are downloaded (a typical code-only deploy: a few MB; a POI
-refresh: the changed lists). It then **waits**: the planner shows a snack and a
-toolbar button **New version — reload**; only that click switches (all open
-planner tabs reload), and the old version's cache is deleted. Until then the
-page keeps using the build it started with — never a mix of two builds. (Data
-groups that are not kept offline come from the server, i.e. the newest
-build.) A rollback on the server (§3) is just another version for browsers.
+refresh: the changed lists; files kept on use, above, are copied over too when
+unchanged). It then **waits**: the planner shows a snack and a toolbar button
+**New version — reload**. That click, or the next start of the planner
+(`qthOffline.boot`, before the app loads: the page reloads once into the new
+version), switches — all open planner tabs reload — and the old version's
+cache is deleted. So a deploy reaches a user on the first or second load after
+it, and a page never mixes two builds. (A data file not yet kept offline
+comes from the server, i.e. the newest build, and is not kept under the old
+version.) A rollback on the server (§3) is just another version for browsers.
 Opening the dialog while an update waits asks to reload first.
 
 **Server.** Nothing to configure beyond `deploy/nginx/qth.conf`: `qth_sw.js`

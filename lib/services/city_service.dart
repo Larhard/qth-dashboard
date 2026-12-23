@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get_storage/get_storage.dart';
+import '../config/tuning.dart';
 import '../models/city.dart';
 import '../utils/geo_utils.dart';
 
@@ -70,14 +71,36 @@ class CityService {
   /// For the map, which clusters points itself; empty if the mode has no data
   /// (yet — an empty result is not cached, so a grid loaded later shows up).
   /// The same List instance is returned each time, so map POI sources built
-  /// from it compare equal and reuse their cluster index.
+  /// from it compare equal and reuse their cluster index. On web the list is
+  /// already built (in slices) by [loadMode].
   List<City> allForMode(CityMode mode) {
     final cached = _flat[mode];
     if (cached != null) return cached;
-    final grid = _gridFor(mode);
-    final all = List<City>.unmodifiable([for (final cell in grid.values) ...cell]);
+    final all = flattenGrid(_gridFor(mode));
     if (all.isNotEmpty) _flat[mode] = all;
     return all;
+  }
+
+  /// [grid]'s cities as one read-only list, cell by cell (the order
+  /// [allForMode] has always used).
+  static List<City> flattenGrid(Map<int, List<City>> grid) =>
+      List<City>.unmodifiable([for (final cell in grid.values) ...cell]);
+
+  /// [flattenGrid] in time slices (web; see [parseCityBytesSliced]); the
+  /// same list contents.
+  static Future<List<City>> flattenGridSliced(Map<int, List<City>> grid,
+      {int sliceMs = PlannerTuning.webWorkSliceMs}) async {
+    final out = <City>[];
+    final sw = Stopwatch()..start();
+    final budgetUs = sliceMs * 1000;
+    for (final cell in grid.values) {
+      out.addAll(cell);
+      if (sw.elapsedMicroseconds >= budgetUs) {
+        await Future<void>.delayed(Duration.zero);
+        sw.reset();
+      }
+    }
+    return List<City>.unmodifiable(out);
   }
 
   final Map<CityMode, List<City>> _flat = {};
@@ -159,6 +182,9 @@ class CityService {
     return _modeLoads[mode] ??= () async {
       try {
         final grid = await _parse(_asset(mode));
+        // Web: the flat list for the map now, also in slices (169k cities
+        // would be one more long task on the first allForMode).
+        if (parseSliced && grid.isNotEmpty) _flat[mode] = await flattenGridSliced(grid);
         switch (mode) {
           case CityMode.large:
             _largeGrid = grid;
@@ -191,13 +217,28 @@ class CityService {
         CityMode.port => _portGrid,
       };
 
-  /// [asset] → its grid. The bytes are parsed in a background isolate (on
-  /// web, where there are none, `compute` runs it inline as before); the
-  /// result comes back without a copy (`Isolate.exit`).
+  /// [asset] → its grid. Phone: the bytes are parsed in a background
+  /// isolate; the result comes back without a copy (`Isolate.exit`). Web
+  /// (no isolates — `compute` would run inline and block the page for
+  /// seconds on the 169k local towns): parsed in time slices of
+  /// [PlannerTuning.webWorkSliceMs] on the event loop ([parseCityBytesSliced]),
+  /// identical result.
   static Future<Map<int, List<City>>> _parse(String asset) async {
     final bd = await rootBundle.load(asset);
-    return compute(parseCityBytes, Uint8List.sublistView(bd));
+    final bytes = Uint8List.sublistView(bd);
+    parseCount++;
+    if (parseSliced) return parseCityBytesSliced(bytes);
+    return compute(parseCityBytes, bytes);
   }
+
+  /// Whether lists are parsed in time slices on the event loop instead of a
+  /// background isolate (web: yes, there are none). Tests flip it.
+  @visibleForTesting
+  static bool parseSliced = kIsWeb;
+
+  /// Test hook: how many list parses were started (either path).
+  @visibleForTesting
+  static int parseCount = 0;
 
   // ── Spatial grid ──────────────────────────────────────────────────────────
   // Each city is placed in the grid cell that contains its coordinates.
@@ -207,14 +248,14 @@ class CityService {
   static int _cellKey(int latBin, int lonBin) =>
       (latBin + 100) * 1000 + (lonBin + 200);
 
+  /// The grid cell of [city].
+  static int cellKeyOf(City city) =>
+      _cellKey((city.lat / _cellDeg).floor(), (city.lon / _cellDeg).floor());
+
   static Map<int, List<City>> buildGrid(List<City> cities) {
     final grid = <int, List<City>>{};
     for (final city in cities) {
-      final key = _cellKey(
-        (city.lat / _cellDeg).floor(),
-        (city.lon / _cellDeg).floor(),
-      );
-      (grid[key] ??= []).add(city);
+      (grid[cellKeyOf(city)] ??= []).add(city);
     }
     return grid;
   }
@@ -324,8 +365,95 @@ class CityService {
 /// Isolate entry: the UTF-8 bytes of a city / port TSV → its grid.
 /// Repeated strings (country codes, time zones, port types, …) are interned:
 /// one String per distinct value instead of one per row.
-Map<int, List<City>> parseCityBytes(Uint8List bytes) =>
-    CityService.buildGrid(parseCityTsv(utf8.decode(bytes, allowMalformed: true)));
+Map<int, List<City>> parseCityBytes(Uint8List bytes) => (CityTsvParser(bytes)..run()).grid;
+
+/// [parseCityBytes] for the web, where there are no isolates: the same work
+/// in slices of about [sliceMs], yielding to the event loop between them, so
+/// the page keeps painting and taking keys while the 8.8 MB of local towns
+/// load. The result is identical to [parseCityBytes].
+Future<Map<int, List<City>>> parseCityBytesSliced(Uint8List bytes,
+    {int sliceMs = PlannerTuning.webWorkSliceMs}) async {
+  final p = CityTsvParser(bytes);
+  final sw = Stopwatch()..start();
+  final budgetUs = sliceMs * 1000;
+  bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
+  while (!p.run(timeUp)) {
+    await Future<void>.delayed(Duration.zero);
+    sw.reset();
+  }
+  return p.grid;
+}
+
+/// Resumable parse of a city / port TSV's UTF-8 bytes into rows and their
+/// grid ([CityService.buildGrid] order): [run] stops when its `timeUp`
+/// says so and continues where it stopped on the next call. The bytes are
+/// decoded and split a block of whole lines (about [blockBytes]) at a time —
+/// a `\n` byte never occurs inside a multi-byte UTF-8 sequence — so there is
+/// no 9 MB String and no split of all lines at once. Rows are the same as
+/// [parseCityTsv] on the whole decoded text.
+class CityTsvParser {
+  CityTsvParser(this._bytes, {this.blockBytes = 32 * 1024});
+
+  final Uint8List _bytes;
+
+  /// Bytes decoded at a time (rounded up to the end of a line).
+  final int blockBytes;
+
+  static const _decoder = Utf8Decoder(allowMalformed: true);
+  final _pool = <String, String>{};
+  int _pos = 0; // next byte to decode
+  List<String> _lines = const [];
+  int _line = 0; // next line of _lines
+  bool _header = true;
+
+  /// The rows parsed so far, in file order.
+  final List<City> cities = [];
+
+  /// [cities] by grid cell (complete once [run] returned true).
+  final Map<int, List<City>> grid = {};
+
+  String _intern(String s) => s.isEmpty ? '' : (_pool[s] ??= s);
+
+  /// Parses lines until the end (true) or until [timeUp] — asked every 64
+  /// lines — returns true (false: call again).
+  bool run([bool Function()? timeUp]) {
+    final b = _bytes, n = b.length;
+    var k = 0;
+    while (true) {
+      if (_line >= _lines.length) {
+        if (_pos >= n) return true;
+        // The next block of whole lines (its end: just past a '\n', or EOF).
+        var end = _pos + blockBytes;
+        if (end >= n) {
+          end = n;
+        } else {
+          while (end < n && b[end - 1] != 0x0A) {
+            end++;
+          }
+        }
+        // A block ending in '\n' splits into one empty string too many.
+        final whole = end < n || b[n - 1] == 0x0A;
+        _lines = _decoder.convert(b, _pos, whole ? end - 1 : end).split('\n');
+        _pos = end;
+        _line = 0;
+        if (_header) {
+          _header = false; // first line: the column names
+          _line = 1;
+        }
+        continue;
+      }
+      final c = cityFromTsvLine(_lines[_line++], _intern);
+      if (c != null) {
+        cities.add(c);
+        (grid[CityService.cellKeyOf(c)] ??= []).add(c);
+      }
+      if (timeUp != null && ++k == 64) {
+        k = 0;
+        if (timeUp()) return _line >= _lines.length && _pos >= n;
+      }
+    }
+  }
+}
 
 /// The rows of a city / port TSV (first line = header). Pure; see
 /// [parseCityBytes].
@@ -335,58 +463,65 @@ List<City> parseCityTsv(String raw) {
   final lines = raw.split('\n');
   final cities = <City>[];
   for (var i = 1; i < lines.length; i++) {
-    final line = lines[i].trim();
-    if (line.isEmpty) continue;
-    final p = line.split('\t');
-    if (p.length < 4) continue;
-    final lat = double.tryParse(p[2]);
-    final lon = double.tryParse(p[3]);
-    if (lat == null || lon == null) continue;
-
-    // Column layout — all files are backward-compatible (missing cols = ''/0):
-    //   4  cols — legacy city  (name, country, lat, lon)
-    //   6  cols — city ext.   (+ population[4], timezone[5])
-    //  11  cols — port basic  (+ type[4], size[5], vhf[6], phone[7],
-    //                            call_sign[8], wpi_index[9], facilities[10])
-    //  24  cols — port ext.   (+ 13 navigation fields at cols 11-23)
-    //
-    // Distinction: col-count >= 8 → port format; < 8 → city format.
-    String g(int idx) => (idx < p.length) ? p[idx].trim() : '';
-    String gi(int idx) => intern(g(idx));
-    double gd(int idx) => double.tryParse(g(idx)) ?? 0.0;
-    final isPort = p.length >= 8;
-
-    cities.add(City(
-      name:               p[0].trim(),
-      country:            intern(p[1].trim()),
-      lat:                lat,
-      lon:                lon,
-      // City-only fields (cols 4-5 hold port data in port TSVs)
-      population:         isPort ? 0 : (int.tryParse(g(4)) ?? 0),
-      timezone:           isPort ? '' : gi(5),
-      // Port basic fields (cols 4-10 in port TSVs)
-      portType:           isPort ? gi(4)  : '',
-      harbourSize:        isPort ? gi(5)  : '',
-      vhf:                isPort ? gi(6)  : '',
-      phone:              isPort ? g(7)   : '',
-      callSign:           isPort ? g(8)   : '',
-      wpiIndex:           isPort ? g(9)   : '',
-      facilities:         isPort ? gi(10) : '',
-      // Navigation detail fields (cols 11-23, port extended TSV only)
-      harborType:         gi(11),
-      harborUse:          gi(12),
-      shelter:            gi(13),
-      tidalRangeM:        gd(14),
-      channelDepthM:      gd(15),
-      maxVesselLengthM:   gd(16),
-      chart:              g(17),
-      navarea:            gi(18),
-      publication:        gi(19),
-      publicationLink:    gi(20),
-      pilotage:           gi(21),
-      entryRestrictions:  gi(22),
-      firstPortEntry:     gi(23),
-    ));
+    final c = cityFromTsvLine(lines[i], intern);
+    if (c != null) cities.add(c);
   }
   return cities;
+}
+
+/// One TSV line → its row, or null (blank / malformed). [intern] returns one
+/// shared String per distinct repeated value.
+City? cityFromTsvLine(String raw, String Function(String) intern) {
+  final line = raw.trim();
+  if (line.isEmpty) return null;
+  final p = line.split('\t');
+  if (p.length < 4) return null;
+  final lat = double.tryParse(p[2]);
+  final lon = double.tryParse(p[3]);
+  if (lat == null || lon == null) return null;
+
+  // Column layout — all files are backward-compatible (missing cols = ''/0):
+  //   4  cols — legacy city  (name, country, lat, lon)
+  //   6  cols — city ext.   (+ population[4], timezone[5])
+  //  11  cols — port basic  (+ type[4], size[5], vhf[6], phone[7],
+  //                            call_sign[8], wpi_index[9], facilities[10])
+  //  24  cols — port ext.   (+ 13 navigation fields at cols 11-23)
+  //
+  // Distinction: col-count >= 8 → port format; < 8 → city format.
+  String g(int idx) => (idx < p.length) ? p[idx].trim() : '';
+  String gi(int idx) => intern(g(idx));
+  double gd(int idx) => double.tryParse(g(idx)) ?? 0.0;
+  final isPort = p.length >= 8;
+
+  return City(
+    name:               p[0].trim(),
+    country:            intern(p[1].trim()),
+    lat:                lat,
+    lon:                lon,
+    // City-only fields (cols 4-5 hold port data in port TSVs)
+    population:         isPort ? 0 : (int.tryParse(g(4)) ?? 0),
+    timezone:           isPort ? '' : gi(5),
+    // Port basic fields (cols 4-10 in port TSVs)
+    portType:           isPort ? gi(4)  : '',
+    harbourSize:        isPort ? gi(5)  : '',
+    vhf:                isPort ? gi(6)  : '',
+    phone:              isPort ? g(7)   : '',
+    callSign:           isPort ? g(8)   : '',
+    wpiIndex:           isPort ? g(9)   : '',
+    facilities:         isPort ? gi(10) : '',
+    // Navigation detail fields (cols 11-23, port extended TSV only)
+    harborType:         gi(11),
+    harborUse:          gi(12),
+    shelter:            gi(13),
+    tidalRangeM:        gd(14),
+    channelDepthM:      gd(15),
+    maxVesselLengthM:   gd(16),
+    chart:              g(17),
+    navarea:            gi(18),
+    publication:        gi(19),
+    publicationLink:    gi(20),
+    pilotage:           gi(21),
+    entryRestrictions:  gi(22),
+    firstPortEntry:     gi(23),
+  );
 }

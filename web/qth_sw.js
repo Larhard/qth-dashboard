@@ -7,8 +7,10 @@
  * (a new build -> new bytes -> the browser installs the new worker next to
  * the running one). The new worker downloads only what changed (unchanged
  * files are copied from the old version's cache by SHA-256) and then WAITS:
- * the planner shows "New version - reload" and only the user's click
- * (message skipWaiting) switches, so a page never mixes two builds.
+ * the planner shows "New version - reload"; the user's click, or the next
+ * start of the planner (qthOffline.boot, before the app loads), sends
+ * skipWaiting and the page reloads into the new version, so a page never
+ * mixes two builds.
  *
  * Serve this file and offline_manifest.json with `Cache-Control: no-cache`
  * (deploy/nginx/qth.conf does: its default for the planner).

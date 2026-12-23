@@ -275,16 +275,97 @@
     var state = await readState(scope);
     if (!state) throw new Error('offline mode is off');
     await syncVersion(m, state, scope, {});
+    await carryOver(m, scope);
     await cacheExt(state.ext || [], null);
   }
 
-  async function fromVersion(version, url, req) {
+  /*
+   * Files an older version kept beyond the chosen groups (fetched while in
+   * use, see keepFetched) and unchanged in [manifest] (same SHA-256): copied
+   * into the new version's cache, so they stay cache-first after a deploy
+   * (no download). Returns how many were copied.
+   */
+  async function carryOver(manifest, base) {
+    var cache = await caches.open(VPREFIX + manifest.version);
+    var byUrl = new Map();
+    manifest.files.forEach(function (f) { byUrl.set(key(base, f.path), f); });
+    var others = await otherVersionCaches(manifest.version);
+    var n = 0;
+    for (var i = 0; i < others.length; i++) {
+      var reqs = await others[i].keys();
+      for (var j = 0; j < reqs.length; j++) {
+        var f = byUrl.get(reqs[j].url);
+        if (!f) continue;
+        var old = await others[i].match(reqs[j].url);
+        if (!old || old.headers.get(SHA_HEADER) !== f.sha256) continue;
+        var cur = await cache.match(reqs[j].url);
+        if (cur && cur.headers.get(SHA_HEADER) === f.sha256) continue;
+        await cache.put(reqs[j].url, old);
+        n++;
+      }
+    }
+    return n;
+  }
+
+  /* path -> manifest entry of [version] (from its cache), memoized. */
+  var fileIndexes = {};
+  function fileIndex(version, base) {
+    if (!fileIndexes[version]) {
+      fileIndexes[version] = readManifest(version, base).then(function (m) {
+        var idx = new Map();
+        if (m && m.files) m.files.forEach(function (f) { idx.set(f.path, f); });
+        if (!m) delete fileIndexes[version]; // not installed yet: ask again next time
+        return idx;
+      }, function () {
+        delete fileIndexes[version];
+        return new Map();
+      });
+    }
+    return fileIndexes[version];
+  }
+
+  /* Whether bytes fetched for [entry] are exactly this build's file. */
+  function matchesEntry(entry, byteLength, sha) {
+    return !!entry && byteLength === entry.size && sha === entry.sha256;
+  }
+
+  /*
+   * A file of this version that was not in its cache (its group was not
+   * chosen, e.g. the city lists) came from the network: keep it, so the next
+   * start reads it from the cache too - only if it is byte for byte the file
+   * the version's manifest lists (a deploy in between serves a newer file:
+   * that one is used now but never stored under the old version). Returns
+   * whether it was stored.
+   */
+  async function keepFetched(version, base, rel, url, resp) {
+    var entry = (await fileIndex(version, base)).get(rel);
+    if (!entry) return false;
+    var buf = await resp.arrayBuffer();
+    if (!matchesEntry(entry, buf.byteLength, buf.byteLength === entry.size ? await sha256(buf) : '')) return false;
+    var h = new Headers();
+    h.set('content-type', resp.headers.get('content-type') || 'application/octet-stream');
+    h.set(SHA_HEADER, entry.sha256);
+    await (await caches.open(VPREFIX + version)).put(url, new Response(buf, {headers: h}));
+    return true;
+  }
+
+  /*
+   * This version's cached copy, else the network (then kept: keepFetched,
+   * in the background via [event].waitUntil - the page gets the response
+   * at once).
+   */
+  async function fromVersion(version, url, req, rel, event, base) {
     try {
       var c = await caches.open(VPREFIX + version);
       var hit = await c.match(url);
       if (hit) return hit;
     } catch (e) { /* fall through to the network */ }
-    return fetch(req);
+    var r = await fetch(req);
+    if (r.ok && r.status === 200 && r.type === 'basic' && rel && event) {
+      var keep = keepFetched(version, base, rel, url, r.clone()).catch(function () { return false; });
+      try { event.waitUntil(keep); } catch (e) { /* respondWith already settled: best effort */ }
+    }
+    return r;
   }
 
   async function fromExt(req) {
@@ -300,7 +381,10 @@
 
   /*
    * fetch: this build's files from its own version cache (falls back to the
-   * network for groups not kept offline); fonts / CDN CanvasKit cache-first;
+   * network for groups not kept offline, and keeps what it fetched there, so
+   * the next start needs no network for it: cache-first for every file the
+   * planner used; updates come only as a new version = a new worker, never
+   * file by file); fonts / CDN CanvasKit cache-first;
    * EVERYTHING else (map tiles, Overpass, /maps/ packs, the manifest, the
    * worker itself) is left to the browser.
    */
@@ -320,10 +404,26 @@
       } else if (rel === '') {
         rel = 'index.html';
       }
-      event.respondWith(fromVersion(version, key(scope, rel), req));
+      event.respondWith(fromVersion(version, key(scope, rel), req, rel, event, scope));
     } else if (EXT_RE.test(req.url)) {
       event.respondWith(fromExt(req));
     }
+  }
+
+  /*
+   * What the page does at start-up (before the planner loads) - pure:
+   *  'activate' a new version that finished installing in the background
+   *  (during an earlier visit) while this page is controlled by the old
+   *  one: switch now and reload, so a deploy is picked up on the next load
+   *  and the planner never runs half old / half new;
+   *  'register' (offline mode on: keep the worker registered and updated);
+   *  'watch' (off here, but a worker may exist from another tab's opt-in);
+   *  'none' (unsupported).
+   */
+  function bootAction(supportedWhy, offlineOn, hasWaiting, controlled) {
+    if (supportedWhy !== '') return 'none';
+    if (hasWaiting && controlled) return 'activate';
+    return offlineOn ? 'register' : 'watch';
   }
 
   var core = {
@@ -331,6 +431,7 @@
     wantedFiles: wantedFiles, readState: readState, writeState: writeState, readManifest: readManifest,
     syncVersion: syncVersion, prune: prune, cacheExt: cacheExt, completeGroups: completeGroups, rollback: rollback, dropOtherVersions: dropOtherVersions,
     installVersion: installVersion, handleFetch: handleFetch, sha256: sha256,
+    fromVersion: fromVersion, keepFetched: keepFetched, carryOver: carryOver, matchesEntry: matchesEntry, bootAction: bootAction,
     navigationFile: navigationFile, ROUTE_RE: ROUTE_RE
   };
   self.qthOfflineCore = core;
@@ -455,8 +556,13 @@
   var api = {
     supported: supported,
 
+    /*
+     * Start-up (flutter_bootstrap.js). Resolves true when a new version is
+     * being switched to (the page reloads in a moment: don't start the
+     * planner), else false. Never rejects.
+     */
     boot: function () {
-      if (supported() !== '') return;
+      if (supported() !== '') return Promise.resolve(false);
       var had = !!navigator.serviceWorker.controller;
       navigator.serviceWorker.addEventListener('controllerchange', function () {
         // A new version took over (accepted here or in another tab): reload,
@@ -465,9 +571,34 @@
       });
       var on = false;
       try { on = localStorage.getItem('qth_offline') === '1'; } catch (e) { /* no */ }
-      (on ? navigator.serviceWorker.register(swUrl, {scope: './', updateViaCache: 'none'}) : registration())
-        .then(function (reg) { if (reg && isOurs(reg)) watch(reg); })
-        .catch(function () { return registration().then(function (reg) { if (reg) watch(reg); }); });
+      return registration().then(function (reg) {
+        if (bootAction('', on, !!(reg && reg.waiting), had) === 'activate') {
+          // Installed during an earlier visit: switch before the planner
+          // loads (controllerchange above reloads into the new version).
+          // Only once this page's own files have loaded: a skipWaiting
+          // while the old worker is still serving them was seen to never
+          // activate (Chrome), and the page then waited for nothing.
+          reloadOnChange = true;
+          var w = reg.waiting;
+          var go = function () { setTimeout(function () { w.postMessage({type: 'skipWaiting'}); }, 50); };
+          if (document.readyState === 'complete') go();
+          else window.addEventListener('load', go, {once: true});
+          return true;
+        }
+        (on ? navigator.serviceWorker.register(swUrl, {scope: './', updateViaCache: 'none'}) : Promise.resolve(reg))
+          .then(function (r) {
+            if (!r || !isOurs(r)) return;
+            watch(r);
+            // The update check, once per page load and only when online:
+            // register() of an existing registration does not check (spec),
+            // and the browser's own check after a navigation may be delayed.
+            // qth_sw.js is under 1 kB; a new version installs in the
+            // background and is switched to on the next start (above).
+            if (on && reg && navigator.onLine !== false) r.update().catch(function () { /* offline / server down */ });
+          })
+          .catch(function () { return registration().then(function (r) { if (r) watch(r); }); });
+        return false;
+      }).catch(function () { return false; });
     },
 
     status: async function () {

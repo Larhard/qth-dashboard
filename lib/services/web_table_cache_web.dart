@@ -2,8 +2,8 @@
 ///
 /// A reload otherwise re-parses every TSV on the main thread (SOTA ~1–2.5 s,
 /// the world playground table 5–14 s). An entry holds a table's binary index
-/// ([RefTable.binaryParts], ~28 bytes per row) keyed by the SHA-256 of the
-/// file's bytes (SubtleCrypto, native) + the binary format version
+/// ([RefTable.binaryParts], ~28 bytes per row) keyed by the content hash of
+/// the file's bytes ([contentHashHex]: SubtleCrypto, in 2 MB chunks) + the binary format version
 /// ([refTableCacheKey]); the file itself still comes from the asset (browser
 /// HTTP cache), so it is never stored twice.
 ///
@@ -58,12 +58,16 @@ class WebTableCache implements RefTableCache {
   @override
   Future<String?> keyFor(String id, Uint8List source) async {
     try {
-      final d = await web.window.crypto.subtle.digest('SHA-256'.toJS, source.toJS).toDart;
-      return refTableCacheKey(id, hexOf((d as JSArrayBuffer).toDart.asUint8List()));
+      return refTableCacheKey(id, await contentHashHex(source, _sha256));
     } catch (e) {
       _log(e);
       return null;
     }
+  }
+
+  static Future<Uint8List> _sha256(Uint8List bytes) async {
+    final d = await web.window.crypto.subtle.digest('SHA-256'.toJS, bytes.toJS).toDart;
+    return (d as JSArrayBuffer).toDart.asUint8List();
   }
 
   @override

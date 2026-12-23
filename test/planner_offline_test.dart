@@ -344,6 +344,127 @@ async function put(path, sha) {
       expect(o['v1'], isFalse);
     });
 
+    test('qth_offline.js cache-first (node, when installed): a file fetched from the network is kept only if it is '
+        "this build's; kept files survive a deploy when unchanged; start-up switches to a waiting version", () async {
+      final dir = Directory.systemTemp.createTempSync('qth_sw_keep');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final script = File('${dir.path}/keep.js')
+        ..writeAsStringSync('''
+global.self = global;
+const store = new Map();
+function cacheFor(name) {
+  if (!store.has(name)) store.set(name, new Map());
+  const m = store.get(name);
+  return {
+    match: async (u) => { const r = m.get(typeof u === 'string' ? u : u.url); return r ? r.clone() : undefined; },
+    put: async (u, r) => { m.set(typeof u === 'string' ? u : u.url, r); },
+    delete: async (u) => m.delete(typeof u === 'string' ? u : u.url),
+    keys: async () => Array.from(m.keys()).map((url) => ({url})),
+  };
+}
+global.caches = {
+  open: async (n) => cacheFor(n),
+  keys: async () => Array.from(store.keys()),
+  delete: async (n) => store.delete(n),
+};
+require(${jsonEncode(File('web/qth_offline.js').absolute.path)});
+const core = self.qthOfflineCore;
+const base = 'https://x.test/';
+const hexOf = async (t) => core.sha256(new TextEncoder().encode(t));
+// What "the server" answers, and how often it was asked.
+const served = {};
+let fetches = 0;
+global.fetch = async (req) => {
+  fetches++;
+  const url = typeof req === 'string' ? req : req.url;
+  const body = served[url];
+  const r = new Response(body === undefined ? 'nope' : body, {status: body === undefined ? 404 : 200});
+  Object.defineProperty(r, 'type', {value: 'basic'});
+  return r;
+};
+async function putManifest(version, files) {
+  await cacheFor('qth-offline-v-' + version).put(base + '__qth_offline/manifest',
+      new Response(JSON.stringify({version, files})));
+}
+async function serve(version, rel, event) {
+  return core.fromVersion(version, base + rel, {url: base + rel}, rel, event, base);
+}
+function evt() {
+  const waits = [];
+  return {waits, waitUntil: (p) => waits.push(p)};
+}
+(async () => {
+  const out = {};
+  const cities = 'name\\tcountry\\nA\\tPL\\n';
+  await putManifest('v1', [
+    {path: 'assets/cities_detailed.tsv', group: 'cities', size: cities.length, sha256: await hexOf(cities)},
+    {path: 'assets/sota.tsv', group: 'poi', size: 3, sha256: await hexOf('old')},
+  ]);
+  served[base + 'assets/cities_detailed.tsv'] = cities;
+  served[base + 'assets/sota.tsv'] = 'new!'; // a deploy in between: not this build's file
+  // 1st start: from the network (the page gets it at once), then kept.
+  let e = evt();
+  out.first = await (await serve('v1', 'assets/cities_detailed.tsv', e)).text();
+  out.kept = await Promise.all(e.waits);
+  // 2nd start: from the cache, no request.
+  const before = fetches;
+  out.second = await (await serve('v1', 'assets/cities_detailed.tsv', evt())).text();
+  out.secondFetches = fetches - before;
+  // Another build's bytes are served but never stored under v1.
+  e = evt();
+  out.stale = await (await serve('v1', 'assets/sota.tsv', e)).text();
+  out.staleKept = await Promise.all(e.waits);
+  out.staleCached = !!(await cacheFor('qth-offline-v-v1').match(base + 'assets/sota.tsv'));
+  // Not in the manifest (e.g. a 404 or a file of no group): nothing kept.
+  e = evt();
+  await serve('v1', 'nothing.bin', e);
+  out.missingWaits = e.waits.length;
+  // A deploy: v2 has the same cities file (kept) and a new sota.
+  await putManifest('v2', [
+    {path: 'assets/cities_detailed.tsv', group: 'cities', size: cities.length, sha256: await hexOf(cities)},
+    {path: 'assets/sota.tsv', group: 'poi', size: 4, sha256: await hexOf('new!')},
+  ]);
+  out.carried = await core.carryOver({version: 'v2', files: [
+    {path: 'assets/cities_detailed.tsv', group: 'cities', size: cities.length, sha256: await hexOf(cities)},
+    {path: 'assets/sota.tsv', group: 'poi', size: 4, sha256: await hexOf('new!')},
+  ]}, base);
+  out.v2cities = !!(await cacheFor('qth-offline-v-v2').match(base + 'assets/cities_detailed.tsv'));
+  out.carriedAgain = await core.carryOver({version: 'v2', files: [
+    {path: 'assets/cities_detailed.tsv', group: 'cities', size: cities.length, sha256: await hexOf(cities)},
+  ]}, base);
+  out.boot = [
+    core.bootAction('', true, true, true), core.bootAction('', true, true, false), core.bootAction('', true, false, true),
+    core.bootAction('', false, false, false), core.bootAction('', false, true, true), core.bootAction('needs https', true, true, true),
+  ];
+  out.match = [core.matchesEntry({size: 3, sha256: 'ab'}, 3, 'ab'), core.matchesEntry({size: 3, sha256: 'ab'}, 4, 'ab'),
+    core.matchesEntry({size: 3, sha256: 'ab'}, 3, 'cd'), core.matchesEntry(undefined, 3, 'ab')];
+  console.log(JSON.stringify(out));
+})().catch((e) => { console.error(e); process.exit(1); });
+''');
+      final ProcessResult r;
+      try {
+        r = await Process.run('node', [script.path]);
+      } on ProcessException {
+        markTestSkipped('node not installed');
+        return;
+      }
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final o = jsonDecode('${r.stdout}'.trim()) as Map<String, dynamic>;
+      expect(o['first'], 'name\tcountry\nA\tPL\n');
+      expect(o['kept'], [true]);
+      expect(o['second'], o['first']);
+      expect(o['secondFetches'], 0, reason: 'the next start reads the kept copy');
+      expect(o['stale'], 'new!', reason: 'the page still gets the newer file');
+      expect(o['staleKept'], [false]);
+      expect(o['staleCached'], isFalse, reason: 'never stored under the old version');
+      expect(o['missingWaits'], 0, reason: 'a 404 is not kept');
+      expect(o['carried'], 1, reason: 'the unchanged kept file moves to the new version (no download)');
+      expect(o['v2cities'], isTrue);
+      expect(o['carriedAgain'], 0);
+      expect(o['boot'], ['activate', 'register', 'register', 'watch', 'activate', 'none']);
+      expect(o['match'], [true, false, false, false]);
+    });
+
     test('a waiting new version blocks downloads until reloaded; the screen hears about it once', () async {
       final b = FakeBridge(st: const OfflineStatus(active: true, groups: {OfflineGroup.poi}));
       final c = ctl(b);

@@ -19,7 +19,7 @@ class _FakeCache implements RefTableCache {
 
   @override
   Future<String?> keyFor(String id, Uint8List source) async =>
-      refTableCacheKey(id, crypto.sha256.convert(source).toString());
+      refTableCacheKey(id, await contentHashHex(source, (b) async => Uint8List.fromList(crypto.sha256.convert(b).bytes)));
 
   @override
   Future<Uint8List?> read(String key) async {
@@ -146,5 +146,36 @@ void main() {
       await settle();
       expect(fake.store.keys.toSet(), {key, other});
     }, skip: skip);
+  });
+
+  group('contentHashHex (chunked, so no hash call is a long task on web)', () {
+    Future<Uint8List> sha(Uint8List b) async => Uint8List.fromList(crypto.sha256.convert(b).bytes);
+
+    test('up to one chunk: the plain SHA-256 of the file', () async {
+      final b = Uint8List.fromList(List.generate(1000, (i) => i * 7));
+      expect(await contentHashHex(b, sha, chunk: 1000), crypto.sha256.convert(b).toString());
+      expect(await contentHashHex(Uint8List(0), sha, chunk: 16), crypto.sha256.convert(const []).toString());
+    });
+
+    test('bigger: one call per chunk, each no larger than the chunk; any change changes the hash', () async {
+      final b = Uint8List.fromList(List.generate(10000, (i) => (i * 31) & 255));
+      final sizes = <int>[];
+      Future<Uint8List> counting(Uint8List x) {
+        sizes.add(x.length);
+        return sha(x);
+      }
+      final h = await contentHashHex(b, counting, chunk: 1024);
+      expect(h, matches(RegExp(r'^[0-9a-f]{64}$')));
+      expect(sizes.length, 10 + 1, reason: '10 chunks + the hash of their hashes');
+      expect(sizes.take(10).every((n) => n <= 1024), isTrue);
+      expect(await contentHashHex(b, sha, chunk: 1024), h, reason: 'deterministic');
+      final c = Uint8List.fromList(b)..[9999] ^= 1;
+      expect(await contentHashHex(c, sha, chunk: 1024), isNot(h));
+      final d = Uint8List.fromList(b)..[0] ^= 1;
+      expect(await contentHashHex(d, sha, chunk: 1024), isNot(h));
+      expect(await contentHashHex(Uint8List.sublistView(b, 0, 9999), sha, chunk: 1024), isNot(h), reason: 'length');
+      expect(await contentHashHex(b, sha, chunk: 2048), isNot(h), reason: 'chunk size is part of it');
+      expect(h, isNot(crypto.sha256.convert(b).toString()));
+    });
   });
 }

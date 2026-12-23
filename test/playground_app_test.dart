@@ -2,7 +2,9 @@
 // rows, "playgrounds near", the public-only map source, labels, nearby list
 // filtering, pack update states (incl. the bundled Europe table being
 // superseded), the online lookup's subtitle.
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -90,6 +92,28 @@ void main() {
       final rows = restrictedPlaygroundRows(t);
       expect([for (final r in rows) t.row(r).ref], ['n2', 'r4']);
       expect(rows.toList(), [...rows.toList()]..sort());
+    });
+
+    test('sliced scan (web) == one-shot scan, on the bundled world table too', () async {
+      final t = _table();
+      expect(await scanRestrictedPlaygroundRowsSliced(t, sliceMs: 0), scanRestrictedPlaygroundRows(t));
+      final f = File('assets/refs/playground.tsv');
+      if (!f.existsSync()) return;
+      final big = RefTable.fromBytes(f.readAsBytesSync());
+      final want = scanRestrictedPlaygroundRows(big);
+      expect(want, isNotEmpty);
+      var ticks = 0;
+      var done = false;
+      void tick() {
+        if (done) return;
+        ticks++;
+        Timer.run(tick);
+      }
+      Timer.run(tick);
+      final got = await scanRestrictedPlaygroundRowsSliced(big, sliceMs: 1);
+      done = true;
+      expect(got, want);
+      expect(ticks, greaterThan(1), reason: 'yields to the event loop');
     });
 
     test('a name containing ",R," does not count — only the flags column', () {

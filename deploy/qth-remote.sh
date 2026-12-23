@@ -170,6 +170,22 @@ case "$cmd" in
       tar -xzf "$stage/.qth-deploy/web.tgz" -C "$stage/web" --no-same-owner --no-same-permissions
       [[ -f "$stage/web/index.html" ]] || die "the web build has no index.html - nothing changed on the server"
       find "$stage/web" -type f -name '*.symbols' -delete   # debug symbols: not needed to run
+      # Files that did not change since the live release keep its mtime:
+      # nginx's ETag is mtime + size, and every build writes fresh mtimes, so
+      # without this each deploy would make browsers download everything
+      # again (CanvasKit, the reference lists, the basemap: ~16 MB) instead
+      # of a 304. Before gzip below, which copies the mtime to the .gz.
+      # (cmp: diffutils, Essential on Debian / Ubuntu; skipped if missing.)
+      if [[ -d "$root/web/" ]] && command -v cmp >/dev/null; then
+        kept=0
+        while IFS= read -r -d '' f; do
+          prev="$root/web/$f"
+          if [[ -f "$prev" ]] && cmp -s -- "$stage/web/$f" "$prev"; then
+            touch -c -m -r "$prev" -- "$stage/web/$f" && kept=$(( kept + 1 ))
+          fi
+        done < <(cd "$stage/web" && find . -type f -print0)
+        echo "web: $kept unchanged files keep their ETag"
+      fi
       # Pre-compressed copies for nginx `gzip_static on` (saves CPU per request).
       find "$stage/web" -type f -size +1k \( -name '*.js' -o -name '*.mjs' -o -name '*.wasm' -o -name '*.json' \
           -o -name '*.tsv' -o -name '*.css' -o -name '*.html' -o -name '*.svg' -o -name '*.otf' \
