@@ -817,6 +817,36 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(tester.widget<AlertDialog>(find.byType(AlertDialog)).scrollable, isTrue);
   });
+
+  testWidgets('map buttons never cover the (multi-line) attribution: 360 dp, text scale 1.0 and 1.3',
+      (tester) async {
+    // A long offline-file credit wraps to 4+ lines on a 360 dp phone.
+    const credit = 'Map data © OpenStreetMap contributors (ODbL) | Elevation: Copernicus DEM GLO-30 '
+        '© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS '
+        'by the European Union and ESA; all rights reserved | Hillshade and contours rendered locally';
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data,
+        position: _pos(50, 15),
+        loadTiles: () async => ProviderTiles(provider: _FakeTiles(), attribution: credit));
+    tester.view.padding = const FakeViewPadding(bottom: 48);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    for (final scale in [1.0, 1.3]) {
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      tester.view.physicalSize = const Size(360, 800);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      final text = find.textContaining('Copernicus DEM');
+      expect(text, findsOneWidget);
+      final attr = tester.getRect(find.ancestor(of: text, matching: find.byType(Container)).first);
+      expect(attr.height, greaterThan(4 * 10 * scale), reason: 'the credit really wraps to 4+ lines');
+      final button = tester.getRect(find.byKey(const ValueKey('mapFollow')));
+      expect(button.overlaps(attr), isFalse, reason: 'scale $scale: button $button, attribution $attr');
+      expect(button.bottom, lessThanOrEqualTo(attr.top), reason: 'button sits above the attribution');
+      expect(attr.bottom, lessThanOrEqualTo(800 - 48 + 0.5), reason: 'attribution above the nav bar');
+      expect(attr.left, greaterThanOrEqualTo(0));
+    }
+  });
 }
 
 class _TrimCountingStore extends BasemapStore {

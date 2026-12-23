@@ -532,7 +532,9 @@ class _PlannerScreenState extends State<PlannerScreen>
 
   // ── Search ────────────────────────────────────────────────────────────────
 
-  Future<List<SearchResult>> _search(String q) async {
+  /// What a search looks in: the loaded tables and city lists of the shown
+  /// categories (unfiltered).
+  (Map<PoiCategory, RefTable>, Map<PoiCategory, List<City>>) _searchInputs() {
     final tables = <PoiCategory, RefTable>{};
     final cities = <PoiCategory, List<City>>{};
     for (final s in c.sources) {
@@ -547,11 +549,34 @@ class _PlannerScreenState extends State<PlannerScreen>
           break; // the controller's sources are unfiltered
       }
     }
+    return (tables, cities);
+  }
+
+  int _warmGen = 0;
+
+  /// The search box got the keyboard: build the search keys of the shown
+  /// tables now, in slices, while the query is typed (the first search over
+  /// many programs would otherwise build them all first). A newer warm-up or
+  /// leaving the planner stops it; a search shares a build in progress.
+  void _warmSearch() {
+    final gen = ++_warmGen;
+    final (tables, cities) = _searchInputs();
+    warmSearchKeys(tables: tables, cities: cities, cancelled: () => !mounted || gen != _warmGen);
+  }
+
+  Future<List<SearchResult>> _search(String q,
+      {void Function(SearchProgress progress)? onProgress, bool Function()? cancelled}) async {
+    final (tables, cities) = _searchInputs();
     final sw = Stopwatch()..start();
     // Key build (first search over a table) and the scan both run in short
     // slices, so the page stays live (a full scan of a big table is 25–40 ms).
     final r = await poiSearchSliced(q,
-        tables: tables, cities: cities, notes: _act.user, showRestricted: _act.showRestricted);
+        tables: tables,
+        cities: cities,
+        notes: _act.user,
+        showRestricted: _act.showRestricted,
+        onProgress: onProgress,
+        cancelled: () => !mounted || (cancelled?.call() ?? false));
     debugPrint('[planner] search "$q": ${r.length} results in ${sw.elapsedMilliseconds}ms');
     return r;
   }
@@ -1057,6 +1082,7 @@ class _PlannerScreenState extends State<PlannerScreen>
               key: _searchKey,
               dayMode: c.dayMode,
               onSearch: _search,
+              onWarmUp: _warmSearch,
               onPick: _pickResult,
               onQuery: _onQuery,
               onCleared: _onSearchCleared,

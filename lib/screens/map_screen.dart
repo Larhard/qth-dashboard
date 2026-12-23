@@ -1334,21 +1334,33 @@ class _MapScreenState extends State<MapScreen> {
                   ),
                 ),
               ),
-            Positioned(
-              // Edge-to-edge: stay clear of the system navigation bar (bottom in
-              // portrait, side in landscape).
-              right: 12 + MediaQuery.paddingOf(context).right,
-              bottom: 28 + MediaQuery.paddingOf(context).bottom,
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                // Filled + position colour while following; outline when not.
-                _mapButton(
-                  key: const ValueKey('mapFollow'),
-                  tooltip: _follow ? 'Following my position' : 'Re-centre and follow my position',
-                  icon: _follow ? Icons.my_location : Icons.location_searching,
-                  color: _follow ? _pal.mapPosition : _pal.textSecondary,
-                  onPressed: _recentreAndFollow,
+            // Edge-to-edge: stay clear of the system navigation bar (bottom in
+            // portrait, side in landscape) and above the attribution, which
+            // must stay fully readable (licence) — it wraps to several lines
+            // on a narrow phone or at a large text scale.
+            Positioned.fill(
+              child: LayoutBuilder(
+                builder: (context, box) => Align(
+                  alignment: Alignment.bottomRight,
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      right: 12 + MediaQuery.paddingOf(context).right,
+                      bottom: mapButtonsBottomGap(context, box.maxWidth, _tiles.attribution) +
+                          MediaQuery.paddingOf(context).bottom,
+                    ),
+                    child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      // Filled + position colour while following; outline when not.
+                      _mapButton(
+                        key: const ValueKey('mapFollow'),
+                        tooltip: _follow ? 'Following my position' : 'Re-centre and follow my position',
+                        icon: _follow ? Icons.my_location : Icons.location_searching,
+                        color: _follow ? _pal.mapPosition : _pal.textSecondary,
+                        onPressed: _recentreAndFollow,
+                      ),
+                    ]),
+                  ),
                 ),
-              ]),
+              ),
             ),
             if (_searchOpen && (_searching || _results != null))
               Positioned.fill(
@@ -1375,6 +1387,24 @@ class _MapScreenState extends State<MapScreen> {
       ),
     );
   }
+}
+
+/// Gap between the map's bottom (above the system bar) and the map buttons:
+/// the height of the attribution box ([MapAttribution]: 10 pt text, 1 px
+/// padding, wrapped at the map's [mapWidth] less its 4 px side padding) plus a
+/// margin, at least 28. Measured for the longest text the map may show (with
+/// the OSM POI credit), so the buttons never cover a line of it.
+double mapButtonsBottomGap(BuildContext context, double mapWidth, String tilesAttribution) {
+  final text = mapAttributionText(tilesAttribution, osmPoi: true);
+  if (text.isEmpty || mapWidth <= 8) return 28;
+  final tp = TextPainter(
+    text: TextSpan(text: text, style: DefaultTextStyle.of(context).style.merge(const TextStyle(fontSize: 10))),
+    textDirection: TextDirection.ltr,
+    textScaler: MediaQuery.textScalerOf(context),
+  )..layout(maxWidth: mapWidth - 8);
+  final h = tp.height + 2;
+  tp.dispose();
+  return math.max(28, h + 8);
 }
 
 /// "Add waypoint here?" — pops the (possibly empty) name, or null on Cancel.

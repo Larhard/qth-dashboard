@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import '../models/poi_hit.dart';
 import '../services/in_zone_service.dart';
 import '../utils/formatting.dart';
-import '../utils/text_fit.dart';
 import 'city_section.dart' show CityVariant, poiInfoIcon, poiInfoTarget;
 import 'dashboard_vm.dart';
 import 'in_zone_badge.dart';
@@ -91,14 +90,36 @@ class ReferenceSection extends StatelessWidget {
         ),
       );
 
-  Widget _refLine(double maxSize, double minSize) => LayoutBuilder(builder: (_, bc) {
+  /// The reference code and the in-zone badge, sharing the row's free width.
+  /// The code is never truncated ("PL-0910", not "PL-09…"): it gets at least
+  /// its width at [minSize] (the badge, which scales down, gives way first,
+  /// down to half its width),
+  /// is drawn at the largest size up to [maxSize] that fits, and below
+  /// [minSize] scales down rather than ellipsize.
+  Widget _refAndBadge(double maxSize, double minSize, double badgeFont, double badgeMax) =>
+      LayoutBuilder(builder: (context, bc) {
         final ref = hit.ref!.ref;
-        final fs = fitFontSize(ref, bc.maxWidth, maxSize: maxSize, minSize: minSize, maxLines: 1);
-        return Text(ref,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-                fontSize: fs, fontWeight: FontWeight.w800, color: _color, letterSpacing: 0.5));
+        final style = TextStyle(fontSize: maxSize, fontWeight: FontWeight.w800, color: _color, letterSpacing: 0.5);
+        final text = Text(ref, maxLines: 1, softWrap: false, style: style);
+        final code = FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: text);
+        if (inZone.isEmpty) return Align(alignment: Alignment.centerLeft, child: code);
+        final tp = TextPainter(
+          text: TextSpan(text: ref, style: DefaultTextStyle.of(context).style.merge(style.copyWith(fontSize: minSize))),
+          textDirection: TextDirection.ltr,
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1,
+        )..layout();
+        final refMin = tp.width + 1;
+        tp.dispose();
+        // The badge keeps at least half its width even then (it scales down
+        // and stays tappable; the code then scales below [minSize] rather
+        // than lose the in-zone cue).
+        final badgeMin = badgeMax / 2;
+        final room = (bc.maxWidth - refMin).clamp(badgeMin, badgeMax).toDouble();
+        return Row(children: [
+          Expanded(child: Align(alignment: Alignment.centerLeft, child: code)),
+          _badge(badgeFont, room),
+        ]);
       });
 
   // With [emphasis] the row scales down as a whole instead (bigger digits).
@@ -145,8 +166,7 @@ class ReferenceSection extends StatelessWidget {
               const SizedBox(width: 6),
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 11),
               const SizedBox(width: 8),
-              Expanded(child: _refLine(30, 16)),
-              _badge(11, 112),
+              Expanded(child: _refAndBadge(30, 16, 11, 112)),
               _info(20),
             ]),
             Text(hit.name,
@@ -170,8 +190,7 @@ class ReferenceSection extends StatelessWidget {
               const SizedBox(width: 5),
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 9),
               const SizedBox(width: 6),
-              Expanded(child: _refLine(20, 10)),
-              _badge(9, 96),
+              Expanded(child: _refAndBadge(20, 10, 9, 96)),
               _info(16),
             ]),
             Text(hit.name,

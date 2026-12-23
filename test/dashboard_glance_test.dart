@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart' show Position;
@@ -11,6 +12,7 @@ import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/ham_ref.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/models/poi_hit.dart';
+import 'package:qth_dashboard/services/in_zone_service.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
 import 'package:qth_dashboard/theme/palette.dart';
@@ -22,6 +24,7 @@ import 'package:qth_dashboard/widgets/dashboard_layout.dart';
 import 'package:qth_dashboard/widgets/dashboard_vm.dart';
 import 'package:qth_dashboard/widgets/driving_layout_tile.dart';
 import 'package:qth_dashboard/widgets/heading_section.dart';
+import 'package:qth_dashboard/widgets/in_zone_badge.dart';
 import 'package:qth_dashboard/widgets/reference_section.dart';
 import 'package:qth_dashboard/widgets/rel_bearing_arrow.dart';
 import 'package:qth_dashboard/widgets/waypoint_sections.dart';
@@ -304,6 +307,54 @@ void main() {
         });
       }
     }
+
+    testWidgets('a reference code is never truncated (driving layout, 360 dp, text scale 1.0 / 1.3)', (t) async {
+      // Regression: driving layout "Always" showed "PL-0910" as "PL-09…".
+      addTearDown(t.view.reset);
+      clearWaypoints();
+      final pota = PoiHit.ref(PoiCategory.pota,
+          const HamRef(ref: 'PL-0910', name: 'Bieszczady National Park', lat: 49.1, lon: 22.6), _lat, _lon);
+      final pinned = InZoneSummary(pinned: [
+        InZoneEntry('sota|SP/BZ-001', 'SP/BZ-001', InZoneStatus.inside, true, _ref),
+      ]);
+      for (final scale in [1.0, 1.3]) {
+        for (final (v, w) in [(CityVariant.portrait, 320.0), (CityVariant.landscape, 300.0)]) {
+          for (final zone in [InZoneSummary.none, const InZoneSummary(current: InZoneStatus.inside), pinned]) {
+            for (final ref in [pota, _ref]) {
+              final why = '${ref.ref!.ref} $v scale=$scale zone=$zone';
+              final vm = _vm(true, ref, speed: 16.7);
+              await pump(
+                  t,
+                  const Size(360, 800),
+                  MediaQuery(
+                    data: MediaQueryData(size: const Size(360, 800), textScaler: TextScaler.linear(scale)),
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: SizedBox(
+                          width: w,
+                          child: ReferenceSection(
+                              hit: ref, vm: vm, actions: _actions, variant: v, inZone: zone, emphasis: true)),
+                    ),
+                  ));
+              expect(t.takeException(), isNull, reason: why);
+              final code = find.text(ref.ref!.ref);
+              expect(code, findsOneWidget, reason: why);
+              final para = t.renderObject<RenderParagraph>(code);
+              expect(para.didExceedMaxLines, isFalse, reason: why);
+              final full = para.getMaxIntrinsicWidth(double.infinity);
+              expect(para.size.width, greaterThanOrEqualTo(full - 0.5), reason: '$why: laid out whole');
+              // Readable: drawn (text scale included) at least at the line's
+              // minimum size (16 / 10 px); next to an in-zone badge, which
+              // keeps half its width and leaves the code less room, ≥ 10 px.
+              final px = t.getRect(code).height / para.size.height * para.text.style!.fontSize! * scale;
+              final min = zone.isEmpty ? (v == CityVariant.portrait ? 16.0 : 10.0) : 10.0;
+              expect(px, greaterThanOrEqualTo(min - 0.5), reason: '$why: drawn at $px px');
+              if (!zone.isEmpty) expect(find.byType(InZoneBadge), findsOneWidget, reason: why);
+            }
+          }
+        }
+      }
+    });
 
     testWidgets('emphasised rows never overflow (large text scale, real METRO row)', (t) async {
       // Regression: 360×800 emulator, Kraków / METRO / 2.2 km overflowed by 9 px.

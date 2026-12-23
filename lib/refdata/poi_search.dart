@@ -5,7 +5,9 @@
 /// Runs on demand (Enter / the keyboard's Search action), never per
 /// keystroke. The first search over a table builds its key list
 /// ([searchKeys]; [prepareSearchKeys] does it in slices so the UI stays
-/// live); later ones are plain string scans.
+/// live), cached per table / city list until that object is replaced; later
+/// searches are plain string scans. [warmSearchKeys] builds them ahead (the
+/// planner: when the search box gets focus).
 library;
 
 import 'dart:convert';
@@ -77,11 +79,26 @@ List<SearchResult> poiSearch(
   return s.results();
 }
 
-/// [poiSearch] in slices of about [sliceMs]: first the missing table keys
-/// ([prepareSearchKeys]), then the key scan, yielding to the event loop
-/// between slices so the UI keeps drawing frames (the phone map: a scan over
-/// ~100–170 k keys per big table is tens of ms). Same results as
-/// [poiSearch]. Returns an empty list as soon as [cancelled] says so.
+/// Progress of [poiSearchSliced]: [done] of [total] programs (tables, then
+/// city lists) scanned; [results] ranks what was found so far (without the
+/// note matches, which come last).
+class SearchProgress {
+  final int done;
+  final int total;
+  final _Search _s;
+  const SearchProgress._(this.done, this.total, this._s);
+
+  /// The ranked results so far (computed on each call).
+  List<SearchResult> results() => _s.preview();
+}
+
+/// [poiSearch] in slices of about [sliceMs], yielding to the event loop
+/// between them (a zero-delay timer, not a frame) so the UI keeps drawing
+/// frames — the phone map: a scan over ~100–170 k keys per big table is tens
+/// of ms. One time budget covers both the missing table / city keys
+/// ([prepareSearchKeys]) and the scan, program by program, so [onProgress]
+/// reports each program as it finishes. Same results as [poiSearch]. Returns
+/// an empty list as soon as [cancelled] says so.
 Future<List<SearchResult>> poiSearchSliced(
   String query, {
   Map<PoiCategory, RefTable> tables = const {},
@@ -91,24 +108,76 @@ Future<List<SearchResult>> poiSearchSliced(
   int limit = PlannerTuning.searchMaxResults,
   int sliceMs = PlannerTuning.webWorkSliceMs,
   bool Function()? cancelled,
+  void Function(SearchProgress progress)? onProgress,
 }) async {
   bool stop() => cancelled?.call() ?? false;
   final s = _Search(query, tables, cities, notes, showRestricted, limit);
   if (s.scans) {
-    for (final e in tables.entries) {
-      await prepareSearchKeys(e.value, namedOnly: searchNamedOnly(e.key), sliceMs: sliceMs);
-      if (stop()) return const [];
+    final b = _Budget(sliceMs);
+    final nt = s.tables.length, total = nt + s.cities.length;
+    for (var p = 0; p < total; p++) {
+      // Nothing more can be added once the exact bucket is full: later
+      // programs need neither keys nor a scan.
+      if (!s.full()) {
+        if (p < nt) {
+          final e = s.tables[p], named = searchNamedOnly(e.key);
+          // A shared build a warm-up gave up on leaves no keys: build them.
+          do {
+            await _prepareKeys(e.value, named, b);
+            if (stop()) return const [];
+          } while (_keysFor(named)[e.value] == null);
+        } else {
+          await _prepareCityKeys(s.cities[p - nt].value, b);
+          if (stop()) return const [];
+        }
+        while (!s.run(b.timeUp, end: p + 1)) {
+          await b.pause();
+          if (stop()) return const [];
+        }
+      }
+      onProgress?.call(SearchProgress._(p + 1, total, s));
     }
   }
-  final sw = Stopwatch()..start();
-  final budgetUs = sliceMs * 1000;
-  bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
-  while (!s.run(timeUp)) {
-    await Future<void>.delayed(Duration.zero);
-    if (stop()) return const [];
-    sw.reset();
-  }
   return s.results();
+}
+
+/// Builds the search keys of [tables] and [cities] ahead of a search, one
+/// after another in slices of about [sliceMs] (shared with a search that
+/// starts meanwhile). Stops early when [cancelled] says so; a table half
+/// built then is finished by the next search.
+Future<void> warmSearchKeys({
+  Map<PoiCategory, RefTable> tables = const {},
+  Map<PoiCategory, List<City>> cities = const {},
+  int sliceMs = PlannerTuning.webWorkSliceMs,
+  bool Function()? cancelled,
+}) async {
+  final b = _Budget(sliceMs);
+  for (final e in tables.entries) {
+    if (cancelled?.call() ?? false) return;
+    await _prepareKeys(e.value, searchNamedOnly(e.key), b, cancelled: cancelled);
+  }
+  for (final list in cities.values) {
+    if (cancelled?.call() ?? false) return;
+    await _prepareCityKeys(list, b);
+  }
+}
+
+/// A time budget for sliced work: [timeUp] once about `sliceMs` passed since
+/// the last [pause]; [pause] yields to the event loop with a zero-delay
+/// timer (a browser task, not a wait for the next frame).
+class _Budget {
+  _Budget(int sliceMs) : _us = sliceMs * 1000 {
+    _sw.start();
+  }
+  final int _us;
+  final _sw = Stopwatch();
+
+  bool timeUp() => _sw.elapsedMicroseconds >= _us;
+
+  Future<void> pause() async {
+    await Future<void>.delayed(Duration.zero);
+    _sw.reset();
+  }
 }
 
 /// One search: coordinates / locator at once, then a resumable scan over the
@@ -162,7 +231,6 @@ class _Search {
 
   // Resume position of [run].
   var _ti = 0, _j = 0, _ci = 0, _cj = 0;
-  List<String>? _building; // city keys folded during this scan (not cached yet)
 
   int get cap => limit; // per bucket; merged and trimmed at the end
   bool full() => exact.length >= cap;
@@ -179,11 +247,14 @@ class _Search {
   bool hidden(PoiCategory c, HamRef row) =>
       !showRestricted && c == PoiCategory.playground && isRestrictedExtra(row.extra);
 
-  /// Scans until done (true) or [timeUp] — asked every 1024 keys — says stop.
-  bool run(bool Function()? timeUp) {
+  /// Scans programs (tables, then city lists) up to [end] (exclusive;
+  /// default all) until done (true) or [timeUp] — asked every 1024 keys —
+  /// says stop. Builds missing keys at once.
+  bool run(bool Function()? timeUp, {int? end}) {
     if (!scans) return true;
+    final stopAt = end ?? tables.length + cities.length;
     var n = 0;
-    for (; _ti < tables.length; _ti++, _j = 0) {
+    for (; _ti < tables.length && _ti < stopAt; _ti++, _j = 0) {
       final e = tables[_ti];
       final t = e.value;
       final sk = searchKeyIndex(t, namedOnly: searchNamedOnly(e.key));
@@ -211,20 +282,14 @@ class _Search {
         }
       }
     }
-    for (; _ci < cities.length; _ci++, _cj = 0) {
+    if (_ti < tables.length) return true; // stopped at [end]
+    for (; _ci < cities.length && tables.length + _ci < stopAt; _ci++, _cj = 0) {
       final e = cities[_ci];
       final list = e.value;
-      final cached = _cityKeys[list];
-      final building = cached == null ? (_building ??= []) : null;
+      final names = cityKeys(list);
       for (; _cj < list.length && !full(); _cj++) {
         if (timeUp != null && (++n & 1023) == 0 && timeUp()) return false;
-        final String name;
-        if (cached != null) {
-          name = cached[_cj];
-        } else {
-          if (building!.length == _cj) building.add(foldText(list[_cj].name));
-          name = building[_cj];
-        }
+        final name = names[_cj];
         final List<SearchResult> bucket;
         if (name == needle) {
           bucket = exact;
@@ -238,10 +303,14 @@ class _Search {
         final c = list[_cj];
         if (bucket.length < cap) bucket.add(poi(PoiHit.city(e.key, c, c.lat, c.lon)));
       }
-      if (building != null && building.length == list.length) _cityKeys[list] = building;
-      _building = null;
     }
     return true;
+  }
+
+  /// The ranked results found so far, without notes (for progress).
+  List<SearchResult> preview() {
+    final r = [...out, ...exact, ...refPrefix, ...namePrefix, ...nameSub];
+    return r.length > limit ? r.sublist(0, limit) : r;
   }
 
   /// Notes and the ranked merge; call after [run] returned true.
@@ -353,6 +422,25 @@ final _tableKeys = Expando<SearchKeyIndex>('plannerSearchKeys');
 final _namedKeys = Expando<SearchKeyIndex>('plannerSearchKeysNamed');
 final _cityKeys = Expando<List<String>>('plannerCityKeys');
 
+/// Folded names of a city list ([foldText]), built once per list object and
+/// cached (a new list — e.g. reloaded — gets new keys).
+List<String> cityKeys(List<City> list) =>
+    _cityKeys[list] ??= List<String>.generate(list.length, (i) => foldText(list[i].name), growable: false);
+
+/// [cityKeys] built in slices of [b]'s budget.
+Future<void> _prepareCityKeys(List<City> list, _Budget b) async {
+  if (_cityKeys[list] != null) return;
+  final keys = List<String>.filled(list.length, '');
+  for (var i = 0; i < list.length; i++) {
+    if ((i & 255) == 255 && b.timeUp()) {
+      await b.pause();
+      if (_cityKeys[list] != null) return; // built meanwhile (a sync search)
+    }
+    keys[i] = foldText(list[i].name);
+  }
+  _cityKeys[list] ??= keys;
+}
+
 Expando<SearchKeyIndex> _keysFor(bool namedOnly) => namedOnly ? _namedKeys : _tableKeys;
 
 /// Per-row search keys "ref<TAB>folded name" (lower case), built once per
@@ -378,20 +466,28 @@ final _preparingNamed = Expando<Future<void>>('plannerSearchKeysPrepNamed');
 /// responsive (SOTA's
 /// 170k keys are several hundred ms of work in a browser). Concurrent calls
 /// share one build.
-Future<void> prepareSearchKeys(RefTable t, {bool namedOnly = false, int sliceMs = PlannerTuning.webWorkSliceMs}) {
+Future<void> prepareSearchKeys(RefTable t, {bool namedOnly = false, int sliceMs = PlannerTuning.webWorkSliceMs}) =>
+    _prepareKeys(t, namedOnly, _Budget(sliceMs));
+
+/// [prepareSearchKeys] on budget [b]. A build already running for [t] is
+/// shared (whoever started it drives it). [cancelled]: give up between
+/// slices (nothing cached; a later call starts over).
+Future<void> _prepareKeys(RefTable t, bool namedOnly, _Budget b, {bool Function()? cancelled}) {
   final cache = _keysFor(namedOnly);
   if (cache[t] != null) return Future.value();
   final preparing = namedOnly ? _preparingNamed : _preparing;
   return preparing[t] ??= () async {
-    final b = _KeyBuilder(t, namedOnly);
-    final sw = Stopwatch()..start();
-    final budgetUs = sliceMs * 1000;
-    bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
-    while (!b.run(timeUp)) {
-      await Future<void>.delayed(Duration.zero);
-      sw.reset();
+    try {
+      final kb = _KeyBuilder(t, namedOnly);
+      while (!kb.run(b.timeUp)) {
+        await b.pause();
+        if (cache[t] != null) return; // built meanwhile (a synchronous search)
+        if (cancelled?.call() ?? false) return;
+      }
+      cache[t] ??= kb.index();
+    } finally {
+      preparing[t] = null;
     }
-    cache[t] ??= b.index();
   }();
 }
 

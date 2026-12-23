@@ -162,10 +162,19 @@ class MapLegend extends StatelessWidget {
 
 // ── Search ───────────────────────────────────────────────────────────────────
 
+/// Runs a search: reports each program as it is scanned ([onProgress]) and
+/// stops (returning anything) once [cancelled] says so.
+typedef PlannerSearchRunner = Future<List<SearchResult>> Function(String query,
+    {void Function(SearchProgress progress)? onProgress, bool Function()? cancelled});
+
 class PlannerSearchBox extends StatefulWidget {
   final bool dayMode;
-  final Future<List<SearchResult>> Function(String query) onSearch;
+  final PlannerSearchRunner onSearch;
   final ValueChanged<SearchResult> onPick;
+
+  /// The box got the keyboard: a search is likely (the planner builds the
+  /// search keys meanwhile).
+  final VoidCallback? onWarmUp;
 
   /// A query was submitted (the planner puts it in the address).
   final ValueChanged<String>? onQuery;
@@ -184,6 +193,7 @@ class PlannerSearchBox extends StatefulWidget {
       required this.dayMode,
       required this.onSearch,
       required this.onPick,
+      this.onWarmUp,
       this.onQuery,
       this.onCleared,
       this.onSelect,
@@ -198,14 +208,37 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
   final _focus = FocusNode(debugLabel: 'planner search');
   final _scroll = ScrollController();
   static const _rowHeight = 48.0;
+
+  /// Shortest interval between two progress refreshes while searching.
+  static const progressRefreshMs = 150;
   List<SearchResult>? _results;
   bool _busy = false;
+
+  /// The running search (a newer one, a pick or a clear cancels it).
+  int _gen = 0;
+
+  /// While [_busy]: programs scanned of all, and what was found so far.
+  int _done = 0, _total = 0;
+  List<SearchResult> _partial = const [];
+  final _sinceProgress = Stopwatch();
 
   /// The result selected with n / N (index into [_results]).
   int? _sel;
 
   @override
+  void initState() {
+    super.initState();
+    _focus.addListener(_onFocus);
+  }
+
+  void _onFocus() {
+    if (_focus.hasFocus) widget.onWarmUp?.call();
+  }
+
+  @override
   void dispose() {
+    _gen++;
+    _focus.removeListener(_onFocus);
     _text.dispose();
     _focus.dispose();
     _scroll.dispose();
@@ -256,13 +289,15 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
     widget.onPick(r[i]);
   }
 
-  /// Esc on the map: empties the box and the results.
+  /// Esc on the map: empties the box and the results (and stops a search).
   void clear() {
-    if (isClear) return;
+    if (isClear && !_busy) return;
+    _gen++;
     setState(() {
       _text.clear();
       _results = null;
       _sel = null;
+      _busy = false;
     });
     widget.onCleared?.call();
   }
@@ -279,16 +314,42 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
     return _run(q);
   }
 
+  /// Searches [q], cancelling a search still running. While it runs the box
+  /// shows "Searching… N of M programs" and the results found so far —
+  /// static text, refreshed at most every [progressRefreshMs]:
+  /// a spinner would redraw the whole map every frame and slow the search.
   Future<void> _run(String q) async {
-    if (_busy) return;
-    setState(() => _busy = true);
+    final gen = ++_gen;
+    bool stale() => !mounted || gen != _gen;
+    _sinceProgress
+      ..reset()
+      ..start();
+    setState(() {
+      _busy = true;
+      _done = 0;
+      _total = 0;
+      _partial = const [];
+      _results = null;
+      _sel = null;
+    });
+    void progress(SearchProgress p) {
+      if (stale()) return;
+      if (p.done < p.total && _sinceProgress.elapsedMilliseconds < progressRefreshMs) return;
+      _sinceProgress.reset();
+      setState(() {
+        _done = p.done;
+        _total = p.total;
+        _partial = p.results();
+      });
+    }
+
     final List<SearchResult> r;
     try {
-      r = await widget.onSearch(q);
+      r = await widget.onSearch(q, onProgress: progress, cancelled: stale);
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (!stale()) setState(() => _busy = false);
     }
-    if (!mounted) return;
+    if (stale()) return;
     if (r.length == 1) {
       widget.onPick(r.first);
       setState(() {
@@ -303,9 +364,21 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
     }
   }
 
+  void _pick(SearchResult r) {
+    _gen++; // a search still running stops
+    widget.onPick(r);
+    setState(() {
+      _busy = false;
+      _results = null;
+      _sel = null;
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(widget.dayMode);
+    // While searching: what was found so far (not selectable with n / N).
+    final shown = _busy ? _partial : _results;
     final results = _results;
     return Material(
       color: Colors.transparent,
@@ -322,14 +395,9 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
               style: TextStyle(color: p.textPrimary, fontSize: 14),
               decoration: InputDecoration(
                 hintText: 'Reference, name, lat lon or locator — Enter  ( / )',
-                prefixIcon: _busy
-                    ? Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: SizedBox.square(
-                            dimension: 16, child: CircularProgressIndicator(strokeWidth: 2, color: p.textDim)),
-                      )
-                    : Icon(Icons.search, color: p.textDim, size: 20),
-                suffixIcon: _text.text.isEmpty && results == null
+                // Static while searching (see [_run]).
+                prefixIcon: Icon(_busy ? Icons.hourglass_top : Icons.search, color: p.textDim, size: 20),
+                suffixIcon: _text.text.isEmpty && results == null && !_busy
                     ? null
                     : IconButton(
                         tooltip: 'Clear',
@@ -341,14 +409,23 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
               onSubmitted: _submit,
             ),
           ),
-          if (results != null)
+          if (_busy)
+            Container(
+              key: const ValueKey('planner_search_progress'),
+              color: p.sheetBg.withValues(alpha: 0.96),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              child: Text(
+                  _total == 0 ? 'Searching…' : 'Searching… $_done of $_total programs',
+                  style: TextStyle(color: p.textDim, fontSize: 12)),
+            ),
+          if (shown != null && (!_busy || shown.isNotEmpty))
             Container(
               constraints: const BoxConstraints(maxHeight: 340),
               decoration: BoxDecoration(
                 color: p.sheetBg.withValues(alpha: 0.96),
                 border: Border.all(color: p.border),
               ),
-              child: results.isEmpty
+              child: shown.isEmpty
                   ? Padding(
                       padding: const EdgeInsets.all(10),
                       child: Text('Nothing found in the enabled categories',
@@ -359,21 +436,15 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                       shrinkWrap: true,
                       itemExtent: _rowHeight,
                       padding: EdgeInsets.zero,
-                      itemCount: results.length,
+                      itemCount: shown.length,
                       itemBuilder: (_, i) {
-                        final r = results[i];
+                        final r = shown[i];
                         final color = r.hit != null ? p.poi(r.hit!.category) : p.textSecondary;
                         return Material(
                           key: ValueKey('search_result_$i'),
                           color: i == _sel ? p.rippleMuted.withValues(alpha: 0.22) : Colors.transparent,
                           child: InkWell(
-                          onTap: () {
-                            widget.onPick(r);
-                            setState(() {
-                              _results = null;
-                              _sel = null;
-                            });
-                          },
+                          onTap: () => _pick(r),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                             child: Row(children: [

@@ -252,4 +252,129 @@ void main() {
       expect([for (final r in hidden) r.hit!.ref!.ref], ['n1']);
     });
   });
+  group('sliced search (audit E1): same results, progress, cancel, warm-up, key cache', () {
+    final cities = [
+      const City(name: 'Kraków', country: 'PL', lat: 50.06, lon: 19.94),
+      const City(name: 'Turku', country: 'FI', lat: 60.45, lon: 22.27),
+      const City(name: 'Montreal', country: 'CA', lat: 45.5, lon: -73.6),
+      for (var i = 0; i < 700; i++) City(name: 'Mount Town $i', country: 'XX', lat: 10.0 + i / 100, lon: 20),
+    ];
+    // Big enough that sliceMs 0 yields many times (every 64 rows / 256 cities).
+    Map<PoiCategory, RefTable> tables() => {
+          PoiCategory.sota: _table([
+            for (var i = 0; i < 900; i++) ('SP/BZ-${i.toString().padLeft(3, '0')}', 'Mount Peak $i', 49.0 + i / 1000, 20),
+            ('SP/BZ-999', 'Turbacz', 49.54278, 20.11139),
+          ]),
+          PoiCategory.pota: _table([
+            for (var i = 0; i < 500; i++) ('PL-${i.toString().padLeft(4, '0')}', 'Park Mountain $i', 50, 19 + i / 1000),
+          ]),
+          PoiCategory.gia: _table([('SOI/PK-001', 'Kępa', 54.1, 18.7)]),
+        };
+    final notes = PoiUserData()
+      ..setNote(PoiCategory.sota, 'SP/BZ-010', 'mount parking here')
+      ..setNote(PoiCategory.cityLarge, poiPlaceId('Turku', 60.45, 22.27), 'ferry to mount');
+    const queries = ['Turbacz', 'SP/BZ-010', 'sp/bz', 'mount', 'park', 'kepa', 'turku', 'zzqqxx', '49.5, 20.1', 'JO90'];
+
+    List<String> sig(List<SearchResult> r) => [for (final x in r) '${x.kind}|${x.title}|${x.subtitle}|${x.lat}|${x.lon}'];
+
+    test('identical to the one-shot search, cold and warm, at any slice size', () async {
+      for (final q in queries) {
+        final expected = sig(poiSearch(q, tables: tables(), cities: {PoiCategory.cityLarge: [...cities]}, notes: notes));
+        for (final sliceMs in [0, 1, 1000]) {
+          // Fresh tables / city list: the key build runs inside the search.
+          final t = tables();
+          final c = {PoiCategory.cityLarge: [...cities]};
+          final cold = await poiSearchSliced(q, tables: t, cities: c, notes: notes, sliceMs: sliceMs);
+          expect(sig(cold), expected, reason: '"$q" cold, sliceMs $sliceMs');
+          final warm = await poiSearchSliced(q, tables: t, cities: c, notes: notes, sliceMs: sliceMs);
+          expect(sig(warm), expected, reason: '"$q" warm, sliceMs $sliceMs');
+        }
+      }
+    });
+
+    test('progress: one report per program, in order; the last one ranks what was found', () async {
+      final reports = <(int, int, int)>[];
+      List<SearchResult>? last;
+      final r = await poiSearchSliced('mount',
+          tables: tables(),
+          cities: {PoiCategory.cityLarge: [...cities]},
+          sliceMs: 0,
+          onProgress: (p) {
+            reports.add((p.done, p.total, p.results().length));
+            last = p.results();
+          });
+      expect([for (final x in reports) x.$1], [1, 2, 3, 4]);
+      expect(reports.every((x) => x.$2 == 4), isTrue);
+      expect([for (final x in reports) x.$3], orderedEquals([...reports.map((x) => x.$3)]..sort()),
+          reason: 'results only grow');
+      expect(sig(last!), sig(r), reason: 'no notes passed: the last preview is the result');
+      // A one-letter query scans nothing: no progress.
+      var calls = 0;
+      await poiSearchSliced('J', tables: tables(), onProgress: (_) => calls++);
+      expect(calls, 0);
+    });
+
+    test('cancelled: an empty answer, stops between slices', () async {
+      var asked = 0;
+      final r = await poiSearchSliced('mount',
+          tables: tables(), cities: {PoiCategory.cityLarge: [...cities]}, sliceMs: 0, cancelled: () => ++asked > 3);
+      expect(r, isEmpty);
+      expect(asked, 4);
+    });
+
+    test('warm-up builds every key list; a search meanwhile shares the build and agrees', () async {
+      final t = tables();
+      final c = {PoiCategory.cityLarge: [...cities]};
+      final warm = warmSearchKeys(tables: t, cities: c, sliceMs: 0);
+      final during = await poiSearchSliced('mount', tables: t, cities: c, sliceMs: 0);
+      await warm;
+      expect(sig(during), sig(poiSearch('mount', tables: tables(), cities: {PoiCategory.cityLarge: [...cities]})));
+      final cityList = c[PoiCategory.cityLarge]!;
+      expect(identical(cityKeys(cityList), cityKeys(cityList)), isTrue, reason: 'cached');
+      expect(cityKeys(cityList).length, cityList.length);
+      for (final e in t.entries) {
+        final k1 = searchKeyIndex(e.value, namedOnly: searchNamedOnly(e.key));
+        expect(k1.keys, hasLength(e.value.length));
+        expect(identical(k1, searchKeyIndex(e.value, namedOnly: searchNamedOnly(e.key))), isTrue);
+      }
+    });
+
+    test('a cancelled warm-up leaves no half keys; the next search builds them', () async {
+      final t = tables();
+      var n = 0;
+      await warmSearchKeys(tables: t, sliceMs: 0, cancelled: () => ++n > 2);
+      final r = await poiSearchSliced('turbacz', tables: t, sliceMs: 0);
+      expect(r.single.hit!.ref!.ref, 'SP/BZ-999');
+      expect(searchKeys(t[PoiCategory.sota]!), hasLength(901));
+    });
+
+    test('keys are per table / city list object: a replaced one is searched afresh', () async {
+      final a = _table([('AA-1', 'Alpha', 1, 1)]);
+      expect((await poiSearchSliced('alpha', tables: {PoiCategory.sota: a})).single.hit!.ref!.ref, 'AA-1');
+      final b = _table([('BB-1', 'Beta', 1, 1)]);
+      expect(await poiSearchSliced('alpha', tables: {PoiCategory.sota: b}), isEmpty);
+      expect((await poiSearchSliced('beta', tables: {PoiCategory.sota: b})).single.hit!.ref!.ref, 'BB-1');
+      final l1 = [const City(name: 'Gdańsk', country: 'PL', lat: 54.35, lon: 18.65)];
+      final l2 = [const City(name: 'Gdynia', country: 'PL', lat: 54.5, lon: 18.53)];
+      expect((await poiSearchSliced('gdansk', cities: {PoiCategory.cityLarge: l1})), hasLength(1));
+      expect(await poiSearchSliced('gdansk', cities: {PoiCategory.cityLarge: l2}), isEmpty);
+      expect(cityKeys(l2), ['gdynia']);
+    });
+
+    test('real tables: sliced (cold) = one-shot, several programs', () async {
+      final names = {PoiCategory.sota: 'sota', PoiCategory.pota: 'pota', PoiCategory.wwff: 'wwff', PoiCategory.gma: 'gma'};
+      final files = {for (final e in names.entries) e.key: File('assets/refs/${e.value}.tsv')};
+      if (files.values.any((f) => !f.existsSync())) return markTestSkipped('no bundled reference data');
+      final bytes = {for (final e in files.entries) e.key: e.value.readAsBytesSync()};
+      Map<PoiCategory, RefTable> fresh() => {for (final e in bytes.entries) e.key: RefTable.fromBytes(e.value)};
+      final oneShot = fresh();
+      final sliced = fresh();
+      for (final q in ['Turbacz', 'SP/TA-010', 'Mount', 'zzqqxx', 'park', 'SP-0']) {
+        final a = sig(poiSearch(q, tables: oneShot));
+        final b = sig(await poiSearchSliced(q, tables: sliced, sliceMs: 4));
+        expect(b, a, reason: q);
+        if (q != 'zzqqxx') expect(a, isNotEmpty, reason: q);
+      }
+    });
+  });
 }
