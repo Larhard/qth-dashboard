@@ -221,7 +221,7 @@ void main() {
 
     Future<Uint8List> render(PoiScenePicture pic) async {
       final rec = ui.PictureRecorder();
-      pic.paint(ui.Canvas(rec), view, labels: false);
+      pic.paint(ui.Canvas(rec), view);
       final img = await rec.endRecording().toImage(w, h);
       return (await img.toByteData(format: ui.ImageByteFormat.rawRgba))!.buffer.asUint8List();
     }

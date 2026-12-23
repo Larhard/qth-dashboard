@@ -135,10 +135,19 @@ abstract final class MapTuning {
   /// …reaching this far (px) beyond the dot's radius at each end.
   static const double avoidedStrikeOverhangPx = 2;
 
-  /// Single POIs get a text tag (reference / name) from this zoom up…
+  /// Single POIs get a text tag (reference / name) from this zoom up, each
+  /// one only where it has room: it may not overlap another tag or any dot
+  /// (see poi_label_placement.dart).
   static const double poiLabelMinZoom = 10;
-  /// …but only while no more than this many single points are on screen.
-  static const int poiMaxLabels = 150;
+  /// Free space (px) kept between a tag and other tags / dots.
+  static const double poiLabelGapPx = 2;
+  /// Tags are placed at zoom steps of [poiPictureZoomStep]; a placement is
+  /// kept while the zoom stays within half a step plus this much of its
+  /// step, so a pinch hovering on a step boundary doesn't strobe them.
+  static const double poiLabelZoomHysteresis = 0.06;
+  /// Safety cap on placed tags per scene (tags fill the free room long
+  /// before this on real data; it only bounds text layout work).
+  static const int poiMaxLabels = 1500;
   /// POI tags get a dark outline (halo) this wide (px) so they stay readable
   /// on light online tiles (OSM / OpenTopoMap) as well as on the dark basemap.
   static const double poiLabelHaloPx = 3;

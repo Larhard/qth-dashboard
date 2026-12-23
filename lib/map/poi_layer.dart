@@ -13,8 +13,10 @@
 /// `ui.Picture` ([PoiScenePicture]) in pixel coordinates at the recording zoom;
 /// each frame only translates / scales that picture (per world copy), like the
 /// basemap. It is re-recorded when the scene, day/night, or the zoom bucket
-/// ([MapTuning.poiPictureZoomStep]) changes. Labels are a second picture,
-/// recorded lazily when they are shown.
+/// ([MapTuning.poiPictureZoomStep]) changes. Labels (tags) are a second
+/// picture ([PoiLabelPicture]): each tag is shown only where it has room,
+/// placed deterministically at a quantized zoom ([placePoiLabels]), so pans
+/// and pinches don't make them blink.
 library;
 
 import 'dart:collection';
@@ -33,6 +35,7 @@ import '../refdata/poi_cluster.dart';
 import '../theme/palette.dart';
 import 'map_projection.dart';
 import 'poi_activation.dart';
+import 'poi_label_placement.dart';
 import 'poi_source.dart';
 
 /// What a tap on the POI layer found.
@@ -283,8 +286,7 @@ void drawFavouriteStar(Canvas canvas, Offset dot, Paint fill, Paint rim, [Path? 
 /// items are unwrapped to the world copy nearest the scene centre, so the
 /// recorded coordinates stay small (float precision at zoom 18). A frame draws
 /// the picture under translate + scale for each visible world copy. Labels
-/// (shown only from [MapTuning.poiLabelMinZoom] with few singles on screen)
-/// are a second picture, recorded on demand ([ensureLabels]).
+/// are a separate [PoiLabelPicture].
 class PoiScenePicture {
   final PoiScene scene;
   final bool day;
@@ -305,13 +307,10 @@ class PoiScenePicture {
   /// Number of single points in the scene.
   final int singles;
 
-  ui.Picture? _labels;
-  MapViewport? _labelArea;
-  double _labelMinX = 0, _labelMaxX = -1;
   bool _disposed = false;
 
-  /// Recordings made (dots / labels) — for tests and benchmarks.
-  static int debugDotRecords = 0, debugLabelRecords = 0;
+  /// Dot recordings made — for tests and benchmarks.
+  static int debugDotRecords = 0;
 
   /// Time spent recording dots (µs, total and the longest one) and the items
   /// of the last recording — benchmarks.
@@ -326,8 +325,6 @@ class PoiScenePicture {
   /// True when this picture still draws [scene] correctly at [zoom].
   bool serves(PoiScene scene, double zoom, bool day, bool halo) =>
       identical(scene, this.scene) && day == this.day && halo == this.halo && bucketOf(zoom) == zoomBucket;
-
-  ui.Picture? get labels => _labels;
 
   /// [record] with a private count-text cache (tests: batched vs per item).
   @visibleForTesting
@@ -493,88 +490,33 @@ class PoiScenePicture {
     return out;
   }
 
-  /// Single points of the scene visible in [view] ([height] px tall), counted
-  /// up to [limit] + 1.
-  int visibleSingles(MapViewport view, double height, int limit) {
-    final w = view.worldWidth;
-    var k = 0;
-    for (var i = 0; i < scene.length; i++) {
-      if (scene.count[i] != 1) continue;
-      final sy = (scene.y[i] - view.y0) * w;
-      if (sy < 0 || sy > height) continue;
-      final (k0, k1) = view.copiesFor(ux[i], ux[i]);
-      if (k0 > k1) continue;
-      if (++k > limit) break;
-    }
-    return k;
-  }
-
-  /// Records the labels picture if it doesn't cover [view] yet. All singles of
-  /// the scene when they are few; else only those near [view] (re-recorded
-  /// when the view leaves that area).
-  void ensureLabels(MapViewport view, _LabelCache cache, ({TextStyle fill, TextStyle halo}) styles) {
-    final area = _labelArea;
-    if (_labels != null && area != null && area.contains(view)) return;
-    debugLabelRecords++;
-    _labels?.dispose();
-    final all = singles <= MapTuning.poiMaxLabels * 4;
-    final cover = all ? scene.area : view.padded(MapTuning.poiQueryPadFraction);
-    final rec = ui.PictureRecorder();
-    final canvas = Canvas(rec);
-    final w = scale;
-    var lo = double.infinity, hi = double.negativeInfinity;
-    for (var i = 0; i < scene.length; i++) {
-      if (scene.count[i] != 1) continue;
-      final u = ux[i], y = scene.y[i];
-      if (!all) {
-        if (y < cover.y0 || y > cover.y1) continue;
-        final (k0, k1) = cover.copiesFor(u, u);
-        if (k0 > k1) continue;
-      }
-      final src = scene.sources[scene.sourceIx[i]];
-      final row = scene.index[i];
-      final (h, tp) = cache.get((src, row), () => src.label(row), styles, halo: halo);
-      final at = Offset((u - ox) * w + MapTuning.poiDotRadiusPx + 3, (y - oy) * w - tp.height / 2);
-      h?.paint(canvas, at);
-      tp.paint(canvas, at);
-      if (u < lo) lo = u;
-      final right = u + (MapTuning.poiDotRadiusPx + 3 + tp.width + MapTuning.poiLabelHaloPx) * 1.2 / w;
-      if (right > hi) hi = right;
-    }
-    _labels = rec.endRecording();
-    _labelArea = cover;
-    _labelMinX = lo;
-    _labelMaxX = hi;
-  }
-
-  /// Draws [pic] for every world copy of the unit x range [minX, maxX] in [view].
-  void _drawCopies(Canvas canvas, MapViewport view, ui.Picture pic, double minX, double maxX) {
-    if (minX > maxX) return;
-    final w = view.worldWidth;
-    final (k0, k1) = view.copiesFor(minX, maxX);
-    for (var k = k0; k <= k1; k++) {
-      canvas.save();
-      // Offsets in double precision before the float transform.
-      canvas.translate((ox + k - view.x0) * w, (oy - view.y0) * w);
-      canvas.scale(w / scale);
-      canvas.drawPicture(pic);
-      canvas.restore();
-    }
-  }
-
-  void paint(Canvas canvas, MapViewport view, {required bool labels}) {
+  void paint(Canvas canvas, MapViewport view) {
     if (_disposed) return;
-    _drawCopies(canvas, view, dots, minX, maxX);
-    final l = _labels;
-    if (labels && l != null) _drawCopies(canvas, view, l, _labelMinX, _labelMaxX);
+    _drawPictureCopies(canvas, view, dots, ox, oy, scale, minX, maxX);
   }
 
   void dispose() {
     if (_disposed) return;
     _disposed = true;
     dots.dispose();
-    _labels?.dispose();
-    _labels = null;
+  }
+}
+
+/// Draws [pic] (recorded at world width [scale] relative to the unit point
+/// ([ox], [oy])) for every world copy of the unit x range [minX, maxX] in
+/// [view].
+void _drawPictureCopies(
+    Canvas canvas, MapViewport view, ui.Picture pic, double ox, double oy, double scale, double minX, double maxX) {
+  if (minX > maxX) return;
+  final w = view.worldWidth;
+  final (k0, k1) = view.copiesFor(minX, maxX);
+  for (var k = k0; k <= k1; k++) {
+    canvas.save();
+    // Offsets in double precision before the float transform.
+    canvas.translate((ox + k - view.x0) * w, (oy - view.y0) * w);
+    canvas.scale(w / scale);
+    canvas.drawPicture(pic);
+    canvas.restore();
   }
 }
 
@@ -616,7 +558,7 @@ class _PoiLayerState extends State<PoiLayer> {
   PoiScene? _scene;
   List<Object> _sceneKey = const [];
   PoiScenePicture? _pic;
-  final _labels = _LabelCache(1024);
+  final _labels = PoiLabeler();
   ({TextStyle fill, TextStyle halo})? _labelStyles;
   final _counts = _TextCache(2048);
   bool? _cachesDay;
@@ -632,7 +574,7 @@ class _PoiLayerState extends State<PoiLayer> {
   void dispose() {
     _pic?.dispose();
     _pic = null;
-    _labels.clear();
+    _labels.dispose();
     _counts.clear();
     super.dispose();
   }
@@ -706,6 +648,7 @@ class _PoiLayerState extends State<PoiLayer> {
     if (scene.length == 0) {
       _pic?.dispose();
       _pic = null;
+      _labels.reset();
       return const SizedBox.shrink();
     }
     var pic = _pic;
@@ -713,15 +656,17 @@ class _PoiLayerState extends State<PoiLayer> {
       pic?.dispose();
       pic = _pic = PoiScenePicture.record(scene, camera.zoom, ww, pal, _counts, halo: widget.labelHalo);
     }
-    final showLabels = camera.zoom >= MapTuning.poiLabelMinZoom &&
-        pic.singles > 0 &&
-        pic.visibleSingles(view, camera.size.height, MapTuning.poiMaxLabels) <= MapTuning.poiMaxLabels;
-    if (showLabels) pic.ensureLabels(view, _labels, _labelStyles!);
+    PoiLabelPicture? labels;
+    if (camera.zoom >= MapTuning.poiLabelMinZoom && pic.singles > 0) {
+      labels = _labels.update(scene, camera.zoom, ww, _labelStyles!, halo: widget.labelHalo);
+    } else {
+      _labels.reset();
+    }
     return MobileLayerTransformer(
       child: CustomPaint(
         size: camera.size,
         willChange: true,
-        painter: _PoiPainter(pic, pic.labels, view, showLabels),
+        painter: _PoiPainter(pic, labels, view),
       ),
     );
   }
@@ -784,10 +729,10 @@ class _TextCache {
 /// layout). The label text is only computed on a miss.
 class _LabelCache {
   final int cap;
-  final _map = LinkedHashMap<Object, (TextPainter?, TextPainter)>();
+  final _map = LinkedHashMap<int, (TextPainter?, TextPainter)>();
   _LabelCache(this.cap);
 
-  (TextPainter?, TextPainter) get(Object key, String Function() text, ({TextStyle fill, TextStyle halo}) styles,
+  (TextPainter?, TextPainter) get(int key, String Function() text, ({TextStyle fill, TextStyle halo}) styles,
       {required bool halo}) {
     final hit = _map.remove(key);
     if (hit != null && (hit.$1 != null || !halo)) return _map[key] = hit;
@@ -815,20 +760,231 @@ class _LabelCache {
 
 class _PoiPainter extends CustomPainter {
   final PoiScenePicture pic;
-  final ui.Picture? labels;
+  final PoiLabelPicture? labels;
   final MapViewport view;
-  final bool showLabels;
 
-  _PoiPainter(this.pic, this.labels, this.view, this.showLabels);
+  _PoiPainter(this.pic, this.labels, this.view);
 
   @override
   void paint(Canvas canvas, Size size) {
     canvas.clipRect(Offset.zero & size);
-    pic.paint(canvas, view, labels: showLabels);
+    pic.paint(canvas, view);
+    labels?.paint(canvas, view);
   }
 
   @override
   bool shouldRepaint(_PoiPainter old) =>
-      !identical(old.pic, pic) || !identical(old.labels, labels) || old.showLabels != showLabels ||
+      !identical(old.pic, pic) || !identical(old.labels, labels) ||
       old.view.x0 != view.x0 || old.view.y0 != view.y0 || old.view.worldWidth != view.worldWidth;
+}
+
+/// The recorded tags of one placement: [placePoiLabels] over one [scene] at
+/// one placement zoom step, in pixels at world width [scale] relative to the
+/// unit point ([ox], [oy]). Frames only translate / scale it.
+class PoiLabelPicture {
+  final PoiScene scene;
+  final int zoomStep;
+  final bool halo;
+  final ({TextStyle fill, TextStyle halo}) styles;
+  final double scale, ox, oy;
+
+  /// Unit x extent of the tags.
+  final double minX, maxX;
+  final ui.Picture picture;
+
+  /// [poiLabelKey]s of the shown tags, in placement order — tests.
+  final List<int> shownKeys;
+
+  /// Shown tags' boxes in pixels at [scale] (x0, y0, x1, y1 each, parallel to
+  /// [shownKeys], halo included) — tests.
+  final Float64List boxes;
+
+  bool _disposed = false;
+
+  PoiLabelPicture._(this.scene, this.zoomStep, this.halo, this.styles, this.scale, this.ox, this.oy, this.minX,
+      this.maxX, this.picture, this.shownKeys, this.boxes);
+
+  void paint(Canvas canvas, MapViewport view) {
+    if (_disposed) return;
+    _drawPictureCopies(canvas, view, picture, ox, oy, scale, minX, maxX);
+  }
+
+  void dispose() {
+    if (_disposed) return;
+    _disposed = true;
+    picture.dispose();
+  }
+}
+
+/// Places and records POI tags for [PoiLayer] (see poi_label_placement.dart):
+/// re-placed only when the scene, the placement zoom step (with hysteresis),
+/// the halo or the styles change — never per frame, never on a pan inside
+/// the scene. Keeps the hysteresis memory (the shown tags) between
+/// placements, and caches tag widths and laid-out text.
+class PoiLabeler {
+  final _texts = _LabelCache(2048);
+  final _charW = HashMap<int, double>();
+  final _widths = HashMap<int, double>();
+  double? _textH;
+  ({TextStyle fill, TextStyle halo})? _measured;
+  Map<int, int> _since = const {};
+  int _gen = 0;
+  PoiLabelPicture? _current;
+
+  /// Placements made and their time (µs, total / longest; recording the
+  /// picture included) and the candidates of the last one — tests, benchmarks.
+  static int debugPlacements = 0, debugPlaceMicros = 0, debugPlaceMaxMicros = 0, debugLastCandidates = 0;
+
+  /// The tags last returned by any [update] — tests.
+  static PoiLabelPicture? debugLastPicture;
+
+  PoiLabelPicture? get current => _current;
+
+  /// The tags for [scene] at [zoom] (camera world width [worldWidth]).
+  PoiLabelPicture update(PoiScene scene, double zoom, double worldWidth, ({TextStyle fill, TextStyle halo}) styles,
+      {required bool halo}) {
+    final cur = _current;
+    final step = poiLabelZoomStep(zoom, cur?.zoomStep);
+    if (cur != null &&
+        identical(cur.scene, scene) &&
+        cur.zoomStep == step &&
+        cur.halo == halo &&
+        identical(cur.styles, styles)) {
+      return debugLastPicture = cur;
+    }
+    debugPlacements++;
+    final sw = Stopwatch()..start();
+    if (!identical(_measured, styles)) {
+      _charW.clear();
+      _widths.clear();
+      _textH = null;
+      _measured = styles;
+    }
+    final w = worldWidth * math.pow(2, step * MapTuning.poiPictureZoomStep - zoom);
+    final area = scene.area;
+    final ox = area.x0, oy = area.y0, cx = (area.x0 + area.x1) / 2;
+    final n = scene.length;
+    final x = Float64List(n), y = Float64List(n), r = Float64List(n);
+    var singles = 0;
+    for (var i = 0; i < n; i++) {
+      final sx = scene.x[i];
+      x[i] = (sx + (cx - sx).roundToDouble() - ox) * w;
+      y[i] = (scene.y[i] - oy) * w;
+      final cnt = scene.count[i];
+      r[i] = PoiScene.radiusPx(cnt) + (scene.mark[i] != 0 ? MapTuning.activatedRingStrokePx : 0.5);
+      if (cnt == 1) singles++;
+    }
+    // Singles with a non-empty tag (most playgrounds have no name).
+    final cand = Int32List(singles), width = Float64List(singles), fav = Uint8List(singles);
+    final keys = List<int>.filled(singles, 0);
+    var c = 0;
+    for (var i = 0; i < n; i++) {
+      if (scene.count[i] != 1) continue;
+      final src = scene.sources[scene.sourceIx[i]];
+      final key = poiLabelKey(src.category.index, src.rootIndex(scene.index[i]));
+      final wd = _widths[key] ??= _measure(src.label(scene.index[i]), styles.fill);
+      if (wd <= 0) continue;
+      cand[c] = i;
+      keys[c] = key;
+      fav[c] = scene.fav[i] == PoiScene.ratingFavourite ? 1 : 0;
+      width[c] = wd;
+      c++;
+    }
+    if (_widths.length > 65536) _widths.clear();
+    const offsetX = MapTuning.poiDotRadiusPx + 3;
+    final placed = placePoiLabels(
+        PoiLabelProblem(
+          x: x,
+          y: y,
+          r: r,
+          candidates: Int32List.sublistView(cand, 0, c),
+          width: Float64List.sublistView(width, 0, c),
+          keys: keys.sublist(0, c),
+          favourite: Uint8List.sublistView(fav, 0, c),
+          height: _textH ?? _measureHeight(styles.fill),
+          offsetX: offsetX,
+          minX: 0,
+          minY: 0,
+          maxX: (area.x1 - area.x0) * w,
+          maxY: (area.y1 - area.y0) * w,
+        ),
+        previous: _since,
+        generation: _gen++);
+    _since = placed.since;
+
+    final rec = ui.PictureRecorder();
+    final canvas = Canvas(rec);
+    var lo = double.infinity, hi = double.negativeInfinity;
+    final shownKeys = <int>[];
+    final boxes = Float64List(placed.shown.length * 4);
+    const hp = MapTuning.poiLabelHaloPx / 2;
+    for (final k in placed.shown) {
+      final i = cand[k];
+      final src = scene.sources[scene.sourceIx[i]];
+      final row = scene.index[i];
+      final (h, tp) = _texts.get(keys[k], () => src.label(row), styles, halo: halo);
+      final at = Offset(x[i] + offsetX, y[i] - tp.height / 2);
+      h?.paint(canvas, at);
+      tp.paint(canvas, at);
+      final b = shownKeys.length * 4;
+      boxes[b] = at.dx - hp;
+      boxes[b + 1] = at.dy - hp;
+      boxes[b + 2] = at.dx + tp.width + hp;
+      boxes[b + 3] = at.dy + tp.height + hp;
+      shownKeys.add(keys[k]);
+      // ×1.2: the picture is scaled by up to ±13 % within its zoom band.
+      final u0 = ox + x[i] / w, u1 = u0 + (offsetX + tp.width + hp) * 1.2 / w;
+      if (u0 < lo) lo = u0;
+      if (u1 > hi) hi = u1;
+    }
+    cur?.dispose();
+    final out = _current = PoiLabelPicture._(scene, step, halo, styles, w, ox, oy, lo, hi, rec.endRecording(),
+        shownKeys, boxes);
+    final us = sw.elapsedMicroseconds;
+    debugPlaceMicros += us;
+    if (us > debugPlaceMaxMicros) debugPlaceMaxMicros = us;
+    debugLastCandidates = c;
+    return debugLastPicture = out;
+  }
+
+  /// Width (px) of [text] in [style]: the sum of per-character advances
+  /// (each character measured once), +1 px for rounding / kerning; 0 for no
+  /// text (no tag).
+  double _measure(String text, TextStyle style) {
+    if (text.trim().isEmpty) return 0;
+    var sum = 1.0;
+    for (final rune in text.runes) {
+      sum += _charW[rune] ??= () {
+        final tp = TextPainter(
+            text: TextSpan(text: String.fromCharCode(rune), style: style), textDirection: TextDirection.ltr)
+          ..layout();
+        final cw = tp.width;
+        tp.dispose();
+        return cw;
+      }();
+    }
+    return sum;
+  }
+
+  double _measureHeight(TextStyle style) {
+    final tp = TextPainter(text: TextSpan(text: 'Ag', style: style), textDirection: TextDirection.ltr)..layout();
+    final h = _textH = tp.height;
+    tp.dispose();
+    return h;
+  }
+
+  /// Drops the tags and the hysteresis memory (labels hidden).
+  void reset() {
+    _current?.dispose();
+    _current = null;
+    _since = const {};
+  }
+
+  /// [reset] and drop the text caches (day / night switch).
+  void clear() {
+    reset();
+    _texts.clear();
+  }
+
+  void dispose() => clear();
 }
