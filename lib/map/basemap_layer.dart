@@ -24,7 +24,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show AssetBundle, rootBundle;
+import '../services/data_assets.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart' show MapCamera, MobileLayerTransformer;
 
@@ -58,7 +58,7 @@ class BasemapStore extends ChangeNotifier {
   final _loaded = <String, Basemap>{};
   Basemap? _merged;
 
-  AssetBundle get _assets => _bundle ?? rootBundle;
+  AssetBundle get _assets => _bundle ?? dataBundle;
 
   /// Decode time per file (µs; on the web the wall time of the time-sliced
   /// decode) — benchmarks.

@@ -753,6 +753,24 @@ abstract final class DrivingTuning {
 /// Storage (S22, `lib/services/web_table_cache*.dart`), so a reload restores
 /// SOTA / POTA / playgrounds from a binary index instead of re-parsing the
 /// TSV. Phone: not used (tables parse in a background isolate).
+/// Web planner: big data assets kept in Cache Storage by SHA-256
+/// (lib/services/data_assets_web.dart).
+abstract final class DataAssetTuning {
+  /// Cache Storage name. Bump the suffix to drop every stored file (older
+  /// names are deleted by the next prune).
+  static const String cacheName = 'qth-data-v1';
+
+  /// Prefix shared by all [cacheName] versions.
+  static const String cacheNamePrefix = 'qth-data-';
+
+  /// Path (relative to the page) under which entries are keyed.
+  static const String keyPath = 'qth-data/';
+
+  /// After the first file is stored in a visit, entries of other builds are
+  /// pruned this much later (off the load's critical path).
+  static const Duration pruneDelay = Duration(seconds: 10);
+}
+
 abstract final class TableCacheTuning {
   /// Cache Storage name. Bump the suffix to drop every stored table (old
   /// names are deleted on the next write); a change of the binary layout is

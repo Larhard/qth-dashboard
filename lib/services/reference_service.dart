@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
+import 'data_assets.dart';
 import 'package:get_storage/get_storage.dart';
 
 import '../config/tuning.dart';
@@ -288,7 +289,10 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   Future<RefTable> _webTable(PoiCategory c, Uint8List bytes) async {
     final cache = _tableCache;
     final sw = Stopwatch()..start();
-    final key = cache == null ? null : await cache.keyFor(c.id, bytes);
+    // Web: the build's SHA of the file (offline_manifest.json) when known,
+    // so no hashing of the bytes; else their content hash.
+    final sha = cache == null ? null : await dataAssetSha('assets/refs/${c.id}.tsv');
+    final key = cache == null ? null : (sha != null ? refTableCacheKey(c.id, sha) : await cache.keyFor(c.id, bytes));
     final tKey = sw.elapsedMilliseconds;
     if (key != null) {
       final bin = await cache!.read(key);
@@ -319,7 +323,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
 
   Future<Uint8List> _bundledBytes(PoiCategory c) async {
     bundledAssetReads++;
-    final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
+    final bd = await dataBundle.load('assets/refs/${c.id}.tsv');
     return bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
   }
 

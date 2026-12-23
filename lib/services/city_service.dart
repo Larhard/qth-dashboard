@@ -1,9 +1,9 @@
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:get_storage/get_storage.dart';
 import '../config/tuning.dart';
+import 'data_assets.dart';
 import '../models/city.dart';
 import '../utils/geo_utils.dart';
 
@@ -224,7 +224,7 @@ class CityService {
   /// [PlannerTuning.webWorkSliceMs] on the event loop ([parseCityBytesSliced]),
   /// identical result.
   static Future<Map<int, List<City>>> _parse(String asset) async {
-    final bd = await rootBundle.load(asset);
+    final bd = await dataBundle.load(asset);
     final bytes = Uint8List.sublistView(bd);
     parseCount++;
     if (parseSliced) return parseCityBytesSliced(bytes);

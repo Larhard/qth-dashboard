@@ -19,11 +19,11 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart' show rootBundle;
 import 'package:get_storage/get_storage.dart';
 import 'package:http/http.dart' as http;
 
 import '../config/tuning.dart';
+import 'data_assets.dart';
 import '../map/activation_zone.dart';
 import '../map/park_boundary.dart';
 import '../models/poi_category.dart';
@@ -323,7 +323,7 @@ ParkMatch? _parse(_ParseArgs a) =>
 /// web: the same asset URL), or null when missing.
 Future<Uint8List?> bundleZoneBytes(String name) async {
   try {
-    final bd = await rootBundle.load('assets/zones/$name');
+    final bd = await dataBundle.load('assets/zones/$name');
     return bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
   } catch (_) {
     return null;
