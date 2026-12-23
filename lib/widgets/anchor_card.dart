@@ -27,6 +27,26 @@ class AnchorCard extends StatelessWidget {
         AnchorAlarmLevel.idle => pal.pick(kDPort, kN2),
       };
 
+  /// The card's status line: the real cause(s), and "MUTED — …" while a muted
+  /// cause is still active.
+  static String statusLabel(AnchorService svc) {
+    String name(String c) => switch (c) {
+          'DRAG' => svc.dragLevel >= 2 ? 'OUTSIDE RADIUS' : 'DRAG',
+          'GPS' => 'GPS LOST ${svc.gpsLossSeconds}s',
+          'BATTERY' => 'BATTERY ${svc.batteryPct}%',
+          _ => c,
+        };
+    final ringing = svc.causeNames();
+    if (svc.level != AnchorAlarmLevel.idle) {
+      if (ringing.isEmpty) return svc.level == AnchorAlarmLevel.alarm ? 'ALARM (LATCHED)' : 'WARNING';
+      return ringing.map(name).join(' · ');
+    }
+    final muted = svc.causeNames(muted: true);
+    if (muted.isNotEmpty) return 'MUTED — ${muted.map(name).join(' · ')}';
+    if (svc.gpsLost) return 'GPS lost ${svc.gpsLossSeconds}s';
+    return 'RIDING';
+  }
+
   @override
   Widget build(BuildContext context) {
     final pal = Palette.of(dayMode);
@@ -35,24 +55,16 @@ class AnchorCard extends StatelessWidget {
     final brg = svc.bearingDeg ?? 0.0;
     final r = svc.radiusM;
     final lvl = svc.level;
-    final color = levelColor(pal, lvl);
+    // "Muted and outside" must not look safe: alarm colour while a muted cause
+    // is still active.
+    final color = svc.isMuted ? pal.emergency : levelColor(pal, lvl);
     final frac = (dist / r).clamp(0.0, 1.2);
 
     final arrowSz = portrait ? 50.0 : 38.0;
     final distFont = portrait ? 20.0 : 16.0;
     final labelFont = portrait ? 11.0 : 10.0;
 
-    // Status label
-    final String status;
-    if (svc.gpsLost) {
-      status = 'GPS lost ${svc.gpsLossSeconds}s';
-    } else {
-      status = switch (lvl) {
-        AnchorAlarmLevel.alarm => 'OUTSIDE RADIUS',
-        AnchorAlarmLevel.warning => 'WARNING',
-        AnchorAlarmLevel.idle => 'RIDING',
-      };
-    }
+    final status = statusLabel(svc);
 
     return Padding(
       padding: EdgeInsets.all(portrait ? 3 : 2),
@@ -84,9 +96,15 @@ class AnchorCard extends StatelessWidget {
               Row(children: [
                 Icon(Icons.anchor, size: labelFont + 2, color: color),
                 const SizedBox(width: 4),
-                Text(status, style: TextStyle(
-                    fontSize: labelFont, color: color,
-                    fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                Flexible(
+                  child: Text(status,
+                      key: const ValueKey('anchorCardStatus'),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: labelFont, color: color,
+                          fontWeight: FontWeight.w700, letterSpacing: 1.2)),
+                ),
               ]),
               Row(children: [
                 Text('${dist.round()} m',
@@ -97,8 +115,20 @@ class AnchorCard extends StatelessWidget {
                     style: TextStyle(fontSize: distFont * 0.8, color: color.withValues(alpha: 0.7),
                         fontFeatures: const [FontFeature.tabularFigures()])),
               ]),
-              Text('radius ${r.round()} m · warn ${svc.warningRadiusM.round()} m',
-                  style: TextStyle(fontSize: labelFont, color: color.withValues(alpha: 0.65))),
+              // Persistent warning when the alarm cannot notify from the
+              // background (it replaces the radius line to keep the height).
+              if (svc.notificationsOff)
+                Text('Alarm notifications are off',
+                    key: const ValueKey('anchorCardNotifOff'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: labelFont, color: pal.emergency,
+                        fontWeight: FontWeight.w700))
+              else
+                Text('radius ${r.round()} m · warn ${svc.warningRadiusM.round()} m',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: labelFont, color: color.withValues(alpha: 0.65))),
             ],
           )),
           // Muted indicator (alarm is acknowledged but anchor still deployed).

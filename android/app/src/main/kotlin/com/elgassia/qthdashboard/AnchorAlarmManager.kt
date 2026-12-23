@@ -43,7 +43,7 @@ import kotlin.math.roundToInt
  *   Alarm   — continuous looping siren: two tones a tritone (√2) apart sweeping
  *             400→1200 Hz, hard-clipped.  Maximally dissonant and harsh.
  */
-class AnchorAlarmManager private constructor(private val appCtx: Context) {
+class AnchorAlarmManager private constructor(private val appCtx: Context) : AnchorController.Hardware {
 
     companion object {
         @Volatile private var instance: AnchorAlarmManager? = null
@@ -55,12 +55,23 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) {
 
     private enum class Mode { NONE, WARNING, ALARM, TEST }
 
-    private var mode = Mode.NONE
+    private var cur = Mode.NONE
     private val handler = Handler(Looper.getMainLooper())
     private val A = Tuning.Audio
     private val sampleRate = A.SAMPLE_RATE
 
-    val isTesting: Boolean get() = mode == Mode.TEST
+    val isTesting: Boolean get() = cur == Mode.TEST
+
+    override val mode: AnchorController.HwMode
+        get() = when (cur) {
+            Mode.NONE -> AnchorController.HwMode.NONE
+            Mode.WARNING -> AnchorController.HwMode.WARNING
+            Mode.ALARM -> AnchorController.HwMode.ALARM
+            Mode.TEST -> AnchorController.HwMode.TEST
+        }
+
+    // STREAM_ALARM volume before the alarm forced it to max (null = not forced).
+    private var savedAlarmVolume: Int? = null
 
     // ── Audio ─────────────────────────────────────────────────────────────────
     private val audioManager by lazy { appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -92,7 +103,7 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) {
     private var torchOn = false
     private val flashRunnable = object : Runnable {
         override fun run() {
-            if (mode != Mode.ALARM) return
+            if (cur != Mode.ALARM) return
             torchOn = !torchOn
             setTorch(torchOn)
             handler.postDelayed(this, if (torchOn) 300L else 500L)
@@ -105,7 +116,7 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) {
     // ── Warning periodics ─────────────────────────────────────────────────────
     private val warningRunnable = object : Runnable {
         override fun run() {
-            if (mode != Mode.WARNING) return
+            if (cur != Mode.WARNING) return
             vibrateShort()
             playOnce(warningBuffer())
             handler.postDelayed(this, A.WARNING_PING_INTERVAL_MS) // one gentle ping every 8 s
@@ -116,44 +127,62 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) {
     // Public API
     // ─────────────────────────────────────────────────────────────────────────
 
-    fun startWarning() {
-        if (mode == Mode.WARNING) return
+    override fun startWarning() {
+        if (cur == Mode.WARNING) return
         stop()
-        mode = Mode.WARNING
+        cur = Mode.WARNING
         acquireWakeLock()
         handler.post(warningRunnable) // fires immediately, then every 8 s
     }
 
-    fun startAlarm() {
-        if (mode == Mode.ALARM) return
+    override fun startAlarm() {
+        if (cur == Mode.ALARM) return
         stop()
-        mode = Mode.ALARM
+        cur = Mode.ALARM
         acquireWakeLock()
         vibrateContinuous()
         startAlarmSynth(maxVolume = true, volumeScale = 1.0f)
         handler.postDelayed(flashRunnable, 100L)
     }
 
-    /** Toggle a quiet (20 %) looping test that plays from all outputs. */
-    fun toggleTest() {
-        if (mode == Mode.TEST) { stop(); return }
+    private val testAutoStop = Runnable { if (cur == Mode.TEST) stop() }
+
+    /**
+     * Quiet (10 %) looping test tone from the speaker.  Called ONLY through
+     * [AnchorController.startTest], which refuses it while a real WARNING / ALARM
+     * is active; a real alarm raised during the test replaces it (the controller
+     * re-asserts the hardware on every evaluation).
+     */
+    override fun startTest() {
+        if (cur == Mode.WARNING || cur == Mode.ALARM) return   // never over a real alarm
+        if (cur == Mode.TEST) return
         stop()
-        mode = Mode.TEST
+        cur = Mode.TEST
         startAlarmSynth(maxVolume = false, volumeScale = A.TEST_VOLUME_SCALE)
         vibrateShort()
         // Safety auto-stop in case the user forgets.
-        handler.postDelayed({ if (mode == Mode.TEST) stop() }, A.TEST_AUTOSTOP_MS)
+        handler.removeCallbacks(testAutoStop)
+        handler.postDelayed(testAutoStop, A.TEST_AUTOSTOP_MS)
     }
 
-    fun stop() {
-        mode = Mode.NONE
+    /** Stops the TEST tone only — a real WARNING / ALARM is never touched. */
+    override fun stopTest() {
+        if (cur == Mode.TEST) stop()
+    }
+
+    override fun stop() {
+        if (cur == Mode.NONE && loopTrack == null && oneShotTracks.isEmpty() &&
+            wakeLock == null && savedAlarmVolume == null && !torchOn) return  // already quiet
+        cur = Mode.NONE
         handler.removeCallbacks(warningRunnable)
         handler.removeCallbacks(flashRunnable)
+        handler.removeCallbacks(testAutoStop)
         stopAudio()
         try { vibrator.cancel() } catch (_: Exception) {}
         setTorch(false)
         torchOn = false
         releaseWakeLock()
+        restoreAlarmVolume()
     }
 
     // ─────────────────────────────────────────────────────────────────────────
@@ -254,11 +283,22 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) {
     }
 
     private fun forceMaxAlarmVolume() {
+        // Remember the user's volume once per ringing period; stop() restores it.
+        if (savedAlarmVolume == null) {
+            savedAlarmVolume = try { audioManager.getStreamVolume(AudioManager.STREAM_ALARM) }
+                               catch (_: Exception) { null }
+        }
         audioManager.setStreamVolume(
             AudioManager.STREAM_ALARM,
             audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM),
             0,
         )
+    }
+
+    private fun restoreAlarmVolume() {
+        val v = savedAlarmVolume ?: return
+        savedAlarmVolume = null
+        try { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, v, 0) } catch (_: Exception) {}
     }
 
     private fun forceMaxAlarmVolumeIf(maxVolume: Boolean) { if (maxVolume) forceMaxAlarmVolume() }

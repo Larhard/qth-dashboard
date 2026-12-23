@@ -48,6 +48,16 @@ object Tuning {
         // Hysteresis: a level is only left after coming back inside by this margin.
         const val HYSTERESIS_MIN_M = 5.0
         const val HYSTERESIS_FRAC = 0.05
+        // …but never more than this fraction of the WARNING radius, so the clear
+        // threshold stays > 0 m (10 m radius at 50 % would otherwise clear at 0 m
+        // — never — and a mute would then cover everything).
+        const val HYSTERESIS_MAX_WARN_FRAC = 0.5
+
+        // Per-cause mute: a muted DRAG rings again when the distance grows by more
+        // than max(FRAC × radius, MIN) beyond the distance at mute time (or when
+        // it goes from warning to alarm level).
+        const val MUTE_DRAG_REARM_FRAC = 0.5
+        const val MUTE_DRAG_REARM_MIN_M = 20.0
     }
 
     /** Background GPS feed (AnchorMonitorService). */

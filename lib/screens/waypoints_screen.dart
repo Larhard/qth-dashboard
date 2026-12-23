@@ -532,7 +532,8 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
           key: const ValueKey('wpAnchor'),
           radius: 24,
           onLongPress: () {
-            if (widget.currentPosition == null) {
+            // An active anchor can always be changed / lifted, fix or not.
+            if (!AnchorService.instance.isActive && _newestFix() == null) {
               _snack('No GPS fix yet — cannot drop anchor without a position.');
               return;
             }
@@ -861,8 +862,56 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
   }
 
   // ── Anchor setup ─────────────────────────────────────────────────────────
+
+  /// The newest fix known to this screen: the live stream (LivePosition) or the
+  /// one the screen opened with, whichever is newer.
+  Position? _newestFix() {
+    final a = LivePosition.notifier.value, b = widget.currentPosition;
+    if (a == null) return b;
+    if (b == null) return a;
+    return a.timestamp.isAfter(b.timestamp) ? a : b;
+  }
+
+  /// The position to drop the anchor at, taken at the moment of the drop: the
+  /// newest fix if it is at most [AnchorService.freshFixMaxAge] old, else a fresh
+  /// one-shot fix (a stationary boat on the battery GPS profile may not have had
+  /// a fix for a while). Null = no fresh fix: the drop is refused.
+  Future<Position?> _freshFixForDrop() async {
+    final p = _newestFix();
+    if (p != null &&
+        DateTime.now().difference(p.timestamp).abs() <= AnchorService.freshFixMaxAge) {
+      return p;
+    }
+    _snack('Getting a fresh GPS fix…', duration: const Duration(seconds: 3));
+    try {
+      return await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+              accuracy: LocationAccuracy.best, timeLimit: AnchorService.freshFixMaxAge));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Drop (or re-drop) at the live position. Refuses without a fresh fix.
+  Future<void> _dropAtLivePosition(double radius, double warnFrac, {required bool redrop}) async {
+    final p = await _freshFixForDrop();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).clearSnackBars(); // drop "Getting a fresh GPS fix…"
+    if (p == null) {
+      _snack('No fresh GPS fix — anchor ${redrop ? 'not moved' : 'not dropped'}. '
+          'Try again with a clear view of the sky.',
+          duration: const Duration(seconds: 4));
+      return;
+    }
+    widget.onAnchorDrop?.call(p.latitude, p.longitude, radius, warnFrac);
+    _snack(redrop
+        ? 'Anchor re-dropped at your current position.'
+        : 'Anchor dropped at current position.\n'
+          'GPS-on-lock has been enabled automatically.',
+      duration: const Duration(seconds: 4));
+  }
+
   void _showAnchorSetupSheet() {
-    final pos   = widget.currentPosition!;
     final svc   = AnchorService.instance;
     final isActive = svc.isActive;
     // Initialise sliders from existing or default values.
@@ -870,7 +919,6 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
     double warnFrac = isActive ? svc.warningFraction  : 0.80;
     bool   testing  = false;
 
-    const testCh = MethodChannel('qth_helper/anchor_alarm');
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -881,6 +929,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
         builder: (_, setS) => Padding(
           padding: EdgeInsets.fromLTRB(
               24, 20, 24, MediaQuery.of(ctx).viewInsets.bottom + 24),
+          child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -891,7 +940,8 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
               const SizedBox(height: 4),
               Text(
                 isActive
-                    ? 'Drag will adjust alarm thresholds. GPS-on-lock stays active.'
+                    ? '"Change radius" keeps the anchor where it is. '
+                      'Hold "Re-drop here" to move it to your current position.'
                     : 'Anchor will be placed at your current GPS position.\n'
                       'GPS-on-lock is automatically enabled while anchored.',
                 style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.5),
@@ -966,10 +1016,12 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
               const SizedBox(height: 16),
 
               // ── Test alarm ───────────────────────────────────────────────
-              // Toggle: plays the alarm timbre at 20 % volume from all outputs
-              // (speaker + headphones) so the crew can verify audibility.
-              // Tap again to stop; auto-stops after 60 s.
+              // Toggle: plays the alarm timbre at 10 % volume from the speaker so
+              // the crew can verify audibility. Tap again to stop; auto-stops
+              // after 60 s. Refused while a real warning / alarm is active, and
+              // stopping it never stops a real alarm (native authority).
               OutlinedButton.icon(
+                key: const ValueKey('anchorTest'),
                 style: OutlinedButton.styleFrom(
                   foregroundColor: testing ? (_pal.stale) : (_pal.textDim),
                   side: BorderSide(
@@ -978,21 +1030,49 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
                 icon: Icon(testing ? Icons.stop_circle_outlined : Icons.volume_up_outlined, size: 16),
                 label: Text(testing ? 'Stop test' : 'Test alarm (quiet)'),
                 onPressed: () async {
-                  const ch = MethodChannel('qth_helper/anchor_alarm');
-                  final nowTesting =
-                      await ch.invokeMethod<bool>('testAlarm') ?? false;
-                  setS(() => testing = nowTesting);
-                  _snack(nowTesting
-                      ? 'Testing alarm at 20 % volume — tap again to stop.'
-                      : 'Test stopped.',
+                  if (testing) {
+                    await svc.stopTest();
+                    setS(() => testing = false);
+                    _snack('Test stopped.', duration: const Duration(seconds: 3));
+                    return;
+                  }
+                  final started = await svc.startTest();
+                  if (!started) {
+                    _snack('Test unavailable while an anchor warning or alarm is active.',
+                        duration: const Duration(seconds: 3));
+                    return;
+                  }
+                  setS(() => testing = true);
+                  _snack('Testing alarm at 10 % volume — tap again to stop.',
                       duration: const Duration(seconds: 3));
                 },
               ),
               const SizedBox(height: 16),
 
               // ── Actions ─────────────────────────────────────────────────
-              Row(children: [
-                if (isActive) ...[
+              if (isActive) ...[
+                SizedBox(
+                  width: double.infinity,
+                  child: ElevatedButton(
+                    key: const ValueKey('anchorChangeRadius'),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: _pal.pick(kDPort, kNBg),
+                      foregroundColor: _pal.pick(Colors.black, kN1),
+                    ),
+                    onPressed: () {
+                      final lat = svc.anchorLat, lon = svc.anchorLon;
+                      Navigator.pop(ctx);
+                      if (lat == null || lon == null) return;
+                      // Same anchor position, new limits.
+                      widget.onAnchorDrop?.call(lat, lon, radius, warnFrac);
+                      _snack('Anchor radius changed — the anchor stays where it is.',
+                          duration: const Duration(seconds: 4));
+                    },
+                    child: const Text('Change radius'),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Row(children: [
                   Expanded(
                     child: OutlinedButton(
                       style: OutlinedButton.styleFrom(
@@ -1007,34 +1087,49 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
                     ),
                   ),
                   const SizedBox(width: 12),
-                ],
-                Expanded(
+                  Expanded(
+                    // Moving the anchor is a deliberate HOLD, like the drop.
+                    child: OutlinedButton(
+                      key: const ValueKey('anchorRedrop'),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: _pal.port,
+                        side: BorderSide(color: _pal.port),
+                      ),
+                      onPressed: () => _snack('Hold to re-drop the anchor here.',
+                          duration: const Duration(milliseconds: 1800)),
+                      onLongPress: () {
+                        Navigator.pop(ctx);
+                        _dropAtLivePosition(radius, warnFrac, redrop: true);
+                      },
+                      child: const Text('Re-drop here (hold)', textAlign: TextAlign.center),
+                    ),
+                  ),
+                ]),
+              ] else
+                SizedBox(
+                  width: double.infinity,
                   child: ElevatedButton(
+                    key: const ValueKey('anchorDrop'),
                     style: ElevatedButton.styleFrom(
                       backgroundColor: _pal.pick(kDPort, kNBg),
                       foregroundColor: _pal.pick(Colors.black, kN1),
                     ),
                     onPressed: () {
                       Navigator.pop(ctx);
-                      widget.onAnchorDrop?.call(
-                        pos.latitude, pos.longitude, radius, warnFrac);
-                      _snack(isActive
-                          ? 'Anchor settings updated.'
-                          : 'Anchor dropped at current position.\n'
-                            'GPS-on-lock has been enabled automatically.',
-                        duration: const Duration(seconds: 4));
+                      _dropAtLivePosition(radius, warnFrac, redrop: false);
                     },
-                    child: Text(isActive ? 'Update' : 'Drop anchor'),
+                    child: const Text('Drop anchor'),
                   ),
                 ),
-              ]),
             ],
+          ),
           ),
         ),
       ),
     ).whenComplete(() {
-      // Always stop a running test when the sheet is dismissed.
-      if (testing) testCh.invokeMethod('testAlarm').catchError((_) {});
+      // Always stop a running test when the sheet is dismissed (stops the TEST
+      // tone only — a real alarm raised meanwhile keeps sounding).
+      if (testing) svc.stopTest();
     });
   }
 

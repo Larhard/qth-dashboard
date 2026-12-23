@@ -25,6 +25,12 @@ android {
         versionName = flutter.versionName
     }
 
+    testOptions {
+        // JVM unit tests (src/test): android.jar stubs return defaults instead of
+        // throwing; AnchorControllerTest injects its own clock / distance anyway.
+        unitTests.isReturnDefaultValues = true
+    }
+
     buildTypes {
         release {
             // TODO: Add your own signing config for the release build.
@@ -42,4 +48,9 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // JVM unit tests for the anchor state machine (./gradlew :app:testDebugUnitTest).
+    testImplementation("junit:junit:4.13.2")
 }

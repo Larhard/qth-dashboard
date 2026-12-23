@@ -2,10 +2,94 @@ import 'package:flutter/material.dart';
 import '../services/anchor_service.dart';
 import '../theme/palette.dart';
 
-/// Full-screen anchor-alarm splash: a black↔red strobe with the alarm reason and
-/// a hold-to-mute control. Shown on top of the dashboard while an un-muted alarm
-/// is active. Stateless — the parent owns the two animation controllers and the
-/// global [AnchorService] holds the live alarm data.
+/// App-wide anchor alarm UI, mounted ONCE above the Navigator
+/// (`MaterialApp.builder`), so it covers every route, dialog and sheet and
+/// every dashboard state — including "waiting for GPS" — and is driven only by
+/// the native anchor snapshot ([AnchorService.revision]), never by the
+/// dashboard's own GPS.
+///
+///   • ALARM (un-muted)   → full-screen black↔red strobe + hold-to-mute.
+///   • WARNING (un-muted) → a bottom banner with the reason + hold-to-mute; the
+///                          screen underneath stays usable.
+///
+/// Muting is always a deliberate 3-second hold; it mutes the causes active
+/// right now (the native authority re-rings any cause that appears or worsens).
+class AnchorAlarmHost extends StatefulWidget {
+  final bool dayMode;
+  final Widget child;
+
+  const AnchorAlarmHost({super.key, required this.dayMode, required this.child});
+
+  @override
+  State<AnchorAlarmHost> createState() => _AnchorAlarmHostState();
+}
+
+class _AnchorAlarmHostState extends State<AnchorAlarmHost> with TickerProviderStateMixin {
+  // Strobe runs only while the alarm splash is shown — zero cost otherwise.
+  late final AnimationController _strobe =
+      AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
+  late final AnimationController _mute =
+      AnimationController(vsync: this, duration: const Duration(seconds: 3))
+        ..addStatusListener(_onMuteStatus);
+
+  final _svc = AnchorService.instance;
+
+  @override
+  void initState() {
+    super.initState();
+    _svc.revision.addListener(_onAnchor);
+    _sync();
+  }
+
+  @override
+  void dispose() {
+    _svc.revision.removeListener(_onAnchor);
+    _strobe.dispose();
+    _mute.dispose();
+    super.dispose();
+  }
+
+  void _onMuteStatus(AnimationStatus s) {
+    if (s != AnimationStatus.completed) return;
+    _mute.reset();
+    _svc.mute();
+  }
+
+  bool get _alarm => _svc.isActive && _svc.level == AnchorAlarmLevel.alarm;
+  bool get _warning => _svc.isActive && _svc.level == AnchorAlarmLevel.warning;
+
+  void _sync() {
+    if (_alarm) {
+      if (!_strobe.isAnimating) _strobe.repeat(reverse: true);
+    } else {
+      if (_strobe.isAnimating) _strobe.stop();
+    }
+    if (!_alarm && !_warning && _mute.value != 0) _mute.reset(); // cancel a partial hold
+  }
+
+  void _onAnchor() {
+    if (!mounted) return;
+    setState(_sync);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      textDirection: TextDirection.ltr,
+      fit: StackFit.expand,
+      children: [
+        widget.child,
+        if (_alarm)
+          AnchorAlarmOverlay(dayMode: widget.dayMode, strobe: _strobe, muteController: _mute)
+        else if (_warning)
+          AnchorWarningBanner(dayMode: widget.dayMode, muteController: _mute),
+      ],
+    );
+  }
+}
+
+/// Full-screen anchor-alarm splash: a black↔red strobe with the alarm reasons
+/// and a hold-to-mute control.
 class AnchorAlarmOverlay extends StatelessWidget {
   final bool dayMode;
 
@@ -23,99 +107,186 @@ class AnchorAlarmOverlay extends StatelessWidget {
     required this.muteController,
   });
 
+  /// The alarm reason lines (also used by tests): the ringing causes, or a
+  /// latch note when the cause has already cleared.
+  static List<String> reasonLines(AnchorService svc) {
+    final r = svc.reasons();
+    return r.isNotEmpty ? r : ['Alarm latched — the cause has cleared'];
+  }
+
   @override
   Widget build(BuildContext context) {
     final pal = Palette.of(dayMode);
-    return AnimatedBuilder(
-      animation: strobe,
-      builder: (_, __) {
-        final bright = strobe.value > 0.5;
-        final fg = bright ? pal.emergency : pal.pick(Colors.white, Colors.black);
-        final bg = bright
-            ? pal.pick(Colors.white, Colors.black)
-            : pal.pick(kDEmg.withValues(alpha: 0.9), kN0);
-        final svc = AnchorService.instance;
-        return Positioned.fill(
-          child: Container(
-            color: bg,
-            child: SafeArea(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  Icon(Icons.anchor, size: 72, color: fg),
-                  const SizedBox(height: 16),
-                  Text('ANCHOR ALARM',
-                      style: TextStyle(
-                        fontSize: 32,
-                        fontWeight: FontWeight.w900,
-                        color: fg,
-                        letterSpacing: 4,
-                      )),
-                  const SizedBox(height: 8),
-                  Text(
-                    svc.gpsLost
-                        ? 'GPS signal lost ${svc.gpsLossSeconds}s'
-                        : 'Outside anchor radius!\n'
-                            '${svc.distanceM?.round() ?? 0} m from anchor point',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 18, color: fg),
+    return Positioned.fill(
+      child: Material(
+        type: MaterialType.transparency,
+        child: AnimatedBuilder(
+          animation: strobe,
+          builder: (_, __) {
+            final bright = strobe.value > 0.5;
+            final fg = bright ? pal.emergency : pal.pick(Colors.white, Colors.black);
+            final bg = bright
+                ? pal.pick(Colors.white, Colors.black)
+                : pal.pick(kDEmg.withValues(alpha: 0.9), kN0);
+            final svc = AnchorService.instance;
+            final muted = svc.reasons(muted: true);
+            return Container(
+              key: const ValueKey('anchorAlarmOverlay'),
+              color: bg,
+              child: SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.anchor, size: 72, color: fg),
+                        const SizedBox(height: 16),
+                        Text('ANCHOR ALARM',
+                            style: TextStyle(
+                              fontSize: 32,
+                              fontWeight: FontWeight.w900,
+                              color: fg,
+                              letterSpacing: 4,
+                            )),
+                        const SizedBox(height: 8),
+                        for (final line in reasonLines(svc))
+                          Text(line,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 18, color: fg)),
+                        if (muted.isNotEmpty)
+                          Text('Muted: ${muted.join(' · ')}',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13, color: fg)),
+                        const SizedBox(height: 48),
+                        // Mute — must HOLD for 3 s (a tap won't dismiss it).
+                        MuteHoldButton(controller: muteController, color: fg),
+                        const SizedBox(height: 16),
+                        // SAFETY: lifting the anchor is only available from the
+                        // Waypoints screen. This splash only allows muting.
+                        Text('Open Waypoints screen to lift anchor.',
+                            style: TextStyle(
+                                fontSize: 12,
+                                color: bright
+                                    ? pal.pick(kDEmg.withValues(alpha: 0.55), kN3)
+                                    : pal.pick(Colors.white38, kN4))),
+                      ],
+                    ),
                   ),
-                  const SizedBox(height: 48),
-                  // Mute — must HOLD for 3 s (a tap won't dismiss it).
-                  _muteHoldButton(pal, bright),
-                  const SizedBox(height: 16),
-                  // SAFETY: lifting the anchor is only available from the Waypoints
-                  // screen. This splash only allows muting.
-                  Text('Open Waypoints screen to lift anchor.',
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: bright
-                              ? pal.pick(kDEmg.withValues(alpha: 0.55), kN3)
-                              : pal.pick(Colors.white38, kN4))),
-                ],
+                ),
               ),
-            ),
-          ),
-        );
-      },
+            );
+          },
+        ),
+      ),
     );
   }
+}
 
-  /// Hold-to-mute control with a MOB-style progress bar. A tap does nothing; the
-  /// alarm is muted only after a continuous 3-second hold.
-  Widget _muteHoldButton(Palette pal, bool bright) {
-    final fg = bright ? pal.emergency : pal.pick(Colors.white, Colors.black);
+/// Bottom banner for an un-muted WARNING: the reasons + hold-to-mute. Leaves the
+/// rest of the screen usable (no strobe — a warning is a nudge, not a siren).
+class AnchorWarningBanner extends StatelessWidget {
+  final bool dayMode;
+  final AnimationController muteController;
+
+  const AnchorWarningBanner({super.key, required this.dayMode, required this.muteController});
+
+  @override
+  Widget build(BuildContext context) {
+    final pal = Palette.of(dayMode);
+    final svc = AnchorService.instance;
+    final c = pal.stale;
+    return Positioned(
+      left: 8,
+      right: 8,
+      bottom: 8,
+      child: SafeArea(
+        top: false,
+        child: Material(
+          key: const ValueKey('anchorWarningBanner'),
+          color: pal.sheetBg,
+          shape: RoundedRectangleBorder(
+              side: BorderSide(color: c, width: 2), borderRadius: BorderRadius.circular(8)),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+            child: Row(children: [
+              Icon(Icons.anchor, color: c, size: 28),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text('ANCHOR WARNING',
+                        style: TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: 1.5, color: c)),
+                    for (final line in svc.reasons())
+                      Text(line,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 13, color: pal.textPrimary)),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              MuteHoldButton(controller: muteController, color: c, compact: true),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Hold-to-mute control with a MOB-style progress bar. A tap does nothing; the
+/// owner's status listener mutes after a continuous 3-second hold.
+class MuteHoldButton extends StatelessWidget {
+  final AnimationController controller;
+  final Color color;
+  final bool compact;
+
+  const MuteHoldButton({super.key, required this.controller, required this.color, this.compact = false});
+
+  @override
+  Widget build(BuildContext context) {
     return Listener(
-      onPointerDown: (_) => muteController.forward(from: muteController.value),
-      onPointerUp: (_) => muteController.reverse(),
-      onPointerCancel: (_) => muteController.reverse(),
+      key: const ValueKey('anchorMuteHold'),
+      onPointerDown: (_) => controller.forward(from: controller.value),
+      onPointerUp: (_) => controller.reverse(),
+      onPointerCancel: (_) => controller.reverse(),
       behavior: HitTestBehavior.opaque,
       child: AnimatedBuilder(
-        animation: muteController,
+        animation: controller,
         builder: (_, __) => Container(
-          width: 240,
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+          width: compact ? 120 : 240,
+          constraints: BoxConstraints(minHeight: compact ? 48 : 0),
+          padding: compact
+              ? const EdgeInsets.symmetric(horizontal: 8, vertical: 8)
+              : const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
           decoration: BoxDecoration(
-            border: Border.all(color: fg, width: 2),
+            border: Border.all(color: color, width: 2),
             borderRadius: BorderRadius.circular(8),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(muteController.value > 0 ? 'KEEP HOLDING…' : 'HOLD 3s TO MUTE',
+              Text(
+                  controller.value > 0
+                      ? 'KEEP HOLDING…'
+                      : (compact ? 'HOLD 3s\nTO MUTE' : 'HOLD 3s TO MUTE'),
+                  textAlign: TextAlign.center,
                   style: TextStyle(
-                      fontSize: 16,
+                      fontSize: compact ? 12 : 16,
                       fontWeight: FontWeight.w800,
-                      letterSpacing: 2,
-                      color: fg)),
-              const SizedBox(height: 10),
+                      letterSpacing: compact ? 1 : 2,
+                      color: color)),
+              SizedBox(height: compact ? 6 : 10),
               ClipRRect(
                 borderRadius: BorderRadius.circular(3),
                 child: LinearProgressIndicator(
-                  value: muteController.value,
+                  value: controller.value,
                   minHeight: 6,
-                  backgroundColor: fg.withValues(alpha: 0.20),
-                  valueColor: AlwaysStoppedAnimation<Color>(fg),
+                  backgroundColor: color.withValues(alpha: 0.20),
+                  valueColor: AlwaysStoppedAnimation<Color>(color),
                 ),
               ),
             ],

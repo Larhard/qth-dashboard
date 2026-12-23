@@ -55,6 +55,18 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         } catch (_: Exception) {}
     }
 
+    // ── Anchor alarm notifications (Android 13+ runtime permission) ───────────
+    private var notifPermResult: MethodChannel.Result? = null
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_POST_NOTIFICATIONS) {
+            notifPermResult?.success(AnchorMonitorService.notificationStatus(this))
+            notifPermResult = null
+        }
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -517,11 +529,56 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qth_helper/anchor_alarm")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "testAlarm" -> {
-                        // Toggle: returns true if now testing, false if stopped.
-                        val mgr = AnchorAlarmManager.getInstance(this)
-                        mgr.toggleTest()
-                        result.success(mgr.isTesting)
+                    "startTestAlarm" -> {
+                        // Through the controller: refused (false) while a real
+                        // WARNING / ALARM is active, so a test can never mask it.
+                        if (AnchorController.hardware == null)
+                            AnchorController.hardware = AnchorAlarmManager.getInstance(this)
+                        result.success(AnchorController.startTest())
+                    }
+                    "stopTestAlarm" -> {
+                        // Stops the TEST tone only — never a real alarm.
+                        AnchorController.stopTest()
+                        result.success(null)
+                    }
+                    "notificationStatus" ->
+                        result.success(AnchorMonitorService.notificationStatus(this))
+                    "requestNotificationPermission" -> {
+                        // Android 13+: the runtime prompt; answers the new status.
+                        if (Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+                                android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            notifPermResult?.success(AnchorMonitorService.notificationStatus(this))
+                            notifPermResult = result
+                            requestPermissions(
+                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),
+                                REQ_POST_NOTIFICATIONS)
+                        } else {
+                            result.success(AnchorMonitorService.notificationStatus(this))
+                        }
+                    }
+                    "openNotificationSettings" -> {
+                        try {
+                            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            })
+                        } catch (_: Exception) {
+                            try {
+                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:$packageName")))
+                            } catch (_: Exception) {}
+                        }
+                        result.success(null)
+                    }
+                    "openFullScreenIntentSettings" -> {
+                        // Android 14+: "Allow full screen intents" for this app.
+                        try {
+                            if (Build.VERSION.SDK_INT >= 34) {
+                                startActivity(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT,
+                                    Uri.parse("package:$packageName")))
+                            }
+                        } catch (_: Exception) {}
+                        result.success(null)
                     }
                     "startAnchorService" -> {
                         val lat  = call.argument<Double>("lat")  ?: 0.0
@@ -647,6 +704,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     companion object {
         private const val REQUEST_PICK_FILE = 1001
         private const val REQUEST_PICK_MAP = 1002
+        // Anchor drop: Android 13+ POST_NOTIFICATIONS runtime prompt.
+        private const val REQ_POST_NOTIFICATIONS = 1003
         // Largest text file pickTextFile reads (GPX / ADIF / JSON); bigger → TOO_LARGE.
         private const val MAX_TEXT_FILE_BYTES = 50L * 1024 * 1024
     }

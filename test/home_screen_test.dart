@@ -6,7 +6,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/main.dart' show QthHelperApp;
 import 'package:qth_dashboard/screens/home_screen.dart';
+import 'package:qth_dashboard/services/anchor_service.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/city_service.dart';
 import 'package:qth_dashboard/services/overlay_service.dart';
@@ -196,6 +198,31 @@ void main() {
     await t.pumpWidget(const SizedBox());
     await t.pump(const Duration(seconds: 2));
   }
+
+  group('anchor alarm overlay (app shell)', () {
+    testWidgets('a ringing alarm shows above "Acquiring GPS…" (no fix yet)', (t) async {
+      mockChannels();
+      mockCompass();
+      t.view.physicalSize = const Size(360, 728);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      addTearDown(AnchorService.instance.debugReset);
+      await t.pumpWidget(const QthHelperApp()); // main.dart: host in MaterialApp.builder
+      await t.pump();
+      await t.pump();
+      expect(find.text('Acquiring GPS…'), findsOneWidget);
+      AnchorService.instance
+        ..debugSetActive()
+        ..applySnapshot({'active': true, 'level': 2, 'dragLevel': 2, 'distanceM': 80.0});
+      await t.pump();
+      expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
+      expect(find.text('Dragging 80 m (radius 50 m)'), findsOneWidget);
+      AnchorService.instance.debugReset();
+      await t.pump();
+      expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsNothing);
+      await disposeHome(t);
+    });
+  });
 
   group('first run: no dead end', () {
     testWidgets('permission denied: says so, Open app settings + Retry, top icons stay', (t) async {

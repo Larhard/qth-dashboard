@@ -43,7 +43,6 @@ import '../services/pinned_zones_service.dart' show PinnedZones;
 import '../services/reference_service.dart';
 import '../widgets/city_detail_sheet.dart';
 import '../widgets/pinned_zones_ui.dart' show ZonePinActions;
-import '../widgets/anchor_alarm_overlay.dart';
 import '../widgets/covered_route_aware.dart';
 import 'debug_screen.dart';
 import 'waypoints_screen.dart';
@@ -182,11 +181,10 @@ class _HomeScreenState extends State<HomeScreen>
   bool _gpsOnLock = false;
 
   // ── Anchor alarm ──────────────────────────────────────────────────────────
-  // AnimationController drives the full-screen strobe when alarm level == alarm.
-  // Runs only while alarm is active — zero overhead otherwise.
-  late final AnimationController _strobeCtrl;
-  // Drives the 3-second hold-to-mute progress on the alarm overlay.
-  late final AnimationController _muteCtrl;
+  // The alarm splash / warning banner + hold-to-mute live app-wide in
+  // AnchorAlarmHost (MaterialApp.builder) so they show above every route and
+  // above the waiting screen. The dashboard only polls the snapshot (1 Hz tick)
+  // and draws the anchor card.
 
   // ── Anchor restore after kill ─────────────────────────────────────────────
   // Called post-frame when loadFromStorage() found a persisted anchor.
@@ -206,6 +204,7 @@ class _HomeScreenState extends State<HomeScreen>
     if (_gpsOnLock) _sensors.startBackgroundGps(); else _sensors.startForegroundGps();
     // Sync the live snapshot so an in-progress alarm shows its overlay at once.
     await svc.refresh();
+    svc.checkNotifications(); // keeps the card's "notifications off" warning honest
     if (!mounted) return;
     setState(() {});
     _showSettingSnack(
@@ -344,20 +343,6 @@ class _HomeScreenState extends State<HomeScreen>
     _holdTicker = createTicker(_onHoldTick);
     _syncPocketLock();
     _gpsOnLock = GetStorage().read<bool>('gps_on_lock') ?? false;
-    _strobeCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 700),
-    );
-    _muteCtrl = AnimationController(
-      vsync: this,
-      duration: const Duration(seconds: 3),
-    )..addStatusListener((s) {
-        if (s == AnimationStatus.completed) {
-          AnchorService.instance.mute();
-          _muteCtrl.reset();
-          setState(() {});
-        }
-      });
     AnchorService.instance.onStateChanged = _onAnchorStateChanged;
     ReferenceService.instance.revision.addListener(_recomputePoi);
     ActivationService.instance.revision.addListener(_onActivationChange);
@@ -406,8 +391,6 @@ class _HomeScreenState extends State<HomeScreen>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _holdTicker.dispose();
-    _strobeCtrl.dispose();
-    _muteCtrl.dispose();
     AnchorService.instance.onStateChanged = null;
     ReferenceService.instance.revision.removeListener(_recomputePoi);
     ActivationService.instance.revision.removeListener(_onActivationChange);
@@ -467,7 +450,11 @@ class _HomeScreenState extends State<HomeScreen>
       // button appears at once when the service raised the alarm in the
       // background (e.g. the service launched us, or the user tapped the
       // notification).  Without this the overlay would wait for the next tick.
-      if (AnchorService.instance.isActive) AnchorService.instance.refresh();
+      if (AnchorService.instance.isActive) {
+        AnchorService.instance.refresh();
+        // The user may have changed notification permissions in Settings.
+        AnchorService.instance.checkNotifications();
+      }
     }
   }
 
@@ -1228,15 +1215,18 @@ class _HomeScreenState extends State<HomeScreen>
 
     if (AnchorService.instance.isActive) {
       final a = AnchorService.instance;
-      final status = switch (a.level) {
-        AnchorAlarmLevel.alarm   => '⚓ ALARM',
-        AnchorAlarmLevel.warning => '⚓ WARN',
-        AnchorAlarmLevel.idle    => '⚓ OK',
-      };
+      final status = a.isMuted && a.level == AnchorAlarmLevel.idle
+          ? '⚓ MUTED'
+          : switch (a.level) {
+              AnchorAlarmLevel.alarm   => '⚓ ALARM',
+              AnchorAlarmLevel.warning => '⚓ WARN',
+              AnchorAlarmLevel.idle    => '⚓ OK',
+            };
       final detail = a.gpsLost
           ? 'GPS lost ${a.gpsLossSeconds}s'
           : '${(a.distanceM ?? 0).round()}/${a.radiusM.round()} m';
-      addLine(status, detail, _anchorLevelColor(a.level));
+      // Muted with a cause still active must not look safe.
+      addLine(status, detail, a.isMuted ? _pal.emergency : _anchorLevelColor(a.level));
     }
 
     OverlayController.instance.update(OverlayFrame(
@@ -1259,21 +1249,20 @@ class _HomeScreenState extends State<HomeScreen>
     ), heartbeat: heartbeat);
   }
 
+  // The alarm overlay itself is app-wide (AnchorAlarmHost); the dashboard only
+  // redraws its anchor card.
   void _onAnchorStateChanged() {
     if (!mounted) return;
-    final svc = AnchorService.instance;
-    // The full-screen strobe shows for an un-muted alarm.
-    final showStrobe = svc.level == AnchorAlarmLevel.alarm && !svc.isMuted;
-    if (showStrobe) {
-      if (!_strobeCtrl.isAnimating) _strobeCtrl.repeat(reverse: true);
-    } else {
-      if (_strobeCtrl.isAnimating) _strobeCtrl.stop();
-      if (_muteCtrl.value != 0) _muteCtrl.reset(); // cancel any partial hold
-    }
     setState(() {});
   }
 
+  /// Drop, re-drop or change the radius. [lat]/[lon] are the anchor position
+  /// (the live fix for a drop / re-drop; the existing anchor for a radius change).
   void _dropAnchor(double lat, double lon, double radiusM, double warnFrac) {
+    final svc = AnchorService.instance;
+    final wasActive = svc.isActive;
+    final samePlace = wasActive && svc.anchorLat == lat && svc.anchorLon == lon;
+    // AnchorService keeps the pre-anchor GPS-on-lock from the FIRST drop only.
     final prevGpsOnLock = _gpsOnLock;
     if (!_gpsOnLock) {
       _gpsOnLock = true;
@@ -1291,11 +1280,73 @@ class _HomeScreenState extends State<HomeScreen>
     // Restart GPS stream with distanceFilter = 0 + intervalDuration = 3 s.
     if (_gpsOnLock) _sensors.startBackgroundGps(); else _sensors.startForegroundGps();
     setState(() {});
-    _showSettingSnack(
-      'Anchor dropped · radius ${radiusM.round()} m · '
-      'warning at ${(radiusM * warnFrac).round()} m.\n'
-      'GPS-on-lock ${prevGpsOnLock ? 'was already' : 'has been'} enabled.',
+    final limits = 'radius ${radiusM.round()} m · warning at ${(radiusM * warnFrac).round()} m.';
+    _showSettingSnack(samePlace
+        ? 'Anchor radius changed · $limits'
+        : wasActive
+            ? 'Anchor re-dropped here · $limits'
+            : 'Anchor dropped · $limits\n'
+                'GPS-on-lock ${prevGpsOnLock ? 'was already' : 'has been'} enabled.');
+    if (!wasActive) _ensureAnchorNotifications();
+  }
+
+  /// At the first drop: the alarm must be able to reach the user from the
+  /// background — notifications (Android 13+ runtime permission) and, on
+  /// Android 14+, full-screen intents. Explains why before asking; the anchor
+  /// keeps working either way (the card then warns that notifications are off).
+  Future<void> _ensureAnchorNotifications() async {
+    final svc = AnchorService.instance;
+    var st = await svc.checkNotifications();
+    if (st == null || !mounted) return;
+    if (st['notifications'] != true) {
+      final canRequest = st['canRequest'] == true;
+      final ok = await _anchorPermissionDialog(
+        title: 'Allow alarm notifications',
+        body: 'When the app is in the background or the screen is locked, the anchor '
+            'alarm reaches you through a notification that opens the alarm screen.\n\n'
+            'Without it the siren still sounds, but the alarm screen with the mute '
+            'control will not appear by itself.',
+        action: canRequest ? 'Allow' : 'Open settings',
+      );
+      if (!mounted) return;
+      if (ok) {
+        if (canRequest) {
+          st = await svc.requestNotifications() ?? st;
+        } else {
+          await svc.openNotificationSettings();
+        }
+      }
+      if (!mounted) return;
+    }
+    if (st['fullScreen'] == false) {
+      final ok = await _anchorPermissionDialog(
+        title: 'Allow the full-screen alarm',
+        body: 'Android has full-screen alerts turned off for this app, so a locked '
+            'phone will show only a notification instead of the alarm screen.\n\n'
+            'In the next screen, switch on "Allow full screen intents" '
+            '(Settings › Apps › QTH Dashboard › Full screen intents).',
+        action: 'Open settings',
+      );
+      if (ok) await svc.openFullScreenSettings();
+    }
+  }
+
+  Future<bool> _anchorPermissionDialog(
+      {required String title, required String body, required String action}) async {
+    final r = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        scrollable: true,
+        backgroundColor: _pal.sheetBg,
+        title: Text(title, style: TextStyle(color: _pal.textPrimary)),
+        content: Text(body, style: TextStyle(color: _pal.textSecondary, height: 1.4)),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Not now')),
+          TextButton(onPressed: () => Navigator.pop(c, true), child: Text(action)),
+        ],
+      ),
     );
+    return r ?? false;
   }
 
   void _liftAnchor() {
@@ -1560,11 +1611,6 @@ class _HomeScreenState extends State<HomeScreen>
         child: Stack(
           children: [
             isLandscape ? _buildLandscape(pos) : DesignHeightFit(child: _buildPortrait(pos)),
-            // Anchor alarm overlay — shown on top of everything when alarm is active.
-            if (AnchorService.instance.level == AnchorAlarmLevel.alarm &&
-                !AnchorService.instance.isMuted)
-              AnchorAlarmOverlay(
-                dayMode: _dayMode, strobe: _strobeCtrl, muteController: _muteCtrl),
             ..._topIcons(),
           ],
         ),

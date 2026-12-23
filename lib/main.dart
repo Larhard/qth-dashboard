@@ -4,6 +4,7 @@ import 'package:flutter/services.dart' show SystemChrome, SystemUiMode;
 import 'package:get_storage/get_storage.dart';
 import 'screens/home_screen.dart';
 import 'theme/material_theme.dart';
+import 'widgets/anchor_alarm_overlay.dart';
 import 'widgets/covered_route_aware.dart';
 import 'services/data_licence_registry.dart';
 import 'services/activation_service.dart';
@@ -69,6 +70,10 @@ class _QthHelperAppState extends State<QthHelperApp> {
       theme: paletteTheme(Palette.of(_dayMode)),
       // HomeScreen pauses its compass / UI refresh while a page covers it.
       navigatorObservers: [appRouteObserver],
+      // The anchor alarm overlay sits ABOVE the Navigator: it covers every
+      // route, dialog and sheet and the dashboard's waiting / blocked states.
+      builder: (context, child) =>
+          AnchorAlarmHost(dayMode: _dayMode, child: child ?? const SizedBox.shrink()),
       home: const HomeScreen(),
     );
   }

@@ -24,7 +24,13 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.FLASHLIGHT" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Anchor alarm from the background: a full-screen ALARM notification opens
+         the alarm screen over the lock screen (background activity starts are
+         blocked). Android 14+ may revoke it; the app explains how to allow it. -->
     <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <!-- Android 13+: the anchor notifications (status + alarm). Requested when the
+         user drops an anchor, with an explanation. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Restart the anchor monitor service after a reboot / crash-reboot -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!-- Floating compass overlay over other apps -->
