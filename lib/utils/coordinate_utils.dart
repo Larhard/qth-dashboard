@@ -20,16 +20,20 @@ String formatLonF(double lon, CoordFormat fmt) {
 String _fmt(double abs, CoordFormat fmt, {required int padDeg, required String dir}) {
   switch (fmt) {
     case CoordFormat.degMinDec:
-      final deg = abs.truncate();
-      final min = (abs - deg) * 60;
+      // Round once, in the last shown digit (1/1000 minute), then split, so
+      // 59.9996' carries into the degree instead of printing 60.000'.
+      final milliMin = (abs * 60000).round();
+      final deg = milliMin ~/ 60000;
+      final min = (milliMin % 60000) / 1000;
       return "${deg.toString().padLeft(padDeg, '0')}° ${min.toStringAsFixed(3)}' $dir";
     case CoordFormat.degDec:
       return "${abs.toStringAsFixed(6)}° $dir";
     case CoordFormat.degMinSec:
-      final deg = abs.truncate();
-      final minRaw = (abs - deg) * 60;
-      final minInt = minRaw.truncate();
-      final sec = (minRaw - minInt) * 60;
+      // Round once, in hundredths of a second, then split (no 60.00").
+      final cs = (abs * 360000).round();
+      final deg = cs ~/ 360000;
+      final minInt = (cs % 360000) ~/ 6000;
+      final sec = (cs % 6000) / 100;
       return "${deg.toString().padLeft(padDeg, '0')}° ${minInt.toString().padLeft(2, '0')}' ${sec.toStringAsFixed(2)}\" $dir";
   }
 }

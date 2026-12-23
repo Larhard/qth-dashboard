@@ -35,4 +35,14 @@ void main() {
     expect(ws.activeId, b.id);
     expect(ws.emergencyId, mob.id);
   });
+
+  test('waypoints created in the same millisecond get distinct ids', () {
+    final ws = WaypointService.instance;
+    final ids = <String>{
+      for (var i = 0; i < 50; i++) ws.addManual('W$i', 50.0 + i / 1000, 19.0).id,
+      ws.addEmergency(54.1, 18.1).id,
+    };
+    expect(ids.length, 51);
+    expect(ws.waypoints.map((w) => w.id).toSet().length, ws.waypoints.length);
+  });
 }

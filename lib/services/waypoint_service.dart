@@ -63,6 +63,18 @@ class WaypointService {
     }
   }
 
+  /// A new waypoint id: the creation time in ms, bumped past every existing
+  /// id so two waypoints made in the same millisecond never share one (the
+  /// list keys rows by id).
+  String _newId() {
+    var id = DateTime.now().millisecondsSinceEpoch;
+    for (final w in _waypoints) {
+      final n = int.tryParse(w.id);
+      if (n != null && n >= id) id = n + 1;
+    }
+    return '$id';
+  }
+
   // ── Emergency / MOB ────────────────────────────────────────────────────────
 
   /// Called by the MOB button — creates an emergency waypoint and sets it as
@@ -70,7 +82,7 @@ class WaypointService {
   /// the user can rename / review it later.
   Waypoint addEmergency(double lat, double lon) {
     final w = Waypoint(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      id: _newId(),
       name: 'MOB ${_waypoints.where((w) => w.isEmergency).length + 1}',
       lat: lat,
       lon: lon,
@@ -94,7 +106,7 @@ class WaypointService {
   /// Add a manually entered waypoint (waypoints screen +).
   Waypoint addManual(String name, double lat, double lon) {
     final w = Waypoint(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      id: _newId(),
       name: name.trim().isEmpty ? 'WPT ${_waypoints.length + 1}' : name.trim(),
       lat: lat,
       lon: lon,
@@ -227,11 +239,8 @@ class WaypointService {
 
     _dupFoundIds.addAll(planResult.dupExistingIds);
 
-    final baseMs = DateTime.now().millisecondsSinceEpoch;
-    var i = 0;
     for (final p in planResult.toAdd) {
-      final id = '${baseMs + i}';
-      i++;
+      final id = _newId();
       _waypoints.add(Waypoint(
         id: id, name: p.name, lat: p.lat, lon: p.lon, timestamp: p.time,
       ));
