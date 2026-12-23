@@ -249,15 +249,10 @@ void main() {
               addTearDown(t.view.reset);
               addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
               addTearDown(AnchorService.instance.debugReset);
-              // Layout errors, except the known one of the nearest-POI block's
-              // compact (anchoring) variant at text scale 1.3 — it happens with
-              // or without the banner (follow-up, city_section.dart).
+              // Every layout error (overflow included) fails the test.
               final errors = <String>[];
               final prevOnError = FlutterError.onError;
-              FlutterError.onError = (d) {
-                final text = d.toString();
-                if (!text.contains('city_section.dart')) errors.add(text);
-              };
+              FlutterError.onError = (d) => errors.add(d.toString());
               addTearDown(() => FlutterError.onError = prevOnError);
               await t.pumpWidget(const QthHelperApp());
               await t.pump();
@@ -277,10 +272,71 @@ void main() {
               expect(t.getRect(mob).bottom, lessThanOrEqualTo(t.getRect(banner).top + 0.01),
                   reason: 'MOB must be fully above the banner');
               expect(mob.hitTestable(), findsOneWidget);
+              FlutterError.onError = prevOnError; // restore before expect: a failure reports cleanly
               expect(errors, isEmpty);
               AnchorService.instance.debugReset();
               await t.pump();
               expect(banner, findsNothing);
+              await disposeHome(t);
+            });
+          }
+        }
+      }
+    }
+  });
+
+  group('nearest-POI block fits without the banner (no overflow)', () {
+    // Same screens / orientations / text scales as above, with no anchor
+    // (full city layout) and with an anchor set but quiet (compact city row,
+    // no WARNING banner). The banner case is the group above.
+    final screens = <(String, Size, double)>[
+      ('360x800dp', const Size(360, 800), 1),
+      ('1600x720px@320dpi', const Size(720, 1600), 2),
+    ];
+    for (final (name, portraitPx, dpr) in screens) {
+      for (final landscape in [false, true]) {
+        for (final scale in [1.0, 1.3]) {
+          for (final anchored in [false, true]) {
+            final label = '$name ${landscape ? 'landscape' : 'portrait'} ×$scale '
+                '${anchored ? 'anchor, no banner' : 'no anchor'}';
+            testWidgets(label, (t) async {
+              mockChannels();
+              mockCompass();
+              t.view.physicalSize = landscape ? portraitPx.flipped : portraitPx;
+              t.view.devicePixelRatio = dpr;
+              t.view.padding = FakeViewPadding(top: 24 * dpr, bottom: 16 * dpr);
+              t.platformDispatcher.textScaleFactorTestValue = scale;
+              addTearDown(t.view.reset);
+              addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+              addTearDown(AnchorService.instance.debugReset);
+              final errors = <String>[];
+              final prevOnError = FlutterError.onError;
+              FlutterError.onError = (d) => errors.add(d.toString());
+              addTearDown(() => FlutterError.onError = prevOnError);
+              await t.pumpWidget(const QthHelperApp());
+              await t.pump();
+              geo.emit(_fix());
+              await t.pump();
+              await t.pump();
+              if (anchored) {
+                AnchorService.instance
+                  ..debugSetActive(lat: 50.08, lon: 19.94, radiusM: 60)
+                  ..applySnapshot({'active': true, 'level': 0, 'dragLevel': 0, 'distanceM': 5.0, 'hasFix': true});
+                await t.pump();
+                await t.pump();
+              }
+              final city = find.byType(CitySection);
+              expect(city, findsOneWidget);
+              final expected = anchored
+                  ? CityVariant.compact
+                  : (landscape ? CityVariant.landscape : CityVariant.portrait);
+              expect(t.widget<CitySection>(city).variant, expected);
+              expect(find.byKey(const ValueKey('anchorWarningBanner')), findsNothing);
+              expect(find.byKey(const ValueKey('mobButton')).hitTestable(), findsOneWidget);
+              FlutterError.onError = prevOnError; // restore before expect: a failure reports cleanly
+              expect(errors, isEmpty);
+              AnchorService.instance.debugReset();
+              await t.pump();
               await disposeHome(t);
             });
           }

@@ -92,17 +92,37 @@ class CitySection extends StatelessWidget {
     return l == null ? arrow(vm.heading) : ValueListenableBuilder<double>(valueListenable: l, builder: (_, h, __) => arrow(h));
   }
 
-  /// The bearing / distance row. With [emphasis] the bigger digits may not fit
-  /// beside the tag: the whole row then scales down (FittedBox, never
-  /// overflows); normally the country text ellipsises ([_flex]).
-  Widget _fitRow(List<Widget> children) => emphasis
-      ? FittedBox(
+  /// The bearing / distance row (never overflows, never scrolls). With
+  /// [emphasis] the bigger digits may not fit beside the tag: the whole row
+  /// then scales down (FittedBox). Normally the bearing / distance / tag group
+  /// keeps its natural size and the [country] ellipsises; only when the group
+  /// alone would leave the country less than [_countryMinWidth] (large text
+  /// scale on a narrow phone) does the group scale down to make room.
+  Widget _fitRow(List<Widget> fixed, Widget country) {
+    if (emphasis) {
+      return FittedBox(
           fit: BoxFit.scaleDown,
           alignment: Alignment.centerLeft,
-          child: Row(mainAxisSize: MainAxisSize.min, children: children))
-      : Row(children: children);
+          child: Row(mainAxisSize: MainAxisSize.min, children: [...fixed, country]));
+    }
+    return LayoutBuilder(builder: (_, bc) {
+      final maxFixed = (bc.maxWidth - _countryMinWidth).clamp(0.0, double.infinity);
+      return Row(children: [
+        ConstrainedBox(
+          constraints: BoxConstraints(maxWidth: maxFixed),
+          child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: Row(mainAxisSize: MainAxisSize.min, children: fixed)),
+        ),
+        Flexible(child: country),
+      ]);
+    });
+  }
 
-  Widget _flex(Widget w) => emphasis ? w : Flexible(child: w);
+  /// Room the country keeps beside the bearing / distance group (gap included)
+  /// before that group starts to scale down, dp.
+  static const double _countryMinWidth = 40;
 
   /// Pinned zones only (a city has no zone of its own).
   Widget _badge(double fontSize, double maxWidth) => inZone.pinned.isEmpty
@@ -172,13 +192,12 @@ class CitySection extends StatelessWidget {
               const SizedBox(width: 14),
               PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 10),
               const SizedBox(width: 6),
-              _flex(Text(_city.country,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                      fontSize: 14, color: _subColor.withValues(alpha: 0.7),
-                      fontFeatures: const [FontFeature.tabularFigures()]))),
-            ]),
+            ], Text(_city.country,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                    fontSize: 14, color: _subColor.withValues(alpha: 0.7),
+                    fontFeatures: const [FontFeature.tabularFigures()]))),
             if (_city.vhf.isNotEmpty)
               GestureDetector(
                 onTap: () => actions.copy('VHF ${_city.vhf}'),
