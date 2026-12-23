@@ -24,6 +24,8 @@ Map<String, Color> _roles(ThemeData th) {
     'text.headlineSmall': th.textTheme.headlineSmall!.color!,
     'primaryText.bodyMedium': th.primaryTextTheme.bodyMedium!.color!,
     'splash': th.splashColor, 'highlight': th.highlightColor, 'hover': th.hoverColor,
+    'disabled': th.disabledColor, 'hint': th.hintColor, 'unselectedWidget': th.unselectedWidgetColor,
+    'secondaryHeader': th.secondaryHeaderColor, 'shadow': th.shadowColor,
   };
 }
 
@@ -37,6 +39,53 @@ void main() {
       expect(leaks, isEmpty, reason: 'roles leak green/blue at night: $leaks');
     });
   }
+
+  test('phone night theme: component defaults pure red, no lit fills', () {
+    const p = Palette(false);
+    final th = paletteTheme(p);
+    const sel = {WidgetState.selected};
+    const none = <WidgetState>{};
+    final c = <String, Color?>{
+      'snackBg': th.snackBarTheme.backgroundColor,
+      'snackText': th.snackBarTheme.contentTextStyle?.color,
+      'snackAction': th.snackBarTheme.actionTextColor,
+      'snackClose': th.snackBarTheme.closeIconColor,
+      'progress': th.progressIndicatorTheme.color,
+      'progressTrack': th.progressIndicatorTheme.linearTrackColor,
+      'switchThumbOn': th.switchTheme.thumbColor!.resolve(sel),
+      'switchThumbOff': th.switchTheme.thumbColor!.resolve(none),
+      'switchTrackOn': th.switchTheme.trackColor!.resolve(sel),
+      'checkboxOn': th.checkboxTheme.fillColor!.resolve(sel),
+      'checkboxCheck': th.checkboxTheme.checkColor!.resolve(sel),
+      'radioOn': th.radioTheme.fillColor!.resolve(sel),
+      'sliderThumb': th.sliderTheme.thumbColor,
+      'sliderActive': th.sliderTheme.activeTrackColor,
+      'chipBg': th.chipTheme.backgroundColor,
+      'chipSelected': th.chipTheme.selectedColor,
+      'popup': th.popupMenuTheme.color,
+      'filledBg': th.filledButtonTheme.style!.backgroundColor!.resolve(none),
+      'filledFg': th.filledButtonTheme.style!.foregroundColor!.resolve(none),
+      'filledSide': th.filledButtonTheme.style!.side!.resolve(none)!.color,
+      'tabIndicator': th.tabBarTheme.indicatorColor,
+    };
+    final leaks = [for (final e in c.entries) if (e.value == null || !_pureRedOrBlack(e.value!)) '${e.key}=${e.value}'];
+    expect(leaks, isEmpty);
+    // No large lit areas: snackbar, filled button and selected controls are not kN0 / kN1 fills.
+    for (final k in ['snackBg', 'filledBg', 'chipSelected', 'switchTrackOn', 'checkboxOn']) {
+      expect([kN0, kN1].contains(c[k]), isFalse, reason: k);
+    }
+  });
+
+  test('paletteActionStyle: solid nav by day, dim + outlined at night', () {
+    const none = <WidgetState>{};
+    final day = paletteActionStyle(const Palette(true));
+    expect(day.backgroundColor!.resolve(none), kDNav);
+    expect(day.foregroundColor!.resolve(none), Colors.black);
+    final night = paletteActionStyle(const Palette(false));
+    expect(night.backgroundColor!.resolve(none), kNBg);
+    expect(night.foregroundColor!.resolve(none), kN1);
+    expect(night.side!.resolve(none)!.color, kN2);
+  });
 
   test('day theme: Palette roles, no M3 baseline purple / pink', () {
     final th = paletteTheme(const Palette(true));

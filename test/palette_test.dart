@@ -41,6 +41,15 @@ void main() {
         'tileBg': p.tileBg, 'cardBg': p.cardBg, 'sheetBg': p.sheetBg, 'snackBg': p.snackBg,
         'divider': p.divider, 'border': p.border, 'focus': p.focus,
         'rippleMuted': p.rippleMuted,
+        'emergencyTagFill': p.emergencyTagFill, 'emergencyTagText': p.emergencyTagText,
+        'emergencyTagBorder': p.emergencyTagBorder,
+        'actionFill': p.actionFill, 'actionText': p.actionText, 'actionBorder': p.actionBorder,
+        for (final lit in [true, false]) ...{
+          'alarmBg($lit)': p.alarmBg(lit), 'alarmFg($lit)': p.alarmFg(lit), 'alarmHint($lit)': p.alarmHint(lit),
+        },
+        'bandSegment(bcn)': p.bandSegment('bcn'),
+        'mapZoneCommon': p.mapZoneCommon, 'mapZonePin': p.mapZonePin, 'mapZoneInside': p.mapZoneInside,
+        'inZoneOnBadge': p.inZoneOnBadge, 'dialRing': p.dialRing, 'dialNorth': p.dialNorth,
         'ringIdle': p.ringIdle, 'ringActive': p.ringActive, 'ringArc': p.ringArc,
         // Map roles (basemap, overlays, attribution).
         'mapWater': p.mapWater, 'mapLand': p.mapLand, 'mapLake': p.mapLake,
@@ -62,6 +71,37 @@ void main() {
       expect(leaks, isEmpty,
           reason: 'these night roles leak green/blue light: $leaks');
     });
+  });
+
+  // Night brightness rule: prominence from bright text / thin outlines, never
+  // from a large area filled with kN0 / kN1 (night_pixels_test checks pixels).
+  test('night: fills behind emergency tags, actions and the alarm are dim', () {
+    const p = Palette(false);
+    final lit = [kN0, kN1];
+    expect(lit.contains(p.emergencyTagFill), isFalse);
+    expect(lit.contains(p.actionFill), isFalse);
+    expect(lit.contains(p.alarmBg(true)) || lit.contains(p.alarmBg(false)), isFalse,
+        reason: 'the alarm strobe never fills the screen with kN0 / kN1');
+    // …while the emergency text stays the brightest thing on screen.
+    expect(p.emergencyTagText, kN0);
+    expect(p.emergencyTagBorder, kN0);
+    expect(p.alarmFg(true), kN0);
+    expect(p.alarmFg(false), kN0);
+    // Hint text stays readable on both strobe phases (not equal to the fill).
+    expect(p.alarmHint(false), isNot(p.alarmBg(false)));
+  });
+
+  test('day: EMCOM tag and action button keep the inverted solid style', () {
+    const p = Palette(true);
+    expect(p.emergencyTagFill, kDEmg);
+    expect(p.emergencyTagText, Colors.black);
+    expect(p.actionFill, kDNav);
+    expect(p.actionText, Colors.black);
+    // Day alarm strobe unchanged: white ↔ kDEmg at 90 %.
+    expect(p.alarmBg(true), kDFg0);
+    expect(p.alarmBg(false).toARGB32(), kDEmg.withValues(alpha: 0.9).toARGB32());
+    expect(p.alarmHint(true).toARGB32(), kDEmg.withValues(alpha: 0.55).toARGB32());
+    expect(p.alarmHint(false).toARGB32(), Colors.white38.toARGB32());
   });
 
   test('day map: land, water and line colours are distinguishable', () {

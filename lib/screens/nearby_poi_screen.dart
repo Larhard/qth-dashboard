@@ -16,6 +16,7 @@ import '../services/poi_service.dart';
 import '../services/reference_service.dart';
 import '../services/waypoint_service.dart';
 import '../settings/display_settings.dart';
+import '../theme/material_theme.dart' show paletteActionStyle;
 import '../theme/palette.dart';
 import '../utils/formatting.dart';
 import '../widgets/activation_filter_chip.dart';
@@ -261,7 +262,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
                 bottom: 16 + MediaQuery.paddingOf(sheetCtx).bottom,
                 child: FilledButton.icon(
                   key: const ValueKey('nearbyNavigateHere'),
-                  style: FilledButton.styleFrom(backgroundColor: _pal.nav, foregroundColor: Colors.black),
+                  style: paletteActionStyle(_pal),
                   onPressed: () {
                     Navigator.pop(sheetCtx);
                     _navigate(h);

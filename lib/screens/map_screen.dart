@@ -40,6 +40,7 @@ import '../services/reference_service.dart';
 import '../services/waypoint_service.dart';
 import '../services/zone_overlap_finder.dart';
 import '../settings/display_settings.dart';
+import '../theme/material_theme.dart' show paletteActionStyle;
 import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart' show formatLatF, formatLonF;
 import '../utils/formatting.dart';
@@ -682,10 +683,7 @@ class _MapScreenState extends State<MapScreen> {
       duration: const Duration(milliseconds: 1800),
     ));
 
-  ButtonStyle get _actionStyle => FilledButton.styleFrom(
-        backgroundColor: _pal.nav,
-        foregroundColor: Colors.black,
-      );
+  ButtonStyle get _actionStyle => paletteActionStyle(_pal);
 
   Future<void> _onTapPoi(PoiHit h) async {
     _zone.select(h);

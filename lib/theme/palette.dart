@@ -124,6 +124,10 @@ const kDEmgRingDim = Color(0xFF3D1212); // day: idle ring
 const kNEmgRing    = Color(0xFF2A0000); // night: active progress ring (pure red)
 const kNEmgRingDim = Color(0xFF1A0000); // night: idle ring (pure red)
 const kDEmgArc     = Color(0xFFFF6666); // day: arc animation end colour
+// Day anchor-alarm strobe: kDEmg at 90 %, its 55 % hint, and white-38 % hint on it.
+const kDEmgAlarmBg     = Color(0xE6FF3333);
+const kDEmgAlarmHint   = Color(0x8CFF3333);
+const kDAlarmHintOnRed = Color(0x62FFFFFF);
 const kNEmgArc     = Color(0xFFAA0000); // night: arc animation end colour (pure red)
 
 // Map (lib/map/) — a dark chart in day mode so it sits with the rest of the UI;
@@ -200,6 +204,30 @@ class Palette {
 
   // Ink ripple / tap highlight (kept subtle; night stays on the red ramp)
   Color get rippleMuted => day ? kDFg3 : kN2;
+
+  // NIGHT BRIGHTNESS RULE: prominence comes from bright TEXT and thin OUTLINES,
+  // never from large areas lit with kN0 / kN1 — a solid bright block is the
+  // brightest thing on a black screen and glares (test/night_pixels_test.dart).
+
+  // Emergency tag (bandplan EMCOM centres, `[[x]]` in notes). Day: inverted
+  // solid tag (black on the emergency red). Night: kN0 text + kN0 outline on
+  // the dim card fill — still the most prominent item, without a lit block.
+  Color get emergencyTagFill   => day ? kDEmg : kNBg;
+  Color get emergencyTagText   => day ? Colors.black : kN0;
+  Color get emergencyTagBorder => day ? kDEmg : kN0;
+
+  // Primary action button ("Navigate here", "Navigate"). Day: solid nav fill
+  // with black text. Night: dim fill + kN2 outline, kN1 text.
+  Color get actionFill   => day ? kDNav : kNBg;
+  Color get actionText   => day ? Colors.black : kN1;
+  Color get actionBorder => day ? kDNav : kN2;
+
+  // Anchor ALARM strobe, two phases ([lit] = the phase showing the bright
+  // emergency text). Night: black ↔ kN4 (never a full-screen kN0 fill) with kN0
+  // text in both phases; the siren and the blinking fill carry the alarm.
+  Color alarmBg(bool lit) => lit ? (day ? kDFg0 : Colors.black) : (day ? kDEmgAlarmBg : kN4);
+  Color alarmFg(bool lit) => lit ? emergency : (day ? kDFg0 : kN0);
+  Color alarmHint(bool lit) => lit ? (day ? kDEmgAlarmHint : kN3) : (day ? kDAlarmHintOnRed : kN2);
 
   // Nearby-POI categories (cities, ports, ham-radio programs). Night collapses to
   // the red ramp like every other role; the category tag carries the identity.

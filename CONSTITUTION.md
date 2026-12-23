@@ -252,7 +252,19 @@ field use. A night colour of the form `#RRGGBB` is a bug unless `GG == 00` and
   Material defaults are grey and will leak through otherwise.
 - `Colors.black` and `Colors.transparent` are the only non-`kN*` values allowed
   in night mode (both are within the rule).
-- Screen strobe during anchor alarm alternates black ↔ `kN0`.
+- Screen strobe during anchor alarm alternates black ↔ `kN4` with `kN0` text in both
+  phases — never a full-screen `kN0` fill.
+- **No glare: prominence comes from bright text and thin outlines, not lit areas.**
+  Never fill a large area (tag, button, banner, selected chip, full screen) with
+  `kN0`/`kN1`; use a dim fill (`kNBg`/`kN4`) with a `kN0`/`kN1` outline and text
+  (`Palette.emergencyTagFill/Text/Border`, `Palette.actionFill/Text/Border`,
+  `paletteActionStyle`). Day keeps the inverted solid styles.
+- Verified at pixel level: `test/night_pixels_test.dart` (plus the dashboard, map
+  and waypoints harnesses) renders screens on the night theme and asserts every
+  pixel has G = B = 0 and < 3 % of the screen is brighter than `kN1`
+  (`test/night_pixel_support.dart`); `test/palette_scan_test.dart` rejects colour
+  literals, `Colors.*` other than black/transparent, `ThemeData.dark()` and
+  DropdownButtons without explicit underline/arrow colours.
 - Snackbars: `kNBg` background, `kN2` text. Tooltips: `kNBg` background, `kN1` text.
 
 ### Day palette (`kD*`) — semantic colours

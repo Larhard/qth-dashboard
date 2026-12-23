@@ -21,6 +21,7 @@ import '../refdata/activation_rules.dart';
 import '../services/activation_zone_service.dart';
 import '../services/pinned_zones_service.dart';
 import '../services/zone_overlap_finder.dart';
+import '../theme/material_theme.dart' show paletteActionStyle;
 import '../theme/palette.dart';
 import '../utils/formatting.dart';
 import 'poi_widgets.dart' show PoiTag;
@@ -431,7 +432,7 @@ class _PinnedList extends StatelessWidget {
     Widget action(Key k, IconData icon, String text, VoidCallback onTap, {bool filled = false}) => filled
         ? FilledButton.icon(
             key: k,
-            style: FilledButton.styleFrom(backgroundColor: pal.nav, foregroundColor: Colors.black),
+            style: paletteActionStyle(pal),
             onPressed: onTap,
             icon: Icon(icon, size: 18),
             label: Text(text),

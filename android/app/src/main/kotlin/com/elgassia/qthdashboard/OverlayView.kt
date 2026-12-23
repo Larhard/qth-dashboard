@@ -35,12 +35,14 @@ class OverlayView(context: Context) : View(context) {
     @Volatile var headingValid = true
     @Volatile var windRose = false
     @Volatile var secondaryBearing = Float.NaN
-    @Volatile var primaryColor = Color.WHITE
-    @Volatile var secondaryColor = Color.GRAY
-    @Volatile var northColor = Color.RED
-    @Volatile var ringColor = Color.WHITE
+    // Fallbacks until Dart pushes its Palette colours (CONSTITUTION §4: they must
+    // obey the night pure-red rule, G = B = 0): the kN1 / kN2 / kN0 ramp values.
+    @Volatile var primaryColor = 0xFFCC0000.toInt()
+    @Volatile var secondaryColor = 0xFF9A0000.toInt()
+    @Volatile var northColor = 0xFFFF0000.toInt()
+    @Volatile var ringColor = 0xFF9A0000.toInt()
     @Volatile var bgColor = 0xCC000000.toInt()
-    @Volatile var textColor = Color.WHITE
+    @Volatile var textColor = 0xFFCC0000.toInt()
     // Info lines (city / waypoint / MOB / anchor), each with its palette colour.
     // Each line is a croppable [lineLabels] (name) plus an always-visible
     // [lineValues] (heading + distance) drawn flush-right so it is never pushed off.

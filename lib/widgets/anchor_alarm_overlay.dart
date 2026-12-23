@@ -209,10 +209,9 @@ class AnchorAlarmOverlay extends StatelessWidget {
           animation: strobe,
           builder: (_, __) {
             final bright = strobe.value > 0.5;
-            final fg = bright ? pal.emergency : pal.pick(Colors.white, Colors.black);
-            final bg = bright
-                ? pal.pick(Colors.white, Colors.black)
-                : pal.pick(kDEmg.withValues(alpha: 0.9), kN0);
+            // Night: black ↔ kN4 with kN0 text — never a full-screen kN0 fill.
+            final fg = pal.alarmFg(bright);
+            final bg = pal.alarmBg(bright);
             final svc = AnchorService.instance;
             final muted = svc.reasons(muted: true);
             return Container(
@@ -258,9 +257,7 @@ class AnchorAlarmOverlay extends StatelessWidget {
                             textAlign: TextAlign.center,
                             style: TextStyle(
                                 fontSize: 12,
-                                color: bright
-                                    ? pal.pick(kDEmg.withValues(alpha: 0.55), kN3)
-                                    : pal.pick(Colors.white38, kN4))),
+                                color: pal.alarmHint(bright))),
                       ],
                     ),
                   ),

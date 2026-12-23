@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../utils/units.dart';
 import '../utils/app_info.dart';
+import '../theme/material_theme.dart';
 
 /// About / Legal screen.
 ///
@@ -128,10 +129,15 @@ class AboutScreen extends StatelessWidget {
               final textColor = dayMode ? kDFg1     : kN2;
               final dimColor  = dayMode ? kDFg3     : kN3;
               final divColor  = dayMode ? kDDiv     : kNDiv;
+              final pal       = Palette.of(dayMode);
+              final base      = paletteTheme(pal, surface: bg);
               Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => Theme(
-                  data: ThemeData.dark().copyWith(
+                  // Built on the Palette theme so every Material default
+                  // (ripples, selection, progress, focus) is pinned too —
+                  // ThemeData.dark() would leak white/grey splashes at night.
+                  data: base.copyWith(
                     scaffoldBackgroundColor: bg,
                     canvasColor: bg,
                     cardColor: bg,
@@ -145,20 +151,18 @@ class AboutScreen extends StatelessWidget {
                       titleTextStyle: TextStyle(
                           color: headColor, fontSize: 20, fontWeight: FontWeight.w600),
                     ),
-                    colorScheme: ColorScheme.dark(
-                      surface: bg,
+                    colorScheme: base.colorScheme.copyWith(
                       onSurface: textColor,
                       primary: headColor,
                       onPrimary: bg,
                       secondary: textColor,
                       onSecondary: bg,
-                      surfaceTint: Colors.transparent,
                       // M3 Divider and similar elements use outlineVariant
                       outline: divColor,
                       outlineVariant: divColor,
                     ),
                     // LicensePage renders its text via textTheme, not just colorScheme.
-                    textTheme: ThemeData.dark().textTheme.apply(
+                    textTheme: base.textTheme.apply(
                       bodyColor:    textColor,
                       displayColor: headColor,
                     ),

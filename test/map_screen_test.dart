@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -31,10 +32,13 @@ import 'package:qth_dashboard/services/activation_zone_service.dart';
 import 'package:qth_dashboard/services/pinned_zones_service.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
+import 'package:qth_dashboard/theme/material_theme.dart';
+import 'package:qth_dashboard/theme/palette.dart';
 import 'package:qth_dashboard/utils/formatting.dart';
 import 'package:qth_dashboard/widgets/pinned_zones_ui.dart';
 import 'package:qth_dashboard/widgets/ref_detail_sheet.dart';
 
+import 'night_pixel_support.dart';
 import 'zone_fixtures.dart';
 
 class _Bundle extends CachingAssetBundle {
@@ -77,6 +81,14 @@ class _FakeTiles extends TileProvider {
     disposed++;
     super.dispose();
   }
+}
+
+/// Serves the same PNG for every tile.
+class _PngTiles extends TileProvider {
+  final Uint8List png;
+  _PngTiles(this.png);
+  @override
+  ImageProvider getImage(TileCoordinates coordinates, TileLayer options) => MemoryImage(png);
 }
 
 RefTable _table(List<(String, double, double)> rows) => RefTable.fromColumns(
@@ -167,12 +179,15 @@ void main() {
       Future<bool> Function(Uri url)? openLink,
       ActivationZoneService? zoneService,
       PinnedZones? pinnedZones,
-      bool dayMode = true}) async {
+      bool dayMode = true,
+      bool appTheme = false}) async {
     tester.view.physicalSize = const Size(400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
     bool? result;
     await tester.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: appTheme ? paletteTheme(Palette.of(dayMode)) : null, // as in main.dart
       home: Builder(
         builder: (ctx) => Scaffold(
           body: Center(
@@ -481,6 +496,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(ws.activeId, isNull);
     expect(find.byType(MapScreen), findsOneWidget, reason: 'stopping keeps the map open');
+  });
+
+  // Pixel level (night_pixel_support.dart): the map screen on the night theme
+  // with colourful raster tiles (white paper, green and blue areas), POI dots,
+  // a route, a nav waypoint and a MOB — every pixel pure red (the tile filter
+  // must remove all colour), no large kN0-level area; then the offline basemap.
+  testWidgets('night pixels: raster tiles, POIs, route, MOB — pure red, no glare', (tester) async {
+    await loadNightTestFonts();
+    final png = (await tester.runAsync(() async {
+      final rec = ui.PictureRecorder();
+      final c = ui.Canvas(rec);
+      c.drawRect(const Rect.fromLTWH(0, 0, 256, 256), Paint()..color = const Color(0xFFFFFFFF));
+      c.drawRect(const Rect.fromLTWH(0, 0, 128, 128), Paint()..color = const Color(0xFF2E7D32));
+      c.drawRect(const Rect.fromLTWH(128, 128, 128, 128), Paint()..color = const Color(0xFF1565C0));
+      c.drawLine(const Offset(0, 200), const Offset(256, 60), Paint()..color = const Color(0xFFFFC107)..strokeWidth = 6);
+      final img = await rec.endRecording().toImage(256, 256);
+      final b = await img.toByteData(format: ui.ImageByteFormat.png);
+      return b!.buffer.asUint8List();
+    }))!;
+    final ws = WaypointService.instance;
+    ws.navigateTo('Hut', 50.02, 15.03);
+    ws.addEmergency(49.99, 14.98);
+    final data = _FakeData(sota, pota)..potaLoad.complete(null);
+    await open(tester, data,
+        position: _pos(50, 15), dayMode: false, appTheme: true, loadTiles: () async => ProviderTiles(provider: _PngTiles(png), attribution: 'Test map'));
+    // Let the tile images decode (real async), then paint them.
+    for (var i = 0; i < 3; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(map(tester).tiles, isA<ProviderTiles>());
+    await expectNightSafe(tester, 'map: raster tiles + POIs + route + MOB');
+
+    await tester.tap(find.byTooltip('Map layer'));
+    await tester.pumpAndSettle();
+    await expectNightSafe(tester, 'map: layer menu');
+    await tester.tap(find.text('Offline basemap').last);
+    await tester.pumpAndSettle();
+    await expectNightSafe(tester, 'map: offline basemap');
+    ws.clearEmergency();
+    ws.deactivate();
   });
 
   testWidgets('MOB marker: Delete asks first; Cancel keeps it, Delete removes it and stops navigating', (tester) async {

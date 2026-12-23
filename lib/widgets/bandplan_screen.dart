@@ -45,8 +45,9 @@ String _bare(Band b, int hz) {
   return s.substring(0, s.lastIndexOf(' '));
 }
 
-/// `**bold**` → bold, `[[x]]` → emergency (inverted: black on the emergency
-/// colour — pure red at night).
+/// `**bold**` → bold, `[[x]]` → emergency ([Palette.emergencyTagText] on
+/// [Palette.emergencyTagFill]: inverted by day; kN0 text on the dim card fill at
+/// night — no bright block).
 List<InlineSpan> bandplanRich(String s, TextStyle base, Palette p) {
   final out = <InlineSpan>[];
   final re = RegExp(r'\*\*(.+?)\*\*|\[\[(.+?)\]\]');
@@ -58,7 +59,8 @@ List<InlineSpan> bandplanRich(String s, TextStyle base, Palette p) {
     } else {
       out.add(TextSpan(
           text: ' ${m.group(2)} ',
-          style: base.copyWith(fontWeight: FontWeight.w700, color: Colors.black, backgroundColor: p.emergency)));
+          style: base.copyWith(
+              fontWeight: FontWeight.w700, color: p.emergencyTagText, backgroundColor: p.emergencyTagFill)));
     }
     at = m.end;
   }
@@ -365,6 +367,9 @@ class _BandplanScreenState extends State<BandplanScreen> {
   }
 }
 
+/// EMCOM centre tag. Day: solid emergency-red tag with black text. Night: kN0
+/// text + 1.5 px kN0 outline on the dim card fill, so it stays the most
+/// prominent item without a large full-brightness block ([Palette.emergencyTagFill]).
 class _EmcomTag extends StatelessWidget {
   final String text;
   final bool dayMode;
@@ -373,15 +378,18 @@ class _EmcomTag extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(dayMode);
+    final fg = p.emergencyTagText;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(color: p.emergency, borderRadius: BorderRadius.circular(3)),
+      decoration: BoxDecoration(
+          color: p.emergencyTagFill,
+          border: Border.all(color: p.emergencyTagBorder, width: 1.5),
+          borderRadius: BorderRadius.circular(3)),
       child: Row(mainAxisSize: MainAxisSize.min, children: [
-        const Icon(Icons.warning_amber_rounded, size: 14, color: Colors.black),
+        Icon(Icons.warning_amber_rounded, size: 14, color: fg),
         const SizedBox(width: 3),
         Flexible(
-          child: Text(text,
-              style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: Colors.black)),
+          child: Text(text, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg)),
         ),
       ]),
     );

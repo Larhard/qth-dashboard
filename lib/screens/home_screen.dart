@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:geolocator/geolocator.dart';
 import '../config/tuning.dart';
+import '../theme/material_theme.dart' show paletteActionStyle;
 import '../controllers/build_memo.dart';
 import '../controllers/driving_mode.dart';
 import '../controllers/mob_fix.dart';
@@ -1947,7 +1948,7 @@ class _HomeScreenState extends State<HomeScreen>
             bottom: 16 + MediaQuery.paddingOf(sheetCtx).bottom, // above the system nav bar
             child: FilledButton.icon(
               key: const ValueKey('dashNavigateHere'),
-              style: FilledButton.styleFrom(backgroundColor: _pal.nav, foregroundColor: Colors.black),
+              style: paletteActionStyle(_pal),
               onPressed: () => Navigator.pop(sheetCtx, true),
               icon: const Icon(Icons.navigation_outlined),
               label: const Text('Navigate here'),

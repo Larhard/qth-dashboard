@@ -94,6 +94,7 @@ ThemeData paletteTheme(Palette p, {Color surface = Colors.black}) {
     dialogTheme: DialogThemeData(backgroundColor: p.sheetBg, surfaceTintColor: Colors.transparent),
     // overlayColor takes precedence over splashColor inside a TabBar.
     tabBarTheme: TabBarThemeData(
+      indicatorColor: p.textPrimary,
       overlayColor: WidgetStateProperty.resolveWith((states) {
         if (states.contains(WidgetState.pressed)) return p.rippleMuted.withValues(alpha: 0.22);
         if (states.contains(WidgetState.hovered)) return p.rippleMuted.withValues(alpha: 0.10);
@@ -107,5 +108,79 @@ ThemeData paletteTheme(Palette p, {Color surface = Colors.black}) {
       waitDuration: const Duration(milliseconds: 600),
     ),
     scrollbarTheme: ScrollbarThemeData(thumbColor: WidgetStatePropertyAll(p.textFaint)),
+    // ThemeData's dark-brightness fallbacks are white / grey (white38 disabled,
+    // white60 hints, white70 unselected controls, grey[700] headers): pin them.
+    disabledColor: p.textFaint,
+    hintColor: p.textDim,
+    unselectedWidgetColor: p.textDim,
+    secondaryHeaderColor: p.cardBg,
+    shadowColor: Colors.black,
+    // M3 snackbars default to inverseSurface — a full-width bright block.
+    snackBarTheme: SnackBarThemeData(
+      backgroundColor: p.snackBg,
+      contentTextStyle: TextStyle(color: p.textSecondary, fontSize: 13),
+      actionTextColor: p.textPrimary,
+      closeIconColor: p.textDim,
+    ),
+    progressIndicatorTheme: ProgressIndicatorThemeData(
+      color: p.textDim,
+      linearTrackColor: p.divider,
+      circularTrackColor: Colors.transparent,
+    ),
+    // Night only (day keeps the M3 defaults): selected controls are filled with
+    // primary (kN1) by M3; use dimmer roles so checked boxes are not lit blocks.
+    switchTheme: p.day ? null : SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? p.textPrimary : p.textFaint),
+      trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? p.textDim : p.tileBg),
+      trackOutlineColor: WidgetStatePropertyAll(p.border),
+    ),
+    checkboxTheme: p.day ? null : CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? p.textSecondary : Colors.transparent),
+      checkColor: const WidgetStatePropertyAll(Colors.black),
+      side: BorderSide(color: p.textDim, width: 1.5),
+    ),
+    radioTheme: p.day ? null : RadioThemeData(
+      fillColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? p.textSecondary : p.textDim),
+    ),
+    sliderTheme: p.day ? null : SliderThemeData(
+      activeTrackColor: p.textDim,
+      inactiveTrackColor: p.divider,
+      thumbColor: p.textSecondary,
+      overlayColor: p.rippleMuted.withValues(alpha: 0.2),
+      activeTickMarkColor: p.textSecondary,
+      inactiveTickMarkColor: p.border,
+      valueIndicatorColor: p.snackBg,
+      valueIndicatorTextStyle: TextStyle(color: p.textPrimary),
+    ),
+    chipTheme: p.day ? null : ChipThemeData(
+      backgroundColor: p.tileBg,
+      selectedColor: p.cardBg,
+      disabledColor: p.tileBg,
+      side: BorderSide(color: p.border),
+      labelStyle: TextStyle(color: p.textSecondary),
+      secondaryLabelStyle: TextStyle(color: p.textPrimary),
+      checkmarkColor: p.textPrimary,
+      surfaceTintColor: Colors.transparent,
+    ),
+    popupMenuTheme: PopupMenuThemeData(
+      color: p.sheetBg,
+      surfaceTintColor: Colors.transparent,
+      textStyle: TextStyle(color: p.textPrimary),
+    ),
+    // Default FilledButton = the Palette action style (dim + outlined at night).
+    filledButtonTheme: FilledButtonThemeData(style: paletteActionStyle(p)),
   );
 }
+
+/// The primary action button style ("Navigate here"): day = solid nav fill
+/// with black text; night = [Palette.actionFill] (dim) + a thin
+/// [Palette.actionBorder] outline with kN1 text — no lit block at night.
+ButtonStyle paletteActionStyle(Palette p) => FilledButton.styleFrom(
+      backgroundColor: p.actionFill,
+      foregroundColor: p.actionText,
+      side: p.day ? null : BorderSide(color: p.actionBorder, width: 1.5),
+    );

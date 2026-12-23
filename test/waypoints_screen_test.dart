@@ -13,6 +13,8 @@ import 'package:qth_dashboard/utils/coordinate_utils.dart' show formatLatF, form
 import 'package:qth_dashboard/utils/gpx_utils.dart';
 import 'package:qth_dashboard/utils/units.dart';
 
+import 'night_pixel_support.dart';
+
 // B2 UX fixes on the Waypoints ("Menu") screen: undo / MOB confirm on
 // multi-delete, Navigation stopped + UNDO, "Use current position", the
 // elapsed-text ticker, layout at 360 dp × 1.3 and night pure red.
@@ -97,6 +99,7 @@ void main() {
     t.view.devicePixelRatio = 1;
     addTearDown(t.view.reset);
     await t.pumpWidget(MaterialApp(
+      debugShowCheckedModeBanner: false,
       theme: paletteTheme(Palette.of(day)),
       builder: (c, child) =>
           MediaQuery(data: MediaQuery.of(c).copyWith(textScaler: TextScaler.linear(scale)), child: child!),
@@ -129,6 +132,27 @@ void main() {
     await t.tap(find.byTooltip('Select waypoints'));
     await t.pumpAndSettle();
   }
+
+  // Pixel level (night_pixel_support.dart): the waypoints menu at night — the
+  // list with a MOB, an active nav target and imported points, select mode and
+  // the add sheet — every pixel pure red, no large kN0-level area.
+  testWidgets('night pixels: list, select mode, add sheet — pure red, no glare', (t) async {
+    await loadNightTestFonts();
+    seed(['Alpha', 'Bravo', 'Charlie']);
+    ws.setActive(ws.waypoints.first.id);
+    ws.addEmergency(50.2, 19.1);
+    await open(t, day: false);
+    await expectNightSafe(t, 'waypoints menu');
+    await selectMode(t);
+    await t.tap(find.byTooltip('Select all (MOB points only by ticking them)'));
+    await t.pump();
+    await expectNightSafe(t, 'waypoints: select mode, all selected');
+    await t.tap(find.byTooltip('Exit selection mode'));
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Add waypoint'));
+    await t.pumpAndSettle();
+    await expectNightSafe(t, 'waypoints: add sheet');
+  });
 
   group('multi-select delete', () {
     testWidgets('8 s UNDO restores; without it the points are deleted', (t) async {

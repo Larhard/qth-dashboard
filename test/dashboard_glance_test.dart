@@ -15,6 +15,7 @@ import 'package:qth_dashboard/models/poi_hit.dart';
 import 'package:qth_dashboard/services/in_zone_service.dart';
 import 'package:qth_dashboard/services/waypoint_service.dart';
 import 'package:qth_dashboard/settings/display_settings.dart';
+import 'package:qth_dashboard/theme/material_theme.dart';
 import 'package:qth_dashboard/theme/palette.dart';
 import 'package:qth_dashboard/utils/formatting.dart' show SpeedUnit;
 import 'package:qth_dashboard/widgets/city_section.dart';
@@ -28,6 +29,8 @@ import 'package:qth_dashboard/widgets/in_zone_badge.dart';
 import 'package:qth_dashboard/widgets/reference_section.dart';
 import 'package:qth_dashboard/widgets/rel_bearing_arrow.dart';
 import 'package:qth_dashboard/widgets/waypoint_sections.dart';
+
+import 'night_pixel_support.dart';
 
 // S26 glance-and-go dashboard: the layout at every supported resolution
 // (CONSTITUTION §3; the user's phone, Ulefone Armor Mini 20T Pro 720×1600 @
@@ -707,6 +710,36 @@ void main() {
       for (final c in [fg, bg, side.color]) {
         expect(_pureRedOrBlack(c), isTrue, reason: '$c');
       }
+    });
+
+    // Pixel level (night_pixel_support.dart): the whole dashboard on the app's
+    // night theme — every pixel pure red, no large kN0-level area — with the
+    // MOB button, then with the POI + nav + MOB cards, portrait and landscape.
+    testWidgets('night pixels: pure red, no glare (MOB button, MOB + nav cards)', (t) async {
+      addTearDown(t.view.reset);
+      addTearDown(clearWaypoints);
+      await loadNightTestFonts();
+      Future<void> check(String what, Size size, Widget child) async {
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        await t.pumpWidget(MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: paletteTheme(Palette.of(false)),
+            home: Scaffold(backgroundColor: Colors.black, body: child)));
+        await t.pump(const Duration(milliseconds: 400));
+        await expectNightSafe(t, what);
+      }
+
+      clearWaypoints();
+      await check('dashboard: POI + MOB button', _usable(360, 800, false), _portrait(_vm(false, _ref), driving: false));
+      final ws = WaypointService.instance;
+      ws.navigateTo('Hut', 50.3, 20.2);
+      ws.addEmergency(50.079, 19.939);
+      await check('dashboard: POI + nav + MOB card', _usable(360, 800, false),
+          _portrait(_vm(false, _longCity), driving: false));
+      await check('dashboard: driving', _usable(360, 800, false),
+          _portrait(_vm(false, _ref, speed: 16.7), driving: true));
+      await check('dashboard: landscape', _usable(360, 800, true), _landscape(_vm(false, _longCity), driving: false));
     });
   });
 
