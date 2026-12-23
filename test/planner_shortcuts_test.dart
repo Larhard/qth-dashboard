@@ -78,6 +78,13 @@ class FakeHost implements PlannerCommandHost {
   void toggleWaypoints() => calls.add('waypoints');
   @override
   void showLicences() => calls.add('licences');
+  bool locate = true;
+  @override
+  bool get canLocate => locate;
+  @override
+  void toggleMyLocation() => calls.add('my_location');
+  @override
+  void goToMyLocation() => calls.add('go_my_location');
 }
 
 KeyChord c(String ch) => KeyChord.char(ch);

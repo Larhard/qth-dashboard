@@ -269,6 +269,22 @@ abstract final class PlannerTuning {
   /// The command palette lists this many recently used commands first.
   static const int paletteRecentMax = 8;
 
+  /// "Use my location" (browser geolocation, off by default): one
+  /// `watchPosition` with high accuracy; a cached fix up to [locationMaxAgeMs]
+  /// old is accepted, and the browser reports a timeout after
+  /// [locationTimeoutMs] without a fix (the watch keeps trying).
+  static const int locationMaxAgeMs = 10000;
+  static const int locationTimeoutMs = 30000;
+
+  /// A new fix redraws the marker only when it moved at least this far (m) or
+  /// its accuracy changed by at least [locationMinAccuracyChangeM] (m) — a
+  /// still laptop reporting jitter does not repaint the map.
+  static const double locationMinMoveM = 1;
+  static const double locationMinAccuracyChangeM = 1;
+
+  /// "Go to my location" zooms in to at least this level.
+  static const double locationGoToZoom = 15;
+
   /// Start view (central Europe) when nothing is saved.
   static const double startLat = 50;
   static const double startLon = 15;

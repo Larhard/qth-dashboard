@@ -19,6 +19,7 @@ import '../widgets/bandplan_screen.dart' show BandplanScreen;
 import '../widgets/program_guide_screen.dart' show ProgramGuideScreen, ProgramListScreen;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
+import 'planner_geo.dart' show GeoSource;
 import 'planner_history.dart';
 import 'planner_router.dart';
 import 'planner_screen.dart';
@@ -46,6 +47,10 @@ class PlannerApp extends StatefulWidget {
   /// the platform's, IndexedDB in the browser).
   final TileCacheAdmin? tileCache;
 
+  /// "Use my location" (tests inject a fake; default: the browser's
+  /// geolocation, off until the user turns it on).
+  final GeoSource? geo;
+
   /// The browser's Back (default: `window.history.back()` on the web, none
   /// elsewhere); tests inject a fake browser history.
   final VoidCallback? Function() historyBack;
@@ -59,6 +64,7 @@ class PlannerApp extends StatefulWidget {
       this.pinnedZones,
       this.offline,
       this.tileCache,
+      this.geo,
       this.historyBack = browserHistoryBack});
 
   @override
@@ -82,6 +88,7 @@ class _PlannerAppState extends State<PlannerApp> {
         pinnedZones: widget.pinnedZones,
         offline: widget.offline,
         tileCache: widget.tileCache,
+        geo: widget.geo,
         keys: _keys),
     screensFor: _screens,
   );

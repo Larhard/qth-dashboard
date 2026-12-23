@@ -358,7 +358,11 @@ should fit one of these rather than invent a new structure:
   lists — most program sites block browser CORS), so it has no in-app update.
   It must stay web-safe: no `dart:io`, no platform channels, no
   `flutter_compass`, no sqlite/MBTiles in its import graph (use conditional
-  imports like `services/ref_storage.dart`).
+  imports like `services/ref_storage.dart`). Its optional **Use my location**
+  (browser geolocation, `planner/planner_my_location.dart`) is off by default:
+  no geolocation call or permission prompt until the user turns it on; it
+  resumes on a later visit only when the browser already grants it. The
+  position stays in the page: never sent, stored, or put in the address.
 - **User data stays on the device.** Waypoints and activation dates are stored
   locally per device (GetStorage) or per browser (localStorage on the web).
   They move between devices only through files the user exports and imports
@@ -565,6 +569,8 @@ lib/
 │   ├── planner_widgets.dart     # Chips, legend, search box, side panel, dialogs
 │   ├── planner_shortcuts.dart   # Keyboard: ONE command registry (keys, help, palette, tooltips) + dispatcher
 │   ├── planner_keys_ui.dart     # `?` help, `:` / Ctrl+K palette, `p` program picker, count hint
+│   ├── planner_my_location.dart # Optional "Use my location": controller (off by default) + position layer
+│   ├── planner_geo*.dart        # Browser geolocation behind GeoSource (web impl / none off the web)
 │   └── poi_details.dart         # The phone's detail sheets in a bottom sheet
 ├── screens/
 │   ├── home_screen.dart         # Primary dashboard (large; see §10 for split plan)

@@ -242,6 +242,18 @@ browser on Windows or Linux. It is a static site (see
   last map position.
 - **Bandplan** and **Program guides** have their own toolbar buttons (and
   stay in the ⋮ menu).
+- **Use my location** (optional, **off by default**; ⋮ menu, the palette, or
+  the location button on the map). Nothing asks the browser for your position
+  until you turn it on. When on, the map shows your position with an accuracy
+  circle, and POI details show the bearing and distance from you. The map does
+  not follow you: **Go to my location** (the map button or `m`) centres it
+  once. The choice is remembered. On a later visit it resumes without asking
+  only if the browser already allows location for the site; otherwise it
+  waits for a click. Turning it off stops location at once. It needs a secure
+  page (https or localhost); on plain http it shows as unavailable. Your
+  position stays in this browser: it is never sent anywhere, stored, or put in
+  the address bar (the online map tiles for the area you view are loaded as
+  usual).
 
 #### Keyboard shortcuts
 
@@ -263,6 +275,7 @@ drives the keys, the `?` help, the palette and the tooltips.
 | `1`–`9` | Toggle the first nine layers, in chip order (each chip shows its digit). A digit followed within 0.4 s by a move or zoom key is a count instead |
 | `p` | Program picker: type to filter, `j k` / `↑ ↓` move, `Space` toggles (stays open), `Enter` toggles and closes, `a` all on, `x` all off (`a` / `x` / `j` / `k` only while the filter is empty) |
 | `/` | Search box. After a search: `n` / `Shift+N` next / previous result (centred), `Enter` opens its details |
+| `m` | Go to my location (when "Use my location" is on; otherwise a hint). Turn it on / off from the ⋮ menu or the palette (`:gps`) |
 
 Browser and system keys (`Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+R`, `F5`, Alt and
 Meta combinations) are never taken.

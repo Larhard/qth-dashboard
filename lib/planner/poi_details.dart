@@ -5,6 +5,7 @@ library;
 
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart' show Position;
 
 import '../models/poi_hit.dart';
 import '../services/activation_zone_service.dart' show ZoneState;
@@ -22,6 +23,7 @@ Future<void> showPlannerPoiDetails(
   required bool dayMode,
   required VoidCallback onAddWaypoint,
   void Function(List<PoiHit> hits, double radiusM)? onShowPlaygrounds,
+  Position? position,
   ValueListenable<ZoneState>? zone,
   Widget? zoneActions,
   double maxWidth = 600,
@@ -36,6 +38,7 @@ Future<void> showPlannerPoiDetails(
     builder: (ctx) => PlannerPoiDetails(
       hit: hit,
       dayMode: dayMode,
+      position: position,
       zone: zone,
       zoneActions: zoneActions,
       onAddWaypoint: () {
@@ -54,8 +57,8 @@ Future<void> showPlannerPoiDetails(
 
 /// The detail sheet with an "Add as waypoint" button floating at its bottom
 /// right; the sheet's content ends with room for it, so the button never covers
-/// a row or the sheet's own buttons. No own position on the PC, so
-/// distance-dependent rows stay hidden.
+/// a row or the sheet's own buttons. Distance-dependent rows show only with
+/// [position] ("Use my location" on; [hit] then measured from it).
 class PlannerPoiDetails extends StatelessWidget {
   final PoiHit hit;
   final bool dayMode;
@@ -67,12 +70,16 @@ class PlannerPoiDetails extends StatelessWidget {
 
   /// "Pin zone" / "Find overlapping" (ZonePinActions); null: none.
   final Widget? zoneActions;
+
+  /// The browser's position ("Use my location"); null: none.
+  final Position? position;
   const PlannerPoiDetails(
       {super.key,
       required this.hit,
       required this.dayMode,
       required this.onAddWaypoint,
       this.onShowPlaygrounds,
+      this.position,
       this.zone,
       this.zoneActions});
 
@@ -83,7 +90,7 @@ class PlannerPoiDetails extends StatelessWidget {
         ? RefDetailSheet(
             hit: hit,
             dayMode: dayMode,
-            position: null,
+            position: position,
             speedUnit: loadSpeedUnit(),
             coordFormat: loadCoordFormat(),
             locatorType: loadLocatorType(),
@@ -94,7 +101,7 @@ class PlannerPoiDetails extends StatelessWidget {
         : CityDetailSheet(
             nc: (city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg),
             dayMode: dayMode,
-            position: null,
+            position: position,
             speedUnit: loadSpeedUnit(),
             coordFormat: loadCoordFormat(),
             locatorType: loadLocatorType(),

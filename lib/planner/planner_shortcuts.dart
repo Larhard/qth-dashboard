@@ -249,6 +249,13 @@ abstract interface class PlannerCommandHost {
   void openTileCache();
   void toggleWaypoints();
   void showLicences();
+
+  /// "Use my location" (browser geolocation, optional): [canLocate] — the
+  /// browser offers it (secure page); [toggleMyLocation] turns it on / off (a
+  /// user action: the browser may prompt); [goToMyLocation] centres the map.
+  bool get canLocate;
+  void toggleMyLocation();
+  void goToMyLocation();
 }
 
 const _left = KeyChord.key(LogicalKeyboardKey.arrowLeft);
@@ -272,7 +279,9 @@ abstract final class Cmd {
       offline = 'offline',
       tileCache = 'tile_cache',
       waypoints = 'waypoints',
-      licences = 'licences';
+      licences = 'licences',
+      myLocation = 'my_location',
+      goToMyLocation = 'go_my_location';
 
   static String layer(PoiCategory c) => 'layer_${c.id}';
 }
@@ -395,6 +404,23 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         scope: ShortcutScope.map,
         aliases: const ['waypoints', 'panel'],
         run: (_, __) => h.toggleWaypoints()),
+    PlannerCommand(
+        id: Cmd.goToMyLocation,
+        label: 'Go to my location',
+        group: ShortcutGroup.map,
+        scope: ShortcutScope.map,
+        keys: const [KeyChord.char('m')],
+        aliases: const ['me', 'here', 'gps', 'myloc'],
+        available: () => h.canLocate,
+        run: (_, __) => h.goToMyLocation()),
+    PlannerCommand(
+        id: Cmd.myLocation,
+        label: 'Use my location (on / off)',
+        group: ShortcutGroup.map,
+        scope: ShortcutScope.map,
+        aliases: const ['location', 'gps', 'geolocation'],
+        available: () => h.canLocate,
+        run: (_, __) => h.toggleMyLocation()),
     // Screens
     PlannerCommand(
         id: Cmd.bandplan,

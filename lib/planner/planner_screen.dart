@@ -49,8 +49,11 @@ import '../widgets/bandplan_screen.dart' show openBandplan;
 import '../widgets/program_guide_screen.dart' show openProgramList;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
+import 'planner_geo.dart';
+import 'planner_geo_browser.dart';
 import 'planner_gpx.dart';
 import 'planner_keys_ui.dart';
+import 'planner_my_location.dart';
 import 'planner_offline.dart';
 import 'planner_router.dart';
 import 'planner_search.dart';
@@ -80,8 +83,13 @@ class PlannerScreen extends StatefulWidget {
       this.overlapFinder,
       this.offline,
       this.tileCache,
+      this.geo,
       this.nav,
       this.keys});
+
+  /// "Use my location" (optional, off by default); default: the browser's
+  /// geolocation ([browserGeoSource]; none off the web, so not offered).
+  final GeoSource? geo;
 
   /// Where the app shell's key handler finds this screen's commands (null:
   /// no keyboard shortcuts).
@@ -198,6 +206,52 @@ class _PlannerScreenState extends State<PlannerScreen>
 
   late final TileCacheAdmin? _tileCache = widget.tileCache ?? platformTileCacheAdmin();
 
+  /// "Use my location" (planner_my_location.dart): off until the user turns it on.
+  late final MyLocationController _myLoc = MyLocationController(
+    source: widget.geo ?? browserGeoSource(),
+    readOn: () => GetStorage().read<bool>(MyLocationController.storageKey) ?? false,
+    writeOn: (on) => GetStorage().write(MyLocationController.storageKey, on),
+  )
+    ..onMessage = _safeSnack
+    ..onCentre = _centreOn;
+
+  /// The map was centred on the own position and not moved since: the
+  /// address bar keeps its old view (the position never goes into an address
+  /// or the history).
+  bool _atMyLocation = false;
+
+  void _onMyLoc() {
+    if (mounted) setState(() {});
+  }
+
+  /// "Go to my location": the map button turns the feature on ([turnOn]: an
+  /// explicit click; the browser may prompt); the key only hints while off.
+  void _goToMyLocation({bool turnOn = false}) {
+    final l = _myLoc;
+    if (!l.available) {
+      if (l.offered) _snack('My location is unavailable: ${l.unavailableReason ?? 'not supported'}');
+      return;
+    }
+    if (!l.isOn) {
+      if (turnOn) {
+        l.setOn(true, centre: true);
+      } else {
+        _snack('My location is off — turn it on in the ⋮ menu or with the location button');
+      }
+      return;
+    }
+    if (!l.goTo()) _snack('Waiting for your position…');
+  }
+
+  void _centreOn(GeoFix f) {
+    final cam = _camera;
+    if (cam == null || !mounted) return;
+    _camAnimC?.stop();
+    _camTo = null;
+    _atMyLocation = true;
+    _map.move(LatLng(f.lat, f.lon), math.max(cam.zoom, PlannerTuning.locationGoToZoom));
+  }
+
   void _openTileCache() {
     final t = _tileCache;
     if (t != null) showTileCacheDialog(context, dayMode: c.dayMode, cache: t, inBrowser: true);
@@ -230,6 +284,8 @@ class _PlannerScreenState extends State<PlannerScreen>
     _pins.ensureLoaded(); // the planner may look park boundaries up online
     final keys = widget.keys;
     if (keys != null) keys.dispatcher = _keys;
+    _myLoc.addListener(_onMyLoc);
+    _myLoc.init(); // resumes only if it was on and the browser would not prompt
   }
 
   void _onPins() {
@@ -254,6 +310,8 @@ class _PlannerScreenState extends State<PlannerScreen>
     _zone.dispose();
     _offline?.updates.removeListener(_onOfflineUpdate);
     _offline?.dispose();
+    _myLoc.removeListener(_onMyLoc);
+    _myLoc.dispose(); // stops the watch
     _lifecycle.dispose();
     c.flushView();
     _map.dispose();
@@ -375,6 +433,7 @@ class _PlannerScreenState extends State<PlannerScreen>
     if (nav == null || v == null || !mounted) return;
     final l = nav.location;
     if (l is! MapLocation) return; // POI / search / screens keep their address
+    if (_atMyLocation) return; // never the own position in the address
     final m = MapLocation.at(v.lat, v.lon, v.zoom);
     if (m == null || m == l) return;
     // "/" stays "/" until the map is moved away from where it opened.
@@ -433,6 +492,7 @@ class _PlannerScreenState extends State<PlannerScreen>
   /// waypoint". A reference gets its address (/poi/<ref>, a history entry;
   /// [at]: already there); closing the sheet goes back.
   void _showPoi(PoiHit hit, {PoiLocation? at}) {
+    hit = _myLoc.fromHere(hit); // distance / bearing from "my location" (when on)
     final nav = widget.nav;
     PoiLocation? loc = at;
     if (nav != null && hit.isRef && loc == null) {
@@ -444,6 +504,7 @@ class _PlannerScreenState extends State<PlannerScreen>
     showPlannerPoiDetails(context,
         hit: hit,
         dayMode: c.dayMode,
+        position: _myLoc.position,
         zone: _zone,
         zoneActions: hit.isRef
             ? ZonePinActions(
@@ -527,8 +588,10 @@ class _PlannerScreenState extends State<PlannerScreen>
     if (_panelOpen != true) setState(() => _panelOpen = true);
   }
 
-  void _flyTo(double lat, double lon, [double zoom = PlannerTuning.flyToZoom]) =>
-      _map.move(LatLng(lat, lon), zoom);
+  void _flyTo(double lat, double lon, [double zoom = PlannerTuning.flyToZoom]) {
+    _atMyLocation = false;
+    _map.move(LatLng(lat, lon), zoom);
+  }
 
   // ── Search ────────────────────────────────────────────────────────────────
 
@@ -655,6 +718,7 @@ class _PlannerScreenState extends State<PlannerScreen>
         _More.exportActivations => exportActivations(io: widget.activationIo, snack: _safeSnack),
         _More.offline => _openOffline(),
         _More.tileCache => _openTileCache(),
+        _More.myLocation => _myLoc.toggle(),
         _More.shortcuts => showHelp(),
         _More.licences => showLicensePage(
             context: context,
@@ -786,6 +850,7 @@ class _PlannerScreenState extends State<PlannerScreen>
   void _animateTo(LatLng to, double zoom) {
     final cam = _camera;
     if (cam == null) return;
+    _atMyLocation = false;
     _camFrom = cam.center;
     _zFrom = cam.zoom;
     _camTo = to;
@@ -853,6 +918,15 @@ class _PlannerScreenState extends State<PlannerScreen>
 
   @override
   void showLicences() => _onMore(_More.licences);
+
+  @override
+  bool get canLocate => _myLoc.available;
+
+  @override
+  void toggleMyLocation() => _myLoc.toggle();
+
+  @override
+  void goToMyLocation() => _goToMyLocation();
 
   // ── Build ─────────────────────────────────────────────────────────────────
 
@@ -949,6 +1023,7 @@ class _PlannerScreenState extends State<PlannerScreen>
                   onSelected: _onMore,
                   offline: _offline != null,
                   tileCache: _tileCache != null,
+                  myLocation: _myLoc.offered ? _myLoc : null,
                   keyOf: (m) => switch (m) {
                         _More.programGuides => _cmd(Cmd.guides).keys.first.label,
                         _More.bandplan => _cmd(Cmd.bandplan).keys.first.label,
@@ -1019,8 +1094,10 @@ class _PlannerScreenState extends State<PlannerScreen>
                   controller: _map,
                   initialCenter: LatLng(_startView.lat, _startView.lon),
                   initialZoom: _startView.zoom,
-                  onPositionChanged: (cam, _) =>
-                      c.viewChanged(cam.center.latitude, cam.center.longitude, cam.zoom),
+                  onPositionChanged: (cam, gesture) {
+                    if (gesture) _atMyLocation = false;
+                    c.viewChanged(cam.center.latitude, cam.center.longitude, cam.zoom);
+                  },
                   tiles: c.tiles.tiles,
                   showBasemap: c.tiles.showBasemap,
                   basemapStore: widget.basemapStore,
@@ -1049,6 +1126,10 @@ class _PlannerScreenState extends State<PlannerScreen>
                   pinnedZones: _pins.visible ? _pins.shapes : const [],
                   commonArea: _pins.visible ? _pins.common.polygons : const [],
                   pinnedPoints: _pinnedPoints,
+                  children: [
+                    // Only this layer rebuilds on a new fix.
+                    if (_myLoc.isOn) MyLocationLayer(fix: _myLoc.fix, dayMode: c.dayMode),
+                  ],
                 ),
                 ),
               ),
@@ -1094,6 +1175,17 @@ class _PlannerScreenState extends State<PlannerScreen>
           bottom: 30,
           child: KeyCountHint(pending: _keys.pending, dayMode: c.dayMode),
         ),
+        if (_myLoc.available)
+          Positioned(
+            right: 10,
+            bottom: 64,
+            child: _MyLocationButton(
+                state: _myLoc.state,
+                dayMode: c.dayMode,
+                tooltip: _cmd(Cmd.goToMyLocation)
+                    .tip(_myLoc.isOn ? 'Go to my location' : 'Go to my location (turns location on)'),
+                onPressed: () => _goToMyLocation(turnOn: true)),
+          ),
         if (c.addMode)
           Positioned(
             top: 10,
@@ -1163,6 +1255,7 @@ enum _More {
   exportActivations('Export activations…', Icons.save_alt_outlined),
   offline('Make available offline…', Icons.offline_pin_outlined),
   tileCache('Map tile cache…', Icons.cached),
+  myLocation('Use my location', Icons.my_location),
   shortcuts('Keyboard shortcuts', Icons.keyboard_outlined),
   licences('Licences & data credits', Icons.info_outline);
 
@@ -1182,10 +1275,18 @@ class _MoreMenu extends StatelessWidget {
   /// Offers "Map tile cache…".
   final bool tileCache;
 
+  /// "Use my location" (a checked entry with its state); null: not offered.
+  final MyLocationController? myLocation;
+
   /// The key of an item (shown at its right), null for none.
   final String? Function(_More)? keyOf;
   const _MoreMenu(
-      {required this.dayMode, required this.onSelected, this.offline = false, this.tileCache = false, this.keyOf});
+      {required this.dayMode,
+      required this.onSelected,
+      this.offline = false,
+      this.tileCache = false,
+      this.myLocation,
+      this.keyOf});
 
   @override
   Widget build(BuildContext context) {
@@ -1197,7 +1298,9 @@ class _MoreMenu extends StatelessWidget {
       onSelected: onSelected,
       itemBuilder: (_) => [
         for (final m in _More.values)
-          if ((m != _More.offline || offline) && (m != _More.tileCache || tileCache))
+          if (m == _More.myLocation && myLocation != null)
+            _locationItem(myLocation!, p)
+          else if (m != _More.myLocation && (m != _More.offline || offline) && (m != _More.tileCache || tileCache))
             PopupMenuItem(
               value: m,
               child: Row(children: [
@@ -1211,6 +1314,61 @@ class _MoreMenu extends StatelessWidget {
               ]),
             ),
       ],
+    );
+  }
+
+  /// "Use my location" with a check box and its state / privacy note.
+  PopupMenuItem<_More> _locationItem(MyLocationController l, Palette p) {
+    final on = l.isOn;
+    return PopupMenuItem(
+      key: const ValueKey('planner_my_location_toggle'),
+      value: _More.myLocation,
+      enabled: l.available,
+      child: Row(children: [
+        Icon(on ? Icons.my_location : Icons.location_disabled_outlined, color: p.textSecondary, size: 20),
+        const SizedBox(width: 12),
+        Flexible(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Text(_More.myLocation.label, style: TextStyle(color: l.available ? p.textPrimary : p.textDim)),
+            Text(l.subtitle,
+                key: const ValueKey('planner_my_location_subtitle'),
+                style: TextStyle(color: p.textDim, fontSize: 12)),
+          ]),
+        ),
+        const SizedBox(width: 16),
+        Icon(on ? Icons.check_box : Icons.check_box_outline_blank,
+            color: on ? p.textPrimary : p.textDim, size: 20),
+      ]),
+    );
+  }
+}
+
+/// The map's "Go to my location" button (state as its icon).
+class _MyLocationButton extends StatelessWidget {
+  final MyLocationState state;
+  final bool dayMode;
+  final String tooltip;
+  final VoidCallback onPressed;
+  const _MyLocationButton(
+      {required this.state, required this.dayMode, required this.tooltip, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    final p = Palette.of(dayMode);
+    final icon = switch (state) {
+      MyLocationState.on => Icons.my_location,
+      MyLocationState.starting => Icons.location_searching,
+      _ => Icons.location_disabled_outlined,
+    };
+    return Material(
+      color: p.sheetBg,
+      shape: CircleBorder(side: BorderSide(color: p.border)),
+      child: IconButton(
+        key: const ValueKey('planner_my_location_button'),
+        tooltip: tooltip,
+        icon: Icon(icon, color: state == MyLocationState.on ? p.textPrimary : p.textSecondary),
+        onPressed: onPressed,
+      ),
     );
   }
 }
