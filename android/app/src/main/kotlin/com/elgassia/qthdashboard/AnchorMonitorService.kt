@@ -45,6 +45,13 @@ import kotlin.math.roundToInt
  * intent is posted (it opens MainActivity over the lock screen); the direct
  * activity launch is still attempted.  There is deliberately NO mute action on the
  * notification — muting stays a deliberate 3-second hold in the app.
+ *
+ * Start order: startForeground() FIRST, then the controller (which may restore a
+ * ringing siren).  On Android 14+ a location FGS started from the background
+ * (sticky restart, BOOT_COMPLETED) without ACCESS_BACKGROUND_LOCATION throws; that
+ * failure is caught: the controller is NOT armed by the service (so no siren is left
+ * without a service), a high-importance "Anchor watch NOT running — open the app"
+ * notification is posted, and the service stops itself.
  */
 class AnchorMonitorService : Service() {
 
@@ -56,6 +63,8 @@ class AnchorMonitorService : Service() {
         const val PREFS_NAME   = "anchor_monitor_state"
         const val ALARM_CHANNEL_ID = "anchor_alarm_v1"
         const val ALARM_NOTIF_ID   = 2002
+        /** "Anchor watch NOT running — open the app" (the service could not start). */
+        const val FAIL_NOTIF_ID    = 2003
         /** Intent extra: MainActivity was opened for an anchor alarm. */
         const val EXTRA_ANCHOR_ALARM = "anchor_alarm"
 
@@ -105,8 +114,59 @@ class AnchorMonitorService : Service() {
             )
         }
 
+        /**
+         * Dedup key of the persistent status notification, or null when it must
+         * be CANCELLED (no active anchor — e.g. ACTION_STOP on a service that was
+         * never foreground must not leave a stale "Anchor Active" behind).
+         */
+        fun statusKey(c: AnchorController): String? =
+            if (!c.active) null
+            else "${c.state}|${c.distanceM.roundToInt()}|${c.gpsLostSeconds}|${c.muted}|" +
+                 "${c.batteryPct}|${c.positionAgeS() >= Tuning.Anchor.POS_STALE_DISPLAY_S}"
+
+        /** Key of the alarm (heads-up / full-screen) notification: state + the
+         *  ringing causes; null = nothing rings → cancel it.  Distance alone never
+         *  changes it (no re-alert per metre). */
+        fun alarmKey(c: AnchorController): String? {
+            if (!c.active || c.state == AnchorController.State.SAFE) return null
+            val ringing = AnchorController.Cause.values()
+                .filter { c.level(it) > 0 && !c.isMuted(it) }.joinToString(",")
+            return "${c.state}|$ringing"
+        }
+
+        /** The active causes, e.g. "Dragging 63 m (radius 50 m) · Battery 18 %".
+         *  [muted] = list the muted causes instead of the ringing ones. */
+        fun reasonText(c: AnchorController, muted: Boolean = false): String {
+            val parts = mutableListOf<String>()
+            fun show(cause: AnchorController.Cause) =
+                c.level(cause) > 0 && c.isMuted(cause) == muted
+            if (show(AnchorController.Cause.DRAG))
+                parts += "Dragging ${c.distanceM.roundToInt()} m (radius ${c.radiusM.roundToInt()} m)"
+            if (show(AnchorController.Cause.GPS)) parts += "GPS lost ${c.gpsLostSeconds} s"
+            if (show(AnchorController.Cause.BATTERY)) parts += "Battery ${c.batteryPct} %"
+            if (parts.isEmpty()) {
+                // Latched with the cause gone (e.g. back inside): still ringing.
+                return "Alarm latched — open the app and hold to mute"
+            }
+            return parts.joinToString(" · ")
+        }
+
+        /** Status line while nothing rings: distance, or an honest "position N s
+         *  old" when the last usable fix is stale. */
+        fun ridingText(c: AnchorController): String {
+            val age = c.positionAgeS()
+            return when {
+                !c.hasFix -> "Waiting for a GPS position…"
+                age >= Tuning.Anchor.POS_STALE_DISPLAY_S -> "Position $age s old — radius ${c.radiusM.roundToInt()} m"
+                else -> "Riding — ${c.distanceM.roundToInt()} m of ${c.radiusM.roundToInt()} m"
+            }
+        }
+
         /** A saved anchor coordinate, full precision ("<key>_bits"); older
          *  saves had only the float "<key>". */
+        fun hasCoord(p: android.content.SharedPreferences, key: String): Boolean =
+            p.contains("${key}_bits") || p.contains(key)
+
         fun readCoord(p: android.content.SharedPreferences, key: String): Double =
             if (p.contains("${key}_bits")) java.lang.Double.longBitsToDouble(p.getLong("${key}_bits", 0L))
             else p.getFloat(key, 0f).toDouble()
@@ -166,27 +226,45 @@ class AnchorMonitorService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_START -> startMonitoring(
+        val ok = when (intent?.action) {
+            // No coordinates = a broken intent: refuse rather than arm 0,0 (§5.4).
+            ACTION_START -> if (!intent.hasExtra("lat") || !intent.hasExtra("lon")) {
+                stopSelf(); false
+            } else startMonitoring(
                 intent.getDoubleExtra("lat", 0.0),
                 intent.getDoubleExtra("lon", 0.0),
                 intent.getDoubleExtra("radius", 50.0),
                 intent.getDoubleExtra("warnFrac", 0.80),
                 persist = true)
             ACTION_STOP -> {
+                // Order: persisted config first (a kill mid-stop must not resurrect
+                // the watch), then the authority (silences the siren), then the
+                // foreground state, then cancel BOTH notifications explicitly — a
+                // service created just for this STOP was never foreground, and
+                // stopForeground() would leave its "Anchor Active" behind.
                 clearState()
                 AnchorController.stopAll()
-                cancelAlarmNotification()
                 stopEverything()
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N)
                     stopForeground(STOP_FOREGROUND_REMOVE)
                 else @Suppress("DEPRECATION") stopForeground(true)
+                cancelAlarmNotification()
+                cancelNotif(NOTIF_ID)
+                cancelNotif(FAIL_NOTIF_ID)
+                lastNotifKey = null
                 stopSelf()
+                return START_NOT_STICKY
             }
             null -> {
                 // START_STICKY restart after a kill — restore from prefs.
                 val p = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
                 if (!p.getBoolean("active", false)) { stopSelf(); return START_NOT_STICKY }
+                if (!hasCoord(p, "lat") || !hasCoord(p, "lon")) {
+                    // Corrupt record: never arm 0,0. Tell the user instead (§5.4).
+                    onForegroundRefused("The saved anchor position is unreadable. " +
+                        "Open QTH Dashboard and drop the anchor again.")
+                    return START_NOT_STICKY
+                }
                 startMonitoring(
                     readCoord(p, "lat"),
                     readCoord(p, "lon"),
@@ -194,8 +272,10 @@ class AnchorMonitorService : Service() {
                     p.getFloat("warnFrac", 0.80f).toDouble(),
                     persist = false)
             }
+            else -> true
         }
-        return START_STICKY
+        // Refused foreground start: do not ask to be restarted into the same refusal.
+        return if (ok) START_STICKY else START_NOT_STICKY
     }
 
     override fun onDestroy() {
@@ -207,18 +287,77 @@ class AnchorMonitorService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    private fun startMonitoring(lat: Double, lon: Double, r: Double, wf: Double, persist: Boolean) {
+    /** False when Android refused the foreground start (nothing was armed). */
+    private fun startMonitoring(lat: Double, lon: Double, r: Double, wf: Double, persist: Boolean): Boolean {
         if (persist) saveState(lat, lon, r, wf)
+        lastNotifKey = null
+        // Foreground FIRST: if Android refuses it, nothing has been armed (or
+        // restored to ringing) by the service.
+        try {
+            startForeground(NOTIF_ID, buildNotification())
+        } catch (e: Exception) {
+            // Android 14+: a location FGS started from the background without
+            // ACCESS_BACKGROUND_LOCATION (SecurityException), or a background-start
+            // refusal (ForegroundServiceStartNotAllowedException, API 31+).
+            onForegroundRefused()
+            return false
+        }
+        AnchorController.watchFailed = false
+        cancelNotif(FAIL_NOTIF_ID)
         // start(ctx, …) reads the sticky battery intent first (no "100 % and
         // charging" assumption) and restores a persisted latch / mutes for this
         // anchor (sticky restart, reboot).
-        lastNotifKey = null
         AnchorController.start(this, lat, lon, r, wf)
-        startForeground(NOTIF_ID, buildNotification())
         acquireWakeLock()
         startGps()
         registerBattery()
         startTicker()
+        return true
+    }
+
+    /**
+     * The watch could not be started.  Never leave a siren with no service: if the
+     * controller is not armed in-process by a visible activity, silence the
+     * hardware.  Tell the user loudly (high-importance notification) and stop.
+     * The config stays persisted, so opening the app restarts the watch.
+     */
+    private fun onForegroundRefused(
+        reason: String = "Android did not allow the anchor watch to start in the " +
+            "background. Open QTH Dashboard to resume it.") {
+        AnchorController.watchFailed = true
+        if (!AnchorController.active) {
+            try { AnchorAlarmManager.getInstance(this).stop() } catch (_: Exception) {}
+        }
+        try {
+            getSystemService(NotificationManager::class.java)
+                ?.notify(FAIL_NOTIF_ID, buildFailNotification(reason))
+        } catch (_: Exception) {}
+        stopEverything()
+        stopSelf()
+    }
+
+    private fun buildFailNotification(reason: String): Notification {
+        val open = PendingIntent.getActivity(this, 2,
+            Intent(this, MainActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
+            Notification.Builder(this, ALARM_CHANNEL_ID) else
+            @Suppress("DEPRECATION") Notification.Builder(this)
+                .setPriority(Notification.PRIORITY_MAX)
+        return b.setContentTitle("⚓ Anchor watch NOT running — open the app")
+            .setContentText(reason)
+            .setStyle(Notification.BigTextStyle().bigText(reason))
+            .setSmallIcon(android.R.drawable.ic_dialog_alert)
+            .setCategory(Notification.CATEGORY_ALARM)
+            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+    }
+
+    private fun cancelNotif(id: Int) {
+        try { getSystemService(NotificationManager::class.java)?.cancel(id) } catch (_: Exception) {}
     }
 
     private fun stopEverything() {
@@ -236,8 +375,10 @@ class AnchorMonitorService : Service() {
             .putFloat("radius", r.toFloat()).putFloat("warnFrac", wf.toFloat())
             .apply()
 
-    private fun clearState() =
-        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().clear().apply()
+    // commit(): a kill right after a lift must not resurrect the watch.
+    private fun clearState() {
+        getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit().clear().commit()
+    }
 
     // ── Wake lock (defeats Doze so GPS keeps flowing when stationary) ────────────
 
@@ -278,9 +419,11 @@ class AnchorMonitorService : Service() {
         locManager = null
     }
 
+    // GPS_PROVIDER fixes: from the receiver itself, so they feed liveness (at any
+    // accuracy) as well as the gated distance.
     private val locationListener = LocationListener { loc ->
         val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else -1.0
-        AnchorController.onPosition(loc.latitude, loc.longitude, acc)
+        AnchorController.onPosition(loc.latitude, loc.longitude, acc, fromGps = true)
     }
 
     // ── Battery (native — works even when the app is closed) ─────────────────────
@@ -337,15 +480,15 @@ class AnchorMonitorService : Service() {
                 .apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        val dist = AnchorController.distanceM.roundToInt()
-        val rad  = AnchorController.radiusM.roundToInt()
+        val c = AnchorController
         val (title, text) = when {
-            AnchorController.state == AnchorController.State.ALARM ->
-                "⚓ ANCHOR ALARM" to reasonText()
-            AnchorController.state == AnchorController.State.WARNING ->
-                "⚓ Anchor Warning" to reasonText()
-            AnchorController.muted -> "⚓ Anchor alarm MUTED" to reasonText(muted = true)
-            else -> "⚓ Anchor Active" to "Riding — $dist m of $rad m"
+            !c.active -> "⚓ Anchor watch starting…" to "Arming the anchor alarm"
+            c.state == AnchorController.State.ALARM ->
+                "⚓ ANCHOR ALARM" to reasonText(c)
+            c.state == AnchorController.State.WARNING ->
+                "⚓ Anchor Warning" to reasonText(c)
+            c.muted -> "⚓ Anchor alarm MUTED" to reasonText(c, muted = true)
+            else -> "⚓ Anchor Active" to ridingText(c)
         }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, CHANNEL_ID) else
@@ -353,24 +496,6 @@ class AnchorMonitorService : Service() {
         return b.setContentTitle(title).setContentText(text)
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setContentIntent(tap).setOngoing(true).setOnlyAlertOnce(true).build()
-    }
-
-    /** The active causes, e.g. "Dragging 63 m (radius 50 m) · Battery 18 %".
-     *  [muted] = list the muted causes instead of the ringing ones. */
-    private fun reasonText(muted: Boolean = false): String {
-        val c = AnchorController
-        val parts = mutableListOf<String>()
-        fun show(cause: AnchorController.Cause) =
-            c.level(cause) > 0 && c.isMuted(cause) == muted
-        if (show(AnchorController.Cause.DRAG))
-            parts += "Dragging ${c.distanceM.roundToInt()} m (radius ${c.radiusM.roundToInt()} m)"
-        if (show(AnchorController.Cause.GPS)) parts += "GPS lost ${c.gpsLostSeconds} s"
-        if (show(AnchorController.Cause.BATTERY)) parts += "Battery ${c.batteryPct} %"
-        if (parts.isEmpty()) {
-            // Latched with the cause gone (e.g. back inside): still ringing.
-            return "Alarm latched — open the app and hold to mute"
-        }
-        return parts.joinToString(" · ")
     }
 
     /** "Open" only — NO mute action: muting is a deliberate hold in the app. */
@@ -389,7 +514,7 @@ class AnchorMonitorService : Service() {
         else @Suppress("DEPRECATION") Notification.Action.Builder(
                 android.R.drawable.ic_menu_view, "Open", open).build()
         return b.setContentTitle(if (alarm) "⚓ ANCHOR ALARM" else "⚓ Anchor warning")
-            .setContentText(reasonText())
+            .setContentText(reasonText(AnchorController))
             .setSmallIcon(android.R.drawable.ic_dialog_alert)
             .setCategory(Notification.CATEGORY_ALARM)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
@@ -415,14 +540,11 @@ class AnchorMonitorService : Service() {
      *  of ringing causes changes; cancel when nothing rings. Distance changes alone
      *  never re-post. */
     private fun updateAlarmNotification() {
-        val c = AnchorController
-        if (!c.active || c.state == AnchorController.State.SAFE) {
+        val key = alarmKey(AnchorController)
+        if (key == null) {
             if (lastAlarmKey != null) cancelAlarmNotification()
             return
         }
-        val ringing = AnchorController.Cause.values()
-            .filter { c.level(it) > 0 && !c.isMuted(it) }.joinToString(",")
-        val key = "${c.state}|$ringing"
         if (key == lastAlarmKey) return
         lastAlarmKey = key
         try { getSystemService(NotificationManager::class.java)?.notify(ALARM_NOTIF_ID, buildAlarmNotification()) }
@@ -434,9 +556,12 @@ class AnchorMonitorService : Service() {
         // tick, but the notification text only changes when the state or the
         // rounded distance/loss does.  Skip the rebuild + notify otherwise.
         updateAlarmNotification()
-        val key = "${AnchorController.state}|${AnchorController.distanceM.roundToInt()}|" +
-                  "${AnchorController.gpsLostSeconds}|${AnchorController.muted}|" +
-                  "${AnchorController.batteryPct}"
+        val key = statusKey(AnchorController)
+        if (key == null) {
+            // No active anchor (lifted / stopping): never (re-)post "Anchor Active".
+            if (lastNotifKey != null) { lastNotifKey = null; cancelNotif(NOTIF_ID) }
+            return
+        }
         if (key == lastNotifKey) return
         lastNotifKey = key
         try { getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification()) }

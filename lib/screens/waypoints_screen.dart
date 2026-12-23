@@ -32,7 +32,7 @@ class WaypointsScreen extends StatefulWidget {
   final bool dayMode;
   /// Called when the user confirms a new anchor drop or updates anchor settings.
   final void Function(double lat, double lon, double radiusM, double warnFrac)? onAnchorDrop;
-  /// Called when the user taps "Lift anchor" in the setup sheet.
+  /// Called when the user HOLDS "Lift anchor" in the setup sheet.
   final VoidCallback? onAnchorLift;
 
   const WaypointsScreen({
@@ -873,16 +873,17 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
   }
 
   /// The position to drop the anchor at, taken at the moment of the drop: the
-  /// newest fix if it is at most [AnchorService.freshFixMaxAge] old, else a fresh
-  /// one-shot fix (a stationary boat on the battery GPS profile may not have had
-  /// a fix for a while). Null = no fresh fix: the drop is refused.
-  Future<Position?> _freshFixForDrop() async {
+  /// newest fix if it is fresh ([AnchorService.isFreshFix]: at most
+  /// [AnchorService.freshFixMaxAge] old, a future timestamp only within the
+  /// clock-skew allowance), else a fresh one-shot fix (a stationary boat on the
+  /// battery GPS profile may not have had a fix for a while). Null = no fresh
+  /// fix: the drop is refused.
+  Future<Position?> _freshFixForDrop(ScaffoldMessengerState messenger, Palette pal) async {
     final p = _newestFix();
-    if (p != null &&
-        DateTime.now().difference(p.timestamp).abs() <= AnchorService.freshFixMaxAge) {
+    if (p != null && AnchorService.isFreshFix(p.timestamp, DateTime.now())) {
       return p;
     }
-    _snack('Getting a fresh GPS fix…', duration: const Duration(seconds: 3));
+    _snackOn(messenger, pal, 'Getting a fresh GPS fix…', duration: const Duration(seconds: 3));
     try {
       return await Geolocator.getCurrentPosition(
           locationSettings: const LocationSettings(
@@ -892,23 +893,99 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
     }
   }
 
+  /// A snackbar on [messenger] — the ROOT messenger captured before an await,
+  /// so a result is still reported after the user has left this screen.
+  static void _snackOn(ScaffoldMessengerState messenger, Palette pal, String msg,
+      {Duration duration = const Duration(milliseconds: 2200)}) {
+    messenger.showSnackBar(SnackBar(
+      content: Text(msg, style: TextStyle(color: pal.textSecondary, fontSize: 13), maxLines: 3),
+      backgroundColor: pal.snackBg,
+      duration: duration,
+      behavior: SnackBarBehavior.floating,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+    ));
+  }
+
   /// Drop (or re-drop) at the live position. Refuses without a fresh fix.
+  ///
+  /// The drop is NOT abandoned when the user leaves this screen while the fresh
+  /// fix is pending: only the context-dependent UI (the accuracy confirmation)
+  /// needs this screen; the result goes to the root ScaffoldMessenger. A drop
+  /// that became obsolete meanwhile (lifted / re-dropped elsewhere: the anchor
+  /// generation changed) is discarded instead.
   Future<void> _dropAtLivePosition(double radius, double warnFrac, {required bool redrop}) async {
-    final p = await _freshFixForDrop();
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).clearSnackBars(); // drop "Getting a fresh GPS fix…"
+    final svc = AnchorService.instance;
+    final gen = svc.generation;
+    final messenger = ScaffoldMessenger.of(context);
+    final pal = _pal;
+    final onDrop = widget.onAnchorDrop;
+    final what = redrop ? 'Re-drop' : 'Drop';
+    bool obsolete() => svc.generation != gen;
+
+    final p = await _freshFixForDrop(messenger, pal);
+    messenger.clearSnackBars(); // drop "Getting a fresh GPS fix…"
+    if (obsolete()) {
+      _snackOn(messenger, pal, '$what cancelled — the anchor was changed meanwhile.',
+          duration: const Duration(seconds: 4));
+      return;
+    }
     if (p == null) {
-      _snack('No fresh GPS fix — anchor ${redrop ? 'not moved' : 'not dropped'}. '
+      _snackOn(messenger, pal, 'No fresh GPS fix — anchor ${redrop ? 'not moved' : 'not dropped'}. '
           'Try again with a clear view of the sky.',
           duration: const Duration(seconds: 4));
       return;
     }
-    widget.onAnchorDrop?.call(p.latitude, p.longitude, radius, warnFrac);
-    _snack(redrop
-        ? 'Anchor re-dropped at your current position.'
-        : 'Anchor dropped at current position.\n'
+    final acc = p.accuracy.round();
+    if (p.accuracy > AnchorService.dropAccuracyLimitM(radius)) {
+      // Needs this screen to ask; gone → refuse (never drop on a poor fix unasked).
+      final go = mounted && await _confirmUncertainDrop(acc);
+      if (!go) {
+        _snackOn(messenger, pal, 'Anchor ${redrop ? 'not moved' : 'not dropped'} — position '
+            'uncertain (±$acc m). Wait for a better GPS fix and try again.',
+            duration: const Duration(seconds: 4));
+        return;
+      }
+      if (obsolete()) {
+        _snackOn(messenger, pal, '$what cancelled — the anchor was changed meanwhile.',
+            duration: const Duration(seconds: 4));
+        return;
+      }
+    }
+    onDrop?.call(p.latitude, p.longitude, radius, warnFrac);
+    _snackOn(messenger, pal, redrop
+        ? 'Anchor re-dropped at your current position (±$acc m).'
+        : 'Anchor dropped at current position (±$acc m).\n'
           'GPS-on-lock has been enabled automatically.',
       duration: const Duration(seconds: 4));
+  }
+
+  /// "Position uncertain (±N m) — drop anyway?" True = drop anyway.
+  Future<bool> _confirmUncertainDrop(int accM) async {
+    final r = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        key: const ValueKey('anchorUncertainDialog'),
+        backgroundColor: _pal.sheetBg,
+        title: Text('Position uncertain (±$accM m) — drop anyway?',
+            style: TextStyle(color: _pal.textPrimary, fontSize: 17)),
+        content: Text(
+            'The GPS fix is not accurate enough for a reliable anchor position. '
+            'Waiting a moment with a clear view of the sky usually improves it.',
+            style: TextStyle(color: _pal.textSecondary, height: 1.4)),
+        actions: [
+          TextButton(
+              key: const ValueKey('anchorUncertainWait'),
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Wait for better fix')),
+          TextButton(
+              key: const ValueKey('anchorUncertainDrop'),
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Drop anyway')),
+        ],
+      ),
+    );
+    return r ?? false;
   }
 
   void _showAnchorSetupSheet() {
@@ -941,7 +1018,8 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
               Text(
                 isActive
                     ? '"Change radius" keeps the anchor where it is. '
-                      'Hold "Re-drop here" to move it to your current position.'
+                      'Hold "Re-drop here" to move it to your current position, '
+                      'or hold "Lift anchor" to switch the watch off.'
                     : 'Anchor will be placed at your current GPS position.\n'
                       'GPS-on-lock is automatically enabled while anchored.',
                 style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.5),
@@ -1074,16 +1152,22 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
                 const SizedBox(height: 8),
                 Row(children: [
                   Expanded(
+                    // Lifting disables the anchor watch: a deliberate HOLD (§5.8),
+                    // like the drop and the re-drop. A tap only explains.
                     child: OutlinedButton(
+                      key: const ValueKey('anchorLift'),
                       style: OutlinedButton.styleFrom(
                         foregroundColor: _pal.stale,
                         side: BorderSide(color: _pal.pick(kDStale, kN2)),
                       ),
-                      onPressed: () {
+                      onPressed: () => _snack(
+                          'Hold to lift the anchor — this switches the anchor watch off.',
+                          duration: const Duration(milliseconds: 2200)),
+                      onLongPress: () {
                         Navigator.pop(ctx);
                         widget.onAnchorLift?.call();
                       },
-                      child: const Text('Lift anchor'),
+                      child: const Text('Lift anchor (hold)', textAlign: TextAlign.center),
                     ),
                   ),
                   const SizedBox(width: 12),

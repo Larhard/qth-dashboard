@@ -681,8 +681,9 @@ The architecture that prevents this:
 |---|---|
 | `AnchorAlarmManager` (Kotlin) | **Process singleton** (`getInstance`). The only object that touches `AudioTrack`, the vibrator, the torch, and the wake lock. |
 | `AnchorController` (Kotlin `object`) | The single authority for level computation + state. Owns the one alarm manager. Both the service and `MainActivity` delegate here. |
-| `AnchorMonitorService` (Kotlin) | Foreground service: GPS feeder + notification owner. Feeds positions/ticks into `AnchorController`. Launches the activity on alarm escalation. |
-| `AnchorService` (Dart) | **Pure presenter.** Holds persisted config, polls `getAnchorSnapshot` once per second for display, drives the strobe overlay. Never calls alarm hardware directly. |
+| `AnchorMonitorService` (Kotlin) | Foreground service: GPS feeder + notification owner. Feeds positions/ticks into `AnchorController`. On escalation posts a high-importance ALARM notification with a **full-screen intent** (opens the alarm screen over the lock screen; no mute action on it) and attempts the activity launch. |
+| `AnchorService` (Dart) | **Pure presenter.** Holds persisted config and mirrors the snapshot. Never calls alarm hardware directly. |
+| `AnchorAlarmHost` (Dart, `MaterialApp.builder`) | The **global** alarm UI above every route, dialog and waiting screen (strobe splash for ALARM, banner for WARNING, hold-to-mute). It owns the 1 Hz `getAnchorSnapshot` poll — one periodic timer, only while an anchor is active and the app is resumed — so it works even when the dashboard is covered or disposed. |
 
 The Dart side NEVER drives the alarm hardware. If it did, it would be a second
 authority and the dual-instance conflict would return.
@@ -729,12 +730,35 @@ Implementation in `AnchorAlarmManager`:
 
 - Config (lat/lon/radius/warnFrac) is persisted in both GetStorage (Dart) and the
   service's SharedPreferences (Kotlin). On `START_STICKY` restart the service
-  restores from prefs and resumes with zero Flutter involvement.
-- On app relaunch, `AnchorService.loadFromStorage()` restores config and the home
-  screen re-syncs the live snapshot via `refresh()`, so an in-progress alarm shows
-  its overlay immediately.
-- On alarm escalation while only the background service is alive, the service
-  launches `MainActivity` (full-screen intent) so the silence UI appears.
+  restores from prefs and resumes with zero Flutter involvement. A missing or
+  corrupt position is refused (never armed at 0,0 — §5.4).
+- **The latch and the per-cause mute records are persisted** (`PrefsStore`,
+  `commit()`), keyed by the anchor position, and restored when the same anchor is
+  started in a fresh process (sticky restart, reboot, relaunch): a latched alarm
+  keeps ringing after a kill. A restored mute is only forgotten on *positive
+  evidence* that its cause cleared (a GPS fix, a battery reading, a usable fix
+  inside the radius) — never because the new process has no data yet. The user's
+  alarm-stream volume saved before the siren forced it to max is persisted too.
+- **Foreground first.** The service calls `startForeground()` *before* arming the
+  controller (which may restore a ringing siren). Android 14+ refuses a `location`
+  FGS started from the background without `ACCESS_BACKGROUND_LOCATION` —
+  `BOOT_COMPLETED` exempts only the background-start restriction, **not** the
+  while-in-use permission check. So the first drop asks for "Allow all the time"
+  (with an explanation, after the notification permission), and a refused start is
+  caught: nothing is armed by the service, a high-importance "Anchor watch NOT
+  running — open the app" notification is posted, the service stops, and the card
+  shows "Anchor watch NOT running" (§5.4: never a silent failure).
+- On app relaunch, `AnchorService.loadFromStorage()` restores config and the live
+  snapshot is re-synced, so an in-progress alarm shows its overlay immediately.
+- On alarm escalation while only the background service is alive, the full-screen
+  ALARM notification brings the alarm UI up (background activity starts are
+  blocked on Android 10+).
+- **Lifting is a deliberate hold** (§5.8), like the drop and the re-drop: it
+  switches the watch off. A tap only explains. Lift disarms in-process at once,
+  then stops the service and cancels its notifications explicitly. A drop that
+  waited for a fresh fix is still applied if the user left the screen meanwhile,
+  but discarded if the anchor was lifted / re-dropped in between (generation
+  token); a fix less accurate than min(radius / 2, 25 m) asks "drop anyway?".
 
 ### 7.5 GPS reliability when stationary (CRITICAL — false alarms make it unusable)
 
@@ -742,24 +766,54 @@ The hard requirement: a **stationary boat with a working GPS must never raise a
 false "GPS lost" alarm**, while a genuine loss still escalates. The design that
 guarantees this:
 
-- **Liveness is decoupled from precision.** *Any* fix, at *any* accuracy, proves
-  the receiver is alive and resets the loss timer. A working GPS keeps delivering
-  fixes when stationary (measurement noise alone yields a new fix each epoch); it
-  only goes silent when the fix is genuinely lost. So "GPS lost" is decided purely
-  by liveness — no fix at all for a sustained time. (An earlier design wrongly
-  required *accurate* fixes for liveness, so an obstructed phone whose accuracy
-  drifted looked "lost" while GPS worked — the false-alarm bug.)
+- **Rule: GPS-loss detection is liveness-based, decoupled from fix accuracy, and
+  fed by the GPS receiver only.** *Any* fix **from the GPS receiver**, at *any*
+  accuracy, proves it is alive and resets the loss timer. A working GPS keeps
+  delivering fixes when stationary (measurement noise alone yields a new fix each
+  epoch); it only goes silent when the fix is genuinely lost. So "GPS lost" is
+  decided purely by liveness — no GPS fix for a sustained time. (An earlier design
+  wrongly required *accurate* fixes for liveness, so an obstructed phone whose
+  accuracy drifted looked "lost" while GPS worked — the false-alarm bug. Another
+  let fused fixes count: in a cabin with cell coverage, 300–1500 m wifi/cell fixes
+  kept "GPS alive" forever while a 200 m drag went unnoticed.)
+- **Which fixes count.** Native `GPS_PROVIDER` fixes always feed liveness. Fixes
+  forwarded from Flutter (`forwardPosition`, fused geolocator — its provider is
+  unknown, may be wifi / cell) update the **distance only**, and only while fresh
+  (age ≤ 5 s; a future timestamp only within 2 s of clock skew). They count for
+  liveness only if their provider is known to be `gps`.
 - **Distance vs. liveness are separate.** Distance updates only from a fix accurate
   to within `max(radius, 50 m)` — lenient so a real drag is never missed, but
-  clearly-broken fixes can't move it. Liveness ignores accuracy.
-- **Debounce + hysteresis.** A position level must persist (warn 4 s, alarm 8 s)
-  before escalating, so a lone spurious fix can't raise — or, since ALARM latches,
-  lock in — a false alarm.
-- **Two feeds, GPS only.** The native service runs `GPS_PROVIDER` at 1 Hz / 0 m
-  under a `PARTIAL_WAKE_LOCK` (defeats Doze); the foreground also forwards fused
-  geolocator fixes via `forwardPosition`. No `NETWORK_PROVIDER` (its coarse fixes
-  add only noise). Escalation: 60 s → warning, 180 s → alarm.
+  clearly-broken fixes can't move it. Liveness ignores accuracy. The card shows
+  "position N s old" instead of a confident distance once the last usable fix is
+  ≥ 60 s old (display only, no sound — the GPS-loss alarm is the audible signal).
+- **Fix-counted debounce + hysteresis.** A position level escalates only after
+  ≥ 3 usable out-of-range fixes spanning the debounce time (warn 4 s, alarm 8 s).
+  That time advances only while fixes keep arriving (each fix-to-fix gap counts at
+  most 3 s; the 1 Hz tick never re-evaluates a stale distance), so one outside fix
+  followed by GPS silence becomes a GPS-loss alarm (the correct cause), never a
+  latched DRAG; sparse fixes still escalate, a little later.
+- **Two feeds.** The native service runs `GPS_PROVIDER` at 1 Hz / 0 m under a
+  `PARTIAL_WAKE_LOCK` (defeats Doze); the foreground forwards fused fixes for the
+  distance. No `NETWORK_PROVIDER`. Escalation: 60 s → warning, 180 s → alarm.
 - All thresholds are named constants in `Tuning.Anchor` (§5.9).
+
+### 7.5a Latch, per-cause mute and reminders
+
+- **ALARM latches** until the user mutes it with a 3-second hold — returning inside
+  the radius does not silence it.
+- **Mute is per cause** (DRAG, GPS, BATTERY) and covers only what the user saw: the
+  UI sends the causes and levels it showed, and only those are muted, at ≤ the
+  shown level. The hold restarts whenever the shown level or causes change; a
+  cause raised during the hold keeps ringing. The latch is released only when the
+  user saw the ALARM.
+- A muted cause rings again when it gets **worse**: warning → alarm level; DRAG
+  grows by more than min(max(0.5 × radius, 20 m), 50 m) beyond the distance at
+  mute; BATTERY reaches the final step (≤ 3 %, and each further 1 % below the level
+  it was muted at). A muted **alarm-level** cause still active re-rings after
+  15 minutes (reminder). A cleared cause forgets its mute.
+- **Hardware invariant.** On every evaluation the hardware is made to match the
+  state; a siren whose audio did not actually start (AudioTrack failure) is retried
+  with exponential backoff, at most 5 times, and the alarm screen says so.
 
 ### 7.6 The native AnchorController is the single level authority
 
@@ -780,9 +834,10 @@ equality (§5.10) — divergence fails the build, so it can never drift silently
 - The background service is started **only** when an anchor is deployed and
   stopped the moment it is lifted (or on `START_STICKY` restart when prefs show
   no active anchor → immediate `stopSelf`).
-- Battery monitoring, GPS keep-alive, and snapshot polling run **only** inside the
-  `if (AnchorService.instance.isActive)` branch of the 1 Hz stale timer — zero
-  added cost when not anchoring.
+- Battery monitoring and the GPS keep-alive run **only** inside the
+  `if (AnchorService.instance.isActive)` branch of the 1 Hz stale timer; the
+  snapshot poll is `AnchorAlarmHost`'s single periodic timer, which exists only
+  while an anchor is active and the app is resumed — zero added cost otherwise.
 - When not anchoring the app's baseline budget (§5.5) is unchanged.
 
 ---

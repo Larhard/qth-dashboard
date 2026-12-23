@@ -47,6 +47,14 @@ class AnchorCard extends StatelessWidget {
     return 'RIDING';
   }
 
+  /// The distance line: a confident distance only from a recent fix; otherwise
+  /// "position N s old" / "no position yet" (display only — no sound).
+  static String? positionNote(AnchorService svc) {
+    if (!svc.hasFix) return 'no position yet';
+    if (svc.positionStale) return 'position ${svc.positionAgeS} s old';
+    return null;
+  }
+
   @override
   Widget build(BuildContext context) {
     final pal = Palette.of(dayMode);
@@ -106,6 +114,14 @@ class AnchorCard extends StatelessWidget {
                           fontWeight: FontWeight.w700, letterSpacing: 1.2)),
                 ),
               ]),
+              if (positionNote(svc) case final note?)
+                Text(note,
+                    key: const ValueKey('anchorCardPositionNote'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: distFont * 0.8, fontWeight: FontWeight.w700,
+                        color: pal.stale, fontFeatures: const [FontFeature.tabularFigures()]))
+              else
               Row(children: [
                 Text('${dist.round()} m',
                     style: TextStyle(fontSize: distFont, fontWeight: FontWeight.w700,
@@ -115,9 +131,17 @@ class AnchorCard extends StatelessWidget {
                     style: TextStyle(fontSize: distFont * 0.8, color: color.withValues(alpha: 0.7),
                         fontFeatures: const [FontFeature.tabularFigures()])),
               ]),
-              // Persistent warning when the alarm cannot notify from the
-              // background (it replaces the radius line to keep the height).
-              if (svc.notificationsOff)
+              // Persistent warnings (they replace the radius line to keep the
+              // height): the watch is not running at all, or the alarm cannot
+              // notify from the background.
+              if (svc.watchFailed)
+                Text('Anchor watch NOT running — reopen the app',
+                    key: const ValueKey('anchorCardWatchFailed'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: labelFont, color: pal.emergency,
+                        fontWeight: FontWeight.w700))
+              else if (svc.notificationsOff)
                 Text('Alarm notifications are off',
                     key: const ValueKey('anchorCardNotifOff'),
                     maxLines: 1,

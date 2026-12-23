@@ -47,6 +47,8 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) : Anch
 
     companion object {
         @Volatile private var instance: AnchorAlarmManager? = null
+        private const val HW_PREFS = "anchor_alarm_hw"
+        private const val KEY_SAVED_VOL = "saved_alarm_volume"
         fun getInstance(ctx: Context): AnchorAlarmManager =
             instance ?: synchronized(this) {
                 instance ?: AnchorAlarmManager(ctx.applicationContext).also { instance = it }
@@ -71,7 +73,21 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) : Anch
         }
 
     // STREAM_ALARM volume before the alarm forced it to max (null = not forced).
-    private var savedAlarmVolume: Int? = null
+    // PERSISTED (own prefs file, so the anchor's ACTION_STOP clear() keeps it): a
+    // process killed while ringing must still give the user their volume back —
+    // otherwise the next alarm would "save" the forced max and restore to it.
+    private val hwPrefs by lazy { appCtx.getSharedPreferences(HW_PREFS, Context.MODE_PRIVATE) }
+    private var savedAlarmVolume: Int? =
+        try { hwPrefs.getInt(KEY_SAVED_VOL, -1).takeIf { it >= 0 } } catch (_: Exception) { null }
+
+    private fun setSavedAlarmVolume(v: Int?) {
+        savedAlarmVolume = v
+        try {
+            val e = hwPrefs.edit()
+            if (v == null) e.remove(KEY_SAVED_VOL) else e.putInt(KEY_SAVED_VOL, v)
+            e.commit()
+        } catch (_: Exception) {}
+    }
 
     // ── Audio ─────────────────────────────────────────────────────────────────
     private val audioManager by lazy { appCtx.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
@@ -126,6 +142,17 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) : Anch
     // ─────────────────────────────────────────────────────────────────────────
     // Public API
     // ─────────────────────────────────────────────────────────────────────────
+
+    /** ALARM: the siren track really exists and is playing. */
+    override val soundOk: Boolean
+        get() = cur != Mode.ALARM ||
+            (try { loopTrack?.playState == AudioTrack.PLAYSTATE_PLAYING } catch (_: Exception) { false })
+
+    /** Rebuild the siren track (the controller retries with backoff). */
+    override fun retrySound() {
+        if (cur != Mode.ALARM) return
+        startAlarmSynth(maxVolume = true, volumeScale = 1.0f)
+    }
 
     override fun startWarning() {
         if (cur == Mode.WARNING) return
@@ -262,6 +289,10 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) : Anch
             .build()
 
     private fun requestFocus(exclusive: Boolean) {
+        try { requestFocusUnsafe(exclusive) } catch (_: Exception) {}
+    }
+
+    private fun requestFocusUnsafe(exclusive: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (audioFocusRequest != null) return // already held
             val req = android.media.AudioFocusRequest.Builder(
@@ -285,19 +316,23 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) : Anch
     private fun forceMaxAlarmVolume() {
         // Remember the user's volume once per ringing period; stop() restores it.
         if (savedAlarmVolume == null) {
-            savedAlarmVolume = try { audioManager.getStreamVolume(AudioManager.STREAM_ALARM) }
-                               catch (_: Exception) { null }
+            setSavedAlarmVolume(try { audioManager.getStreamVolume(AudioManager.STREAM_ALARM) }
+                                catch (_: Exception) { null })
         }
-        audioManager.setStreamVolume(
-            AudioManager.STREAM_ALARM,
-            audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM),
-            0,
-        )
+        // May throw (e.g. a DND policy SecurityException): never let that abort
+        // the siren start — the track still plays at the current volume.
+        try {
+            audioManager.setStreamVolume(
+                AudioManager.STREAM_ALARM,
+                audioManager.getStreamMaxVolume(AudioManager.STREAM_ALARM),
+                0,
+            )
+        } catch (_: Exception) {}
     }
 
     private fun restoreAlarmVolume() {
         val v = savedAlarmVolume ?: return
-        savedAlarmVolume = null
+        setSavedAlarmVolume(null)
         try { audioManager.setStreamVolume(AudioManager.STREAM_ALARM, v, 0) } catch (_: Exception) {}
     }
 

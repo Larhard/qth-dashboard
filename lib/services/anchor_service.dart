@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get_storage/get_storage.dart';
@@ -49,6 +51,20 @@ class AnchorService {
   // Per-cause levels (0/1/2) and "muted while still active" flags.
   int     _dragLevel = 0, _gpsLevel = 0, _battLevel = 0;
   bool    _mutedDrag = false, _mutedGps = false, _mutedBatt = false;
+  // Display only: seconds since the last usable fix, and whether that is too
+  // old to show a confident distance (threshold: native Tuning.Anchor).
+  int     _positionAgeS   = 0;
+  bool    _positionStale  = false;
+  // The siren audio really plays (false: AudioTrack failed; native retries).
+  bool    _soundOk        = true;
+  // The native foreground service could not be started: the watch is NOT
+  // running (no GPS feed, no survival). From the snapshot or the start call.
+  bool    _watchFailedNative = false;
+  bool    _startFailed       = false;
+
+  /// Bumped on every drop / re-drop / lift. A drop that awaited a fresh fix is
+  /// discarded when this changed meanwhile (e.g. the anchor was lifted).
+  int _generation = 0;
 
   // Notification permission state (null = not checked yet / not Android).
   bool? _notificationsAllowed;
@@ -63,6 +79,27 @@ class AnchorService {
 
   /// A drop must use a fix at most this old (else a fresh one is requested).
   static const Duration freshFixMaxAge = Duration(seconds: 10);
+
+  /// A fix timestamp this far in the FUTURE is clock skew, still "fresh"; more
+  /// is not trusted.
+  static const Duration freshFixMaxFuture = Duration(seconds: 2);
+
+  /// A drop with a fix less accurate than min(radius × this, [dropMaxAccuracyM])
+  /// asks for confirmation first.
+  static const double dropMaxAccuracyRadiusFrac = 0.5;
+  static const double dropMaxAccuracyM = 25.0;
+
+  /// The accuracy (m) above which a drop at [radiusM] asks for confirmation.
+  static double dropAccuracyLimitM(double radiusM) =>
+      math.min(radiusM * dropMaxAccuracyRadiusFrac, dropMaxAccuracyM);
+
+  /// A fix taken at [timestamp] is fresh enough to drop at, at [now]: at most
+  /// [freshFixMaxAge] old, and at most [freshFixMaxFuture] in the future (clock
+  /// skew) — never `.abs()`, which would accept a timestamp far in the future.
+  static bool isFreshFix(DateTime timestamp, DateTime now) {
+    final age = now.difference(timestamp);
+    return age <= freshFixMaxAge && age >= -freshFixMaxFuture;
+  }
 
   // ── Getters ─────────────────────────────────────────────────────────────────
   bool             get isActive        => _active;
@@ -91,6 +128,23 @@ class AnchorService {
   bool             get notificationsOff => _notificationsAllowed == false;
   /// Android 14+: full-screen alarm intents are known to be denied.
   bool             get fullScreenOff    => _fullScreenAllowed == false;
+  int              get positionAgeS     => _positionAgeS;
+  bool             get positionStale    => _positionStale;
+  bool             get soundOk          => _soundOk;
+  /// The anchor watch (native foreground service) is known NOT to be running.
+  bool             get watchFailed      => _active && (_watchFailedNative || _startFailed);
+  int              get generation       => _generation;
+
+  /// What the alarm UI shows right now: the overall level and the level of each
+  /// RINGING (un-muted) cause, in native Cause order (DRAG, GPS, BATTERY). Sent
+  /// with the mute, so only what the user saw is muted; also the hold-to-mute
+  /// reset key (a change while holding restarts the hold).
+  List<int> get shownLevels => [
+        _mutedDrag ? 0 : _dragLevel,
+        _mutedGps ? 0 : _gpsLevel,
+        _mutedBatt ? 0 : _battLevel,
+      ];
+  String get shownKey => '${_level.index}|${shownLevels.join(',')}';
 
   /// Human-readable active causes: ringing ones by default, the muted ones with
   /// [muted]. E.g. "Dragging 63 m (radius 50 m)", "GPS lost 75 s", "Battery 18 %".
@@ -123,6 +177,7 @@ class AnchorService {
     // GPS-on-lock as it was BEFORE the first drop: a "Change radius" / "Re-drop"
     // while anchored must not overwrite it with the forced-on value.
     if (!_active) _prevGpsOnLock = prevGpsOnLock;
+    _generation++;
     _lat = lat; _lon = lon;
     _radiusM = radiusM; _warningFraction = warningFraction;
     _active = true;
@@ -139,7 +194,9 @@ class AnchorService {
   }
 
   void liftAnchor() {
+    _generation++;
     _active = false;
+    _startFailed = false; _watchFailedNative = false;
     _level = AnchorAlarmLevel.idle;
     _muted = false; _hasFix = false;
     _distanceM = null; _bearingDeg = null; _gpsLossSeconds = 0;
@@ -151,6 +208,7 @@ class AnchorService {
   void _clearCauses() {
     _dragLevel = _gpsLevel = _battLevel = 0;
     _mutedDrag = _mutedGps = _mutedBatt = false;
+    _positionAgeS = 0; _positionStale = false; _soundOk = true;
   }
 
   void _changed() {
@@ -176,8 +234,41 @@ class AnchorService {
 
   // ── Native bridge ─────────────────────────────────────────────────────────────
 
+  /// Start (or re-deliver the config to) the native watch: arms the controller
+  /// in-process and starts the foreground service. A refusal is remembered and
+  /// shown ("Anchor watch NOT running"), never hidden.
+  Future<bool> startWatch() async {
+    final lat = _lat, lon = _lon;
+    if (!_active || lat == null || lon == null) return false;
+    bool ok;
+    try {
+      ok = await _ch.invokeMethod<bool>('startAnchorService', {
+            'lat': lat, 'lon': lon,
+            'radius': _radiusM, 'warnFrac': _warningFraction,
+          }) ??
+          true; // older native side answered null: assume started
+    } on MissingPluginException {
+      ok = true; // no native side (tests / desktop)
+    } catch (_) {
+      ok = false;
+    }
+    if (_startFailed != !ok) {
+      _startFailed = !ok;
+      _changed();
+    }
+    return ok;
+  }
+
+  /// Stop the native watch (disarms in-process, stops the service).
+  Future<void> stopWatch() async {
+    try {
+      await _ch.invokeMethod('stopAnchorService');
+    } catch (_) {}
+  }
+
   /// Poll the native authority for the current alarm snapshot.
-  /// Called once per second by the home screen while anchoring, and on resume.
+  /// Called once per second by the app-wide [AnchorAlarmHost] while an anchor is
+  /// active and the app is in the foreground, and on resume.
   Future<void> refresh() async {
     if (!_active) return;
     final Map? s;
@@ -207,6 +298,10 @@ class AnchorService {
     _mutedDrag      = (s['mutedDrag'] as bool?) ?? false;
     _mutedGps       = (s['mutedGps'] as bool?) ?? false;
     _mutedBatt      = (s['mutedBatt'] as bool?) ?? false;
+    _positionAgeS   = (s['positionAgeS'] as int?) ?? 0;
+    _positionStale  = (s['positionStale'] as bool?) ?? false;
+    _soundOk        = (s['soundOk'] as bool?) ?? true;
+    _watchFailedNative = (s['watchFailed'] as bool?) ?? false;
     _changed();
   }
 
@@ -230,6 +325,7 @@ class AnchorService {
     _distanceM = null; _bearingDeg = null; _gpsLossSeconds = 0;
     _batteryPct = 100; _charging = true;
     _notificationsAllowed = null; _fullScreenAllowed = null;
+    _startFailed = false; _watchFailedNative = false;
     _clearCauses();
     revision.value++;
   }
@@ -294,21 +390,26 @@ class AnchorService {
   Future<void> openFullScreenSettings() =>
       _ch.invokeMethod('openFullScreenIntentSettings').catchError((_) {});
 
-  /// Forward a (reliable, fused) foreground GPS fix to the native authority so
-  /// the GPS-loss timer is reset by the most reliable source available.
-  /// [accuracyM] lets the native side reject coarse fixes for distance.
-  void forwardPosition(double lat, double lon, double accuracyM) {
+  /// Forward a foreground (fused) fix to the native authority. Its provider is
+  /// unknown (geolocator does not say — it may be wifi / cell), so natively it
+  /// updates the DISTANCE only — gated by [accuracyM] and only while fresh
+  /// (`ageMs`, from [timestamp]) — and never the GPS-loss liveness, which only
+  /// the GPS receiver itself feeds.
+  void forwardPosition(double lat, double lon, double accuracyM, {required DateTime timestamp}) {
     if (!_active) return;
-    _ch.invokeMethod('forwardPosition',
-        {'lat': lat, 'lon': lon, 'acc': accuracyM}).catchError((_) {});
+    _ch.invokeMethod('forwardPosition', {
+      'lat': lat, 'lon': lon, 'acc': accuracyM,
+      'ageMs': DateTime.now().difference(timestamp).inMilliseconds,
+    }).catchError((_) {});
   }
 
-  /// Acknowledge the alarm (3-second hold).  Mutes the causes active right now
-  /// (each re-rings if it gets worse; other causes still ring).  The UI updates
-  /// from the snapshot fetched right after the native mute.
-  Future<void> mute() async {
+  /// Acknowledge the alarm (3-second hold). Mutes only what the UI showed —
+  /// [shownLevels] per cause at [shownState] (see [shownLevels] / [shownKey]) —
+  /// at ≤ the shown level; a cause raised meanwhile keeps ringing. The UI
+  /// updates from the snapshot fetched right after the native mute.
+  Future<void> mute({required List<int> shownLevels, required int shownState}) async {
     try {
-      await _ch.invokeMethod('muteAnchor');
+      await _ch.invokeMethod('muteAnchor', {'levels': shownLevels, 'state': shownState});
     } catch (_) {}
     await refresh();
   }

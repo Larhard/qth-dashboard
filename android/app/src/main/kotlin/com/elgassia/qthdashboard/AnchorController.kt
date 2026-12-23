@@ -18,13 +18,18 @@ import kotlin.math.min
  *
  * Design goals (bulletproof reliability — false alarms make the feature unusable):
  *
- *   • LIVENESS IS DECOUPLED FROM PRECISION.  *Any* fix — at *any* accuracy — proves
- *     the receiver is alive and resets the GPS-loss timer.  "GPS lost" is decided
- *     purely by liveness: no fix at all for a sustained time.
+ *   • LIVENESS IS DECOUPLED FROM PRECISION, AND COMES FROM THE GPS RECEIVER ONLY.
+ *     Any fix from the GPS receiver — at *any* accuracy — proves it is alive and
+ *     resets the GPS-loss timer.  Fused / wifi / cell fixes forwarded from Flutter
+ *     never do (in a cabin with cell coverage they would hide a dead GPS forever).
+ *     "GPS lost" is decided purely by liveness: no GPS fix for a sustained time.
  *
  *   • DISTANCE uses a LENIENT accuracy gate (so real drag is never missed) that
- *     still rejects clearly-broken fixes, plus a short DEBOUNCE so a single bad fix
- *     can never latch the alarm — the out-of-range condition must persist.
+ *     still rejects clearly-broken fixes; forwarded fixes must also be fresh.
+ *     A DEBOUNCE counted in FIXES (≥ 3 usable out-of-range fixes spanning the
+ *     debounce time; the time advances only while fixes keep arriving) means a
+ *     single bad fix — or one outside fix followed by GPS silence — can never
+ *     latch the alarm.
  *
  *   • Position level has HYSTERESIS — jitter at the boundary can't chatter.  The
  *     margin is capped so the clear threshold is always above 0 m (a 10 m radius
@@ -33,14 +38,17 @@ import kotlin.math.min
  *   • The ALARM state LATCHES: once raised it stays until the user mutes it
  *     (3-second hold) — returning inside the radius does NOT silence it.
  *
- *   • MUTE IS PER CAUSE (DRAG, GPS_LOSS, BATTERY).  Muting records each active
- *     cause and its severity.  A cause that was not muted, or a muted cause that
- *     gets WORSE, rings again; a cause that clears forgets its mute.  So muting a
- *     low-battery warning can never disable the drag alarm.
+ *   • MUTE IS PER CAUSE (DRAG, GPS_LOSS, BATTERY) and covers only what the user
+ *     SAW: the UI sends the causes + levels it showed, and only those are muted, at
+ *     ≤ the shown level.  A cause that was not muted, or a muted cause that gets
+ *     WORSE, rings again; a cause that clears forgets its mute.  A muted ALARM-level
+ *     cause re-rings as a reminder after [Tuning.Anchor.MUTE_REMIND_MS]; a muted
+ *     battery alarm re-rings at the final battery step.
  *
  *   • HARDWARE INVARIANT: on every evaluation the alarm hardware is made to match
  *     the state (a quiet test tone is overridden the moment a real alarm exists,
- *     and nothing outside the controller can silence a real alarm).
+ *     and nothing outside the controller can silence a real alarm).  A siren whose
+ *     audio did not actually start is retried with backoff.
  *
  *   • The latch and the mute records are PERSISTED ([store]) and restored when the
  *     same anchor is started again in a fresh process (sticky restart, reboot,
@@ -61,6 +69,11 @@ object AnchorController {
     /** The alarm hardware ([AnchorAlarmManager] in production; a fake in tests). */
     interface Hardware {
         val mode: HwMode
+        /** The audio the current mode needs is really playing (false: AudioTrack
+         *  failed to start). Only meaningful in ALARM mode. */
+        val soundOk: Boolean get() = true
+        /** Try to start the siren audio again (ALARM mode only). */
+        fun retrySound() {}
         fun startWarning()
         fun startAlarm()
         /** Quiet test tone. Only called by the controller when nothing real rings. */
@@ -77,11 +90,16 @@ object AnchorController {
         val latched: Boolean,
         val mutedLevels: IntArray,     // per Cause ordinal; 0 = not muted
         val muteDragDistM: Double,
+        /** clock() when each cause was muted (reminder timer); 0 = unknown. */
+        val mutedAtMs: LongArray = LongArray(3),
+        /** Battery % when BATTERY was muted (final-step re-ring). */
+        val muteBattPct: Int = 100,
     ) {
         override fun equals(other: Any?): Boolean =
             other is Persisted && lat == other.lat && lon == other.lon &&
                 latched == other.latched && mutedLevels.contentEquals(other.mutedLevels) &&
-                muteDragDistM == other.muteDragDistM
+                muteDragDistM == other.muteDragDistM &&
+                mutedAtMs.contentEquals(other.mutedAtMs) && muteBattPct == other.muteBattPct
         override fun hashCode(): Int =
             ((lat.hashCode() * 31 + lon.hashCode()) * 31 + latched.hashCode()) * 31 +
                 mutedLevels.contentHashCode()
@@ -120,6 +138,9 @@ object AnchorController {
     @Volatile var state = State.SAFE;  private set
     @Volatile var batteryPct = 100;    private set
     @Volatile var charging = true;     private set
+    /** The foreground service could not start (Android refused it): the watch is
+     *  NOT running.  Set by the service / MainActivity, shown by the UI. */
+    @Volatile var watchFailed = false
 
     /** Current level (0/1/2) of each cause — debounced for DRAG. */
     private val levels = IntArray(3)
@@ -127,6 +148,10 @@ object AnchorController {
     private val mutedLevels = IntArray(3)
     /** Drag distance when DRAG was muted (re-rings if it grows past the margin). */
     private var muteDragDistM = 0.0
+    /** clock() when each cause was muted (reminder for muted ALARM-level causes). */
+    private val mutedAtMs = LongArray(3)
+    /** Battery % when BATTERY was muted (re-rings at the final step below it). */
+    private var muteBattPct = 100
     /** ALARM latched (until mute() or lift). */
     private var latched = false
 
@@ -138,9 +163,14 @@ object AnchorController {
 
     // ── Internal ───────────────────────────────────────────────────────────────
     private var posLevel = 0                 // effective (debounced) position level
-    private var lastFixElapsed = 0L          // clock() of last fix
-    private var posWarnSinceMs = 0L          // when distance first reached warn level (0 = not now)
-    private var posAlarmSinceMs = 0L         // when distance first reached alarm level (0 = not now)
+    private var lastFixElapsed = 0L          // clock() of the last GPS-RECEIVER fix (liveness)
+    private var lastGatedFixMs = 0L          // clock() of the last fix that updated the distance
+    // Fix-counted debounce: out-of-range fixes in a row and the fix time they span.
+    private var posWarnFixes = 0;  private var posWarnAccMs = 0L
+    private var posAlarmFixes = 0; private var posAlarmAccMs = 0L
+    // Siren self-check retries (see Tuning.Anchor.HW_RETRY_*).
+    private var hwRetries = 0
+    private var hwNextRetryMs = 0L
     private var batteryKnown = false
     private var rawPosLevel = 0              // last raw (pre-debounce) position level
     private var fixSinceStart = false        // a fix arrived since this (re)start
@@ -187,7 +217,11 @@ object AnchorController {
             if (!sameCfg) {
                 // Change radius: the boat has not moved relative to the anchor.
                 this.radiusM = coercedRadius; this.warnFrac = coercedWarn
-                posLevel = 0; posWarnSinceMs = 0L; posAlarmSinceMs = 0L
+                resetDebounce()
+                // Re-derive the raw level against the NEW limits (no hysteresis):
+                // a muted DRAG that is still outside keeps its mute (no positive
+                // evidence of clearing); one now inside forgets it.
+                rawPosLevel = rawPositionLevel()
                 levels[Cause.DRAG.ordinal] = 0
                 evaluate()
             } else {
@@ -203,19 +237,28 @@ object AnchorController {
         active = true
         distanceM = 0.0; bearingDeg = 0.0
         gpsLostSeconds = 0; hasFix = false
-        state = State.SAFE; posLevel = 0
-        posWarnSinceMs = 0L; posAlarmSinceMs = 0L
-        levels.fill(0); mutedLevels.fill(0); muteDragDistM = 0.0; latched = false
+        state = State.SAFE
+        resetDebounce()
+        clearMutes(); latched = false
         if (!batteryKnown) { batteryPct = 100; charging = true }
-        lastFixElapsed = clock()
+        lastFixElapsed = clock(); lastGatedFixMs = 0L
+        hwRetries = 0; hwNextRetryMs = 0L
         lastPersisted = null
         rawPosLevel = 0; fixSinceStart = false
         if (restored != null) {
             // Same anchor in a fresh process: a latched alarm keeps ringing until it
             // is muted or the anchor is lifted; mutes keep covering their causes.
             latched = restored.latched
-            for (i in 0 until 3) mutedLevels[i] = restored.mutedLevels.getOrElse(i) { 0 }
+            val now = clock()
+            for (i in 0 until 3) {
+                mutedLevels[i] = restored.mutedLevels.getOrElse(i) { 0 }
+                // elapsedRealtime restarts at a reboot: a time "in the future" (or
+                // unknown) restarts the reminder period from now.
+                val at = restored.mutedAtMs.getOrElse(i) { 0L }
+                mutedAtMs[i] = if (mutedLevels[i] > 0) (if (at in 1..now) at else now) else 0L
+            }
             muteDragDistM = restored.muteDragDistM
+            muteBattPct = restored.muteBattPct
             if (latched) state = State.ALARM
             lastPersisted = restored
             applyHardware()
@@ -232,42 +275,105 @@ object AnchorController {
 
     fun stopAll() {
         active = false
-        state = State.SAFE; posLevel = 0
-        posWarnSinceMs = 0L; posAlarmSinceMs = 0L
-        gpsLostSeconds = 0; hasFix = false
-        levels.fill(0); mutedLevels.fill(0); muteDragDistM = 0.0; latched = false
+        state = State.SAFE
+        resetDebounce()
+        gpsLostSeconds = 0; hasFix = false; lastGatedFixMs = 0L
+        clearMutes(); latched = false
+        watchFailed = false
         hardware?.stop()
         store?.save(null); lastPersisted = null
         onStateChanged?.invoke()
     }
 
-    private fun near(aLat: Double, aLon: Double, bLat: Double, bLon: Double) =
+    internal fun near(aLat: Double, aLon: Double, bLat: Double, bLon: Double) =
         Math.abs(aLat - bLat) < T.SAME_ANCHOR_TOL_DEG && Math.abs(aLon - bLon) < T.SAME_ANCHOR_TOL_DEG
+
+    private fun resetDebounce() {
+        posLevel = 0; rawPosLevel = 0
+        posWarnFixes = 0; posWarnAccMs = 0L
+        posAlarmFixes = 0; posAlarmAccMs = 0L
+        levels[Cause.DRAG.ordinal] = 0
+    }
+
+    private fun clearMutes() {
+        levels.fill(0); mutedLevels.fill(0); mutedAtMs.fill(0L)
+        muteDragDistM = 0.0; muteBattPct = 100
+    }
+
+    private fun clearMute(c: Cause) {
+        val i = c.ordinal
+        mutedLevels[i] = 0; mutedAtMs[i] = 0L
+        if (c == Cause.DRAG) muteDragDistM = 0.0
+        if (c == Cause.BATTERY) muteBattPct = 100
+    }
 
     // ── Inputs ──────────────────────────────────────────────────────────────────
 
     /**
-     * A GPS fix.  [accuracyM] = horizontal accuracy in metres (<0 if unknown).
+     * A position fix.  [accuracyM] = horizontal accuracy in metres (<0 if unknown).
      *
-     * ANY fix resets the liveness timer (a fix means the receiver is alive — that is
-     * the whole anti-false-alarm guarantee).  The distance is updated only from a
-     * usable fix (lenient gate); the evaluate() debounce then prevents a lone bad
-     * fix from latching the alarm.
+     * [fromGps] = the fix comes from the GPS receiver (the service's GPS_PROVIDER
+     * listener, or a forwarded fix whose provider is known to be gps).  Only those
+     * reset the liveness timer — at ANY accuracy (a working receiver on a still
+     * boat reports fluctuating accuracy; treating that as "lost" caused regular
+     * false alarms).  A forwarded fused fix may be wifi / cell: it never proves the
+     * GPS is alive.
+     *
+     * The distance is updated only from a usable fix: within the lenient accuracy
+     * gate and, for a forwarded fix, fresh ([ageMs] within the FWD_FIX limits).
+     * Each usable fix advances the fix-counted debounce.
      */
-    fun onPosition(lat: Double, lon: Double, accuracyM: Double = -1.0) {
+    fun onPosition(lat: Double, lon: Double, accuracyM: Double = -1.0,
+                   fromGps: Boolean = true, ageMs: Long = 0L) {
         if (!active) return
-        lastFixElapsed = clock()
-        gpsLostSeconds = 0
-        fixSinceStart = true
+        val now = clock()
+        if (fromGps) {
+            lastFixElapsed = now
+            gpsLostSeconds = 0
+            fixSinceStart = true
+        }
+        val fresh = fromGps || (ageMs <= T.FWD_FIX_MAX_AGE_MS && ageMs >= -T.FWD_FIX_MAX_FUTURE_MS)
         val gate = max(radiusM, T.POS_GATE_FLOOR_M)
-        if (accuracyM < 0 || accuracyM <= gate) {
+        if (fresh && (accuracyM < 0 || accuracyM <= gate)) {
             val d = distanceFn(lat, lon, this.lat, this.lon)
             distanceM = d[0]
             bearingDeg = (d[1] + 360.0) % 360.0
             hasFix = true
+            onUsableFix(now)
         }
         evaluate()
     }
+
+    /**
+     * Advance the fix-counted debounce with the distance just updated.  The time
+     * accrued is the span of the out-of-range fixes, each gap capped at
+     * POS_FIX_GAP_CAP_MS — so it advances only while fixes keep arriving (GPS
+     * silence freezes it), and sparse fixes still escalate, just a bit later.
+     */
+    private fun onUsableFix(now: Long) {
+        val dt = if (lastGatedFixMs > 0L) min(now - lastGatedFixMs, T.POS_FIX_GAP_CAP_MS).coerceAtLeast(0L) else 0L
+        lastGatedFixMs = now
+        val raw = rawPositionLevel()
+        rawPosLevel = raw
+        if (raw >= 2) {
+            if (posAlarmFixes == 0) posAlarmAccMs = 0L else posAlarmAccMs += dt
+            posAlarmFixes++
+        } else { posAlarmFixes = 0; posAlarmAccMs = 0L }
+        if (raw >= 1) {
+            if (posWarnFixes == 0) posWarnAccMs = 0L else posWarnAccMs += dt
+            posWarnFixes++
+        } else { posWarnFixes = 0; posWarnAccMs = 0L }
+        val n = T.POS_DEBOUNCE_MIN_FIXES
+        posLevel = when {
+            posAlarmFixes >= n && posAlarmAccMs >= T.POS_ALARM_DEBOUNCE_MS -> 2
+            posWarnFixes  >= n && posWarnAccMs  >= T.POS_WARN_DEBOUNCE_MS  -> 1
+            else -> 0
+        }
+    }
+
+    /** Seconds since the last fix that updated the distance (0 without a fix). */
+    fun positionAgeS(): Int =
+        if (!hasFix || lastGatedFixMs == 0L) 0 else ((clock() - lastGatedFixMs) / 1000L).toInt()
 
     /** Battery state from the service's ACTION_BATTERY_CHANGED receiver. */
     fun onBattery(pct: Int, charging: Boolean) {
@@ -281,7 +387,9 @@ object AnchorController {
         batteryKnown = true
     }
 
-    /** Periodic 1 Hz tick — re-derives the GPS-loss duration (pure liveness). */
+    /** Periodic 1 Hz tick — re-derives the GPS-loss duration (pure liveness).
+     *  It does NOT re-evaluate the (possibly stale) distance: the position level
+     *  only moves on a usable fix. */
     fun tick() {
         if (!active) return
         val noFix = ((clock() - lastFixElapsed) / 1000L).toInt()
@@ -290,20 +398,30 @@ object AnchorController {
     }
 
     /**
-     * User acknowledged (3-second hold).  Mutes every cause that is active right
-     * now at its current severity and releases the latch.  Causes that are not
-     * active are not muted — they ring when they appear.
+     * User acknowledged (3-second hold).
+     *
+     * [shownLevels] = the level (per Cause ordinal) of each RINGING cause the UI
+     * showed while the user held; [shownState] = the overall level shown.  Only
+     * those causes are muted, at ≤ the shown level: a cause that appeared or got
+     * worse since the UI drew it keeps ringing (mute races a new cause → the new
+     * cause wins).  The latch is released only when the user saw the ALARM.
+     * null = mute every active cause at its current level (legacy / tests).
      */
-    fun mute() {
+    fun mute(shownLevels: IntArray? = null, shownState: Int = State.ALARM.ordinal) {
         if (!active) return
+        val now = clock()
         for (c in Cause.values()) {
             val i = c.ordinal
-            if (levels[i] > 0) {
-                mutedLevels[i] = levels[i]
-                if (c == Cause.DRAG) muteDragDistM = distanceM
-            }
+            val cur = levels[i]
+            if (cur <= 0) continue
+            val shown = shownLevels?.getOrElse(i) { 0 } ?: cur
+            if (shown <= 0) continue
+            mutedLevels[i] = min(cur, shown)
+            mutedAtMs[i] = now
+            if (c == Cause.DRAG) muteDragDistM = distanceM
+            if (c == Cause.BATTERY) muteBattPct = batteryPct
         }
-        latched = false
+        if (shownLevels == null || shownState >= State.ALARM.ordinal) latched = false
         evaluate()
     }
 
@@ -342,13 +460,18 @@ object AnchorController {
         "mutedGps"       to isMuted(Cause.GPS),
         "mutedBatt"      to isMuted(Cause.BATTERY),
         "testing"        to isTesting,
+        "positionAgeS"   to positionAgeS(),
+        "positionStale"  to (hasFix && positionAgeS() >= T.POS_STALE_DISPLAY_S),
+        "soundOk"        to (hardware?.soundOk ?: true),
+        "watchFailed"    to watchFailed,
     )
 
     // ── Core state machine ────────────────────────────────────────────────────────
 
     private fun evaluate() {
         if (!active) return
-        levels[Cause.DRAG.ordinal] = positionLevelDebounced()
+        val now = clock()
+        levels[Cause.DRAG.ordinal] = posLevel   // moves only on a usable fix
         levels[Cause.GPS.ordinal] = when {
             gpsLostSeconds >= T.GPS_ALARM_S -> 2
             gpsLostSeconds >= T.GPS_WARN_S  -> 1
@@ -367,13 +490,10 @@ object AnchorController {
             val i = c.ordinal
             val lvl = levels[i]
             if (lvl == 0) {
-                if (clearedFor(c)) { mutedLevels[i] = 0; if (c == Cause.DRAG) muteDragDistM = 0.0 }
+                if (clearedFor(c)) clearMute(c)
                 continue
             }
-            if (mutedLevels[i] > 0 && worse(c, lvl)) {
-                mutedLevels[i] = 0
-                if (c == Cause.DRAG) muteDragDistM = 0.0
-            }
+            if (mutedLevels[i] > 0 && (worse(c, lvl) || remindDue(c, lvl, now))) clearMute(c)
             if (mutedLevels[i] == 0) ring = max(ring, lvl)
         }
 
@@ -385,7 +505,7 @@ object AnchorController {
             else      -> State.SAFE
         }
 
-        applyHardware()                 // invariant: re-asserted on every evaluation
+        applyHardware(now)              // invariant: re-asserted on every evaluation
         if (state != prev && state != State.SAFE &&
             (prev == State.SAFE || state == State.ALARM)) onAlarmEscalated?.invoke()
         persist()
@@ -408,33 +528,21 @@ object AnchorController {
     private fun worse(c: Cause, lvl: Int): Boolean {
         val i = c.ordinal
         if (lvl > mutedLevels[i]) return true
-        if (c == Cause.DRAG) {
-            val margin = max(radiusM * T.MUTE_DRAG_REARM_FRAC, T.MUTE_DRAG_REARM_MIN_M)
-            if (distanceM > muteDragDistM + margin) return true
-        }
+        if (c == Cause.DRAG && distanceM > muteDragDistM + muteDragRearmMarginM()) return true
+        // Final battery step: ≤ BATT_FINAL_PCT and lower than when it was muted.
+        if (c == Cause.BATTERY && batteryPct <= T.BATT_FINAL_PCT && batteryPct < muteBattPct) return true
         return false
     }
 
-    /**
-     * Effective position level (0/1/2) after hysteresis AND debounce.
-     *
-     * The raw level (with hysteresis) must persist for the debounce window before it
-     * counts, so a single spurious fix can't raise — or, since ALARM latches, lock
-     * in — a false alarm.  A return inside the radius clears the timers immediately.
-     */
-    private fun positionLevelDebounced(): Int {
-        val raw = rawPositionLevel()
-        rawPosLevel = raw
-        val now = clock()
-        posAlarmSinceMs = if (raw >= 2) (if (posAlarmSinceMs == 0L) now else posAlarmSinceMs) else 0L
-        posWarnSinceMs  = if (raw >= 1) (if (posWarnSinceMs  == 0L) now else posWarnSinceMs)  else 0L
-        val eff = when {
-            posAlarmSinceMs != 0L && now - posAlarmSinceMs >= T.POS_ALARM_DEBOUNCE_MS -> 2
-            posWarnSinceMs  != 0L && now - posWarnSinceMs  >= T.POS_WARN_DEBOUNCE_MS  -> 1
-            else -> 0
-        }
-        posLevel = eff   // feed back into the hysteresis thresholds
-        return eff
+    /** How far a muted DRAG may grow before it rings again:
+     *  min(max(FRAC × radius, MIN), MAX). */
+    fun muteDragRearmMarginM(): Double =
+        min(max(radiusM * T.MUTE_DRAG_REARM_FRAC, T.MUTE_DRAG_REARM_MIN_M), T.MUTE_DRAG_REARM_MAX_M)
+
+    /** A muted cause still at ALARM level re-rings after MUTE_REMIND_MS. */
+    private fun remindDue(c: Cause, lvl: Int, now: Long): Boolean {
+        val i = c.ordinal
+        return lvl >= 2 && mutedAtMs[i] > 0L && now - mutedAtMs[i] >= T.MUTE_REMIND_MS
     }
 
     /** The hysteresis margin: ≥5 m or 5 % of the radius, but never more than
@@ -459,11 +567,27 @@ object AnchorController {
         }
     }
 
-    /** Make the hardware match the state.  TEST is left alone only while SAFE. */
-    private fun applyHardware() {
+    /**
+     * Make the hardware match the state.  TEST is left alone only while SAFE.
+     * In ALARM the audio itself is checked too: a siren whose AudioTrack failed
+     * is retried with exponential backoff, at most HW_RETRY_MAX times, so a
+     * broken device does not spin.
+     */
+    private fun applyHardware(now: Long = clock()) {
         val hw = hardware ?: return
         when (state) {
-            State.ALARM   -> if (hw.mode != HwMode.ALARM) hw.startAlarm()
+            State.ALARM -> {
+                if (hw.mode != HwMode.ALARM) {
+                    hw.startAlarm()
+                    hwRetries = 0; hwNextRetryMs = now + T.HW_RETRY_BASE_MS
+                } else if (hw.soundOk) {
+                    hwRetries = 0; hwNextRetryMs = now + T.HW_RETRY_BASE_MS
+                } else if (hwRetries < T.HW_RETRY_MAX && now >= hwNextRetryMs) {
+                    hwRetries++
+                    hw.retrySound()
+                    hwNextRetryMs = now + (T.HW_RETRY_BASE_MS shl hwRetries)
+                }
+            }
             State.WARNING -> if (hw.mode != HwMode.WARNING) hw.startWarning()
             State.SAFE    -> if (hw.mode == HwMode.ALARM || hw.mode == HwMode.WARNING) hw.stop()
         }
@@ -472,7 +596,8 @@ object AnchorController {
     private fun persist() {
         val s = store ?: return
         if (!active) return
-        val p = Persisted(lat, lon, latched, mutedLevels.copyOf(), muteDragDistM)
+        val p = Persisted(lat, lon, latched, mutedLevels.copyOf(), muteDragDistM,
+                          mutedAtMs.copyOf(), muteBattPct)
         if (p == lastPersisted) return
         lastPersisted = p
         s.save(p)
@@ -497,8 +622,8 @@ object AnchorController {
     internal fun resetForTest(hw: Hardware?, st: Store?, now: () -> Long,
                               dist: (Double, Double, Double, Double) -> DoubleArray) {
         active = false; state = State.SAFE; latched = false
-        levels.fill(0); mutedLevels.fill(0); muteDragDistM = 0.0
-        posLevel = 0; posWarnSinceMs = 0L; posAlarmSinceMs = 0L
+        clearMutes(); resetDebounce()
+        lastGatedFixMs = 0L; hwRetries = 0; hwNextRetryMs = 0L; watchFailed = false
         gpsLostSeconds = 0; hasFix = false; distanceM = 0.0; bearingDeg = 0.0
         batteryKnown = false; batteryPct = 100; charging = true
         lastPersisted = null; rawPosLevel = 0; fixSinceStart = false

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../services/anchor_service.dart';
 import '../theme/palette.dart';
@@ -12,8 +14,13 @@ import '../theme/palette.dart';
 ///   • WARNING (un-muted) → a bottom banner with the reason + hold-to-mute; the
 ///                          screen underneath stays usable.
 ///
-/// Muting is always a deliberate 3-second hold; it mutes the causes active
-/// right now (the native authority re-rings any cause that appears or worsens).
+/// Muting is always a deliberate 3-second hold; it mutes only the causes (and
+/// levels) shown while the user held — the hold restarts whenever they change,
+/// and the native authority re-rings any cause that appears or worsens.
+///
+/// The host itself polls the native snapshot once per second while an anchor is
+/// active and the app is in the foreground (ONE periodic timer, only then), so
+/// the alarm UI updates even when the dashboard is not rebuilding or disposed.
 class AnchorAlarmHost extends StatefulWidget {
   final bool dayMode;
   final Widget child;
@@ -24,7 +31,10 @@ class AnchorAlarmHost extends StatefulWidget {
   State<AnchorAlarmHost> createState() => _AnchorAlarmHostState();
 }
 
-class _AnchorAlarmHostState extends State<AnchorAlarmHost> with TickerProviderStateMixin {
+class _AnchorAlarmHostState extends State<AnchorAlarmHost>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
+  /// Snapshot poll period while anchored (foreground only).
+  static const pollEvery = Duration(seconds: 1);
   // Strobe runs only while the alarm splash is shown — zero cost otherwise.
   late final AnimationController _strobe =
       AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
@@ -33,32 +43,79 @@ class _AnchorAlarmHostState extends State<AnchorAlarmHost> with TickerProviderSt
         ..addStatusListener(_onMuteStatus);
 
   final _svc = AnchorService.instance;
+  Timer? _poll;
+  bool _resumed = true;
+  // What the alarm UI showed when the current hold began (see shownKey).
+  String? _holdKey;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final ls = WidgetsBinding.instance.lifecycleState;
+    _resumed = ls == null || ls == AppLifecycleState.resumed;
     _svc.revision.addListener(_onAnchor);
+    _mute.addListener(_onMuteProgress);
     _sync();
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _poll?.cancel();
     _svc.revision.removeListener(_onAnchor);
     _strobe.dispose();
     _mute.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final resumed = state == AppLifecycleState.resumed;
+    if (resumed == _resumed) return;
+    _resumed = resumed;
+    if (resumed && _svc.isActive) _svc.refresh(); // show a background alarm at once
+    _syncPoll();
+  }
+
+  /// One periodic timer, only while anchored AND in the foreground.
+  void _syncPoll() {
+    final want = _svc.isActive && _resumed;
+    if (want && _poll == null) {
+      _poll = Timer.periodic(pollEvery, (_) => _svc.refresh());
+    } else if (!want && _poll != null) {
+      _poll!.cancel();
+      _poll = null;
+    }
+  }
+
+  void _onMuteProgress() {
+    // Remember what was on screen when the hold started.
+    if (_mute.value > 0 && _holdKey == null) _holdKey = _svc.shownKey;
+    if (_mute.value == 0) _holdKey = null;
+  }
+
   void _onMuteStatus(AnimationStatus s) {
     if (s != AnimationStatus.completed) return;
+    final sameAsShown = _holdKey == null || _holdKey == _svc.shownKey;
     _mute.reset();
-    _svc.mute();
+    _holdKey = null;
+    if (!sameAsShown) return; // the alarm changed under the finger: hold again
+    _svc.mute(shownLevels: _svc.shownLevels, shownState: _svc.level.index);
   }
 
   bool get _alarm => _svc.isActive && _svc.level == AnchorAlarmLevel.alarm;
   bool get _warning => _svc.isActive && _svc.level == AnchorAlarmLevel.warning;
 
   void _sync() {
+    _syncPoll();
+    // The shown level / causes changed during a hold: restart it, so a hold
+    // only ever mutes what the user was looking at.
+    if (_holdKey != null && _holdKey != _svc.shownKey && _mute.value != 0) {
+      _mute.stop();
+      _mute.value = 0;
+      _holdKey = null;
+    }
     if (_alarm) {
       if (!_strobe.isAnimating) _strobe.repeat(reverse: true);
     } else {
@@ -157,6 +214,11 @@ class AnchorAlarmOverlay extends StatelessWidget {
                           Text('Muted: ${muted.join(' · ')}',
                               textAlign: TextAlign.center,
                               style: TextStyle(fontSize: 13, color: fg)),
+                        if (!svc.soundOk)
+                          Text('The siren could not start — check the phone',
+                              key: const ValueKey('anchorSirenFailed'),
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg)),
                         const SizedBox(height: 48),
                         // Mute — must HOLD for 3 s (a tap won't dismiss it).
                         MuteHoldButton(controller: muteController, color: fg),

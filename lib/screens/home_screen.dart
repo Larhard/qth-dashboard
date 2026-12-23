@@ -183,8 +183,8 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Anchor alarm ──────────────────────────────────────────────────────────
   // The alarm splash / warning banner + hold-to-mute live app-wide in
   // AnchorAlarmHost (MaterialApp.builder) so they show above every route and
-  // above the waiting screen. The dashboard only polls the snapshot (1 Hz tick)
-  // and draws the anchor card.
+  // above the waiting screen; the host also owns the 1 Hz snapshot poll (so it
+  // works with the dashboard covered or disposed). The dashboard draws the card.
 
   // ── Anchor restore after kill ─────────────────────────────────────────────
   // Called post-frame when loadFromStorage() found a persisted anchor.
@@ -197,18 +197,16 @@ class _HomeScreenState extends State<HomeScreen>
       GetStorage().write('gps_on_lock', true);
       _enableLiveModeWithPermission();
     }
-    _anchorAlarmChannel.invokeMethod('startAnchorService', {
-      'lat': svc.anchorLat, 'lon': svc.anchorLon,
-      'radius': svc.radiusM, 'warnFrac': svc.warningFraction,
-    }).catchError((_) {});
+    final started = await svc.startWatch();
     if (_gpsOnLock) _sensors.startBackgroundGps(); else _sensors.startForegroundGps();
     // Sync the live snapshot so an in-progress alarm shows its overlay at once.
     await svc.refresh();
     svc.checkNotifications(); // keeps the card's "notifications off" warning honest
     if (!mounted) return;
     setState(() {});
-    _showSettingSnack(
-        '⚓ Anchor alarm restored (radius ${svc.radiusM.round()} m). Background service active.');
+    _showSettingSnack(started
+        ? '⚓ Anchor alarm restored (radius ${svc.radiusM.round()} m). Background service active.'
+        : '⚓ Anchor watch NOT running — Android refused to start it. Reopen the app.');
   }
 
   // ── Day / Night mode ──────────────────────────────────────────────────────
@@ -539,7 +537,8 @@ class _HomeScreenState extends State<HomeScreen>
       _cachedAlt = pos.altitude;
       _cachedAccuracy = pos.accuracy;
       _gpsClockOffset = pos.timestamp.difference(DateTime.now());
-      AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy);
+      AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy,
+          timestamp: pos.timestamp);
       if (_screenOn) LivePosition.publish(pos); // screens on top (map) follow the dashboard's fixes
       _refreshVisible(() {
         _position = pos;
@@ -575,11 +574,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (++_powerTick % GpsTuning.chargerRecheckTicks == 0) _refreshChargingProfile();
 
     // Anchor-only work (zero overhead when not anchoring).
+    // (The 1 Hz anchor snapshot poll lives in the app-wide AnchorAlarmHost.)
     if (AnchorService.instance.isActive) {
-      // Poll the native authority for the live alarm snapshot (drives the card
-      // + strobe overlay). _onAnchorStateChanged fires via the onStateChanged hook.
-      AnchorService.instance.refresh();
-
       // GPS keep-alive — request a fresh single-fix if updates have stalled.
       // (Battery and GPS-loss are monitored natively in AnchorMonitorService so
       // they work even when the app is closed.) At most one in flight, each
@@ -687,9 +683,11 @@ class _HomeScreenState extends State<HomeScreen>
       _gpsStaleSeconds = 0;
       _bumpTick();
     }
-    // Forward the (reliable, fused) foreground fix to the native anchor authority
-    // so its GPS-loss timer is reset by the most reliable source available.
-    AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy);
+    // Forward the foreground (fused) fix to the native anchor authority: it
+    // updates the distance only (gated, fresh) — never the GPS-loss liveness,
+    // which only the GPS receiver itself feeds (a fused fix may be wifi / cell).
+    AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy,
+        timestamp: pos.timestamp);
 
     // GPS course is usable above the TRK threshold; cache it so the secondary
     // arrow appears even at walking pace.
@@ -1265,18 +1263,21 @@ class _HomeScreenState extends State<HomeScreen>
     // AnchorService keeps the pre-anchor GPS-on-lock from the FIRST drop only.
     final prevGpsOnLock = _gpsOnLock;
     if (!_gpsOnLock) {
+      // Background location ("Allow all the time") is asked for, with an
+      // explanation, by _ensureAnchorPermissions below — one request at a time.
       _gpsOnLock = true;
       GetStorage().write('gps_on_lock', true);
-      _enableLiveModeWithPermission();
     }
     AnchorService.instance.dropAnchor(
       lat: lat, lon: lon, radiusM: radiusM, warningFraction: warnFrac,
       prevGpsOnLock: prevGpsOnLock,
     );
-    // Start background service — survives app kill.
-    _anchorAlarmChannel.invokeMethod('startAnchorService', {
-      'lat': lat, 'lon': lon, 'radius': radiusM, 'warnFrac': warnFrac,
-    }).catchError((_) {});
+    // Start background service — survives app kill. A refusal shows on the card.
+    AnchorService.instance.startWatch().then((ok) {
+      if (!ok && mounted) {
+        _showSettingSnack('⚓ Anchor watch NOT running — Android refused to start it.');
+      }
+    });
     // Restart GPS stream with distanceFilter = 0 + intervalDuration = 3 s.
     if (_gpsOnLock) _sensors.startBackgroundGps(); else _sensors.startForegroundGps();
     setState(() {});
@@ -1287,7 +1288,54 @@ class _HomeScreenState extends State<HomeScreen>
             ? 'Anchor re-dropped here · $limits'
             : 'Anchor dropped · $limits\n'
                 'GPS-on-lock ${prevGpsOnLock ? 'was already' : 'has been'} enabled.');
-    if (!wasActive) _ensureAnchorNotifications();
+    if (!wasActive) _ensureAnchorPermissions();
+  }
+
+  /// First drop: notifications, then background location — one prompt at a time.
+  Future<void> _ensureAnchorPermissions() async {
+    await _ensureAnchorNotifications();
+    if (!mounted) return;
+    await _ensureAnchorBackgroundLocation();
+  }
+
+  /// Android 14+ refuses to (re)start a location foreground service from the
+  /// background — after a reboot (BOOT_COMPLETED is NOT an exemption for
+  /// while-in-use location) or a sticky restart — unless the app has
+  /// ACCESS_BACKGROUND_LOCATION. Explain, ask, and degrade gracefully: the watch
+  /// keeps running now either way; without it a restart may fail, and the user
+  /// then gets an "Anchor watch NOT running" notification.
+  Future<void> _ensureAnchorBackgroundLocation() async {
+    LocationPermission perm;
+    try {
+      perm = await Geolocator.checkPermission();
+    } catch (_) {
+      return;
+    }
+    if (perm == LocationPermission.always || !mounted) return;
+    final ok = await _anchorPermissionDialog(
+      title: 'Allow location "all the time"',
+      body: 'The anchor watch runs in the background. If Android has to restart it — '
+          'after a reboot, or after stopping it to save memory — it only allows '
+          'that with location access set to "Allow all the time".\n\n'
+          'Without it the watch keeps running now, but may not come back by itself; '
+          'you would then get an "Anchor watch NOT running" notification.',
+      action: 'Allow',
+    );
+    if (!ok || !mounted) {
+      if (mounted) {
+        _showSettingSnack('Location "all the time" not allowed — the anchor watch may '
+            'not restart by itself after a reboot.');
+      }
+      return;
+    }
+    try {
+      perm = await Geolocator.requestPermission();
+    } catch (_) {}
+    if (!mounted) return;
+    if (perm != LocationPermission.always) {
+      _showSettingSnack('Location "all the time" not allowed — the anchor watch may '
+          'not restart by itself after a reboot.');
+    }
   }
 
   /// At the first drop: the alarm must be able to reach the user from the
@@ -1352,8 +1400,8 @@ class _HomeScreenState extends State<HomeScreen>
   void _liftAnchor() {
     final prev = AnchorService.instance.prevGpsOnLock;
     AnchorService.instance.liftAnchor();
-    // Stop background service.
-    _anchorAlarmChannel.invokeMethod('stopAnchorService').catchError((_) {});
+    // Disarm in-process + stop the background service.
+    AnchorService.instance.stopWatch();
     if (!prev && _gpsOnLock) {
       setState(() => _gpsOnLock = false);
       GetStorage().write('gps_on_lock', false);

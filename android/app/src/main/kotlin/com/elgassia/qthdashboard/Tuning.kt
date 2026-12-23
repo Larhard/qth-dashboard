@@ -21,7 +21,9 @@ object Tuning {
         const val WARN_FRAC_MIN = 0.50
         const val WARN_FRAC_MAX = 0.95
 
-        // GPS-loss escalation (pure liveness: seconds since the last fix of any kind).
+        // GPS-loss escalation (pure liveness: seconds since the last fix FROM THE GPS
+        // RECEIVER, of any accuracy). Fused / wifi / cell fixes never count: in a
+        // cabin with cell coverage they would hide a dead GPS forever.
         const val GPS_NOFIX_GRACE_S = 10   // brief gaps are normal; ignore them
         const val GPS_WARN_S = 60
         const val GPS_ALARM_S = 180
@@ -29,10 +31,23 @@ object Tuning {
         // Low-battery escalation (only while NOT charging).
         const val BATT_WARN_PCT = 20
         const val BATT_ALARM_PCT = 7
+        // Final battery step: a MUTED battery alarm rings once more at this level,
+        // and again at every further 1 % drop below the level it was muted at.
+        const val BATT_FINAL_PCT = 3
 
         // Distance is updated only from a fix at least this accurate (lenient, so a
         // real drag is never missed; clearly-broken fixes are still rejected).
         const val POS_GATE_FLOOR_M = 50.0
+
+        // A FORWARDED (Flutter, fused) fix updates the distance only while fresh:
+        // its age must be within [-FUTURE, MAX] ms (a future timestamp is clock
+        // skew; beyond 2 s it is not trusted). Forwarded fixes never feed liveness.
+        const val FWD_FIX_MAX_AGE_MS = 5_000L
+        const val FWD_FIX_MAX_FUTURE_MS = 2_000L
+
+        // Display only (no sound): the card shows "position N s old" instead of
+        // a confident distance once the last usable fix is this old.
+        const val POS_STALE_DISPLAY_S = 60
 
         // start() with an anchor this close to the one being monitored (≈ 1 m) is
         // the SAME drop re-delivered (app restore, service restart): the live state
@@ -42,8 +57,15 @@ object Tuning {
 
         // The out-of-range condition must persist this long before escalating, so a
         // lone spurious fix can't raise (or latch) a false alarm.
+        // The time is FIX time, not wall time: it advances only while usable fixes
+        // keep arriving (each fix-to-fix gap counts at most POS_FIX_GAP_CAP_MS), and
+        // at least POS_DEBOUNCE_MIN_FIXES out-of-range fixes are required. So one
+        // outside fix followed by GPS silence can never latch a DRAG alarm — the
+        // silence becomes a GPS-loss alarm (the correct cause) instead.
         const val POS_WARN_DEBOUNCE_MS = 4_000L
         const val POS_ALARM_DEBOUNCE_MS = 8_000L
+        const val POS_DEBOUNCE_MIN_FIXES = 3
+        const val POS_FIX_GAP_CAP_MS = 3_000L
 
         // Hysteresis: a level is only left after coming back inside by this margin.
         const val HYSTERESIS_MIN_M = 5.0
@@ -54,10 +76,21 @@ object Tuning {
         const val HYSTERESIS_MAX_WARN_FRAC = 0.5
 
         // Per-cause mute: a muted DRAG rings again when the distance grows by more
-        // than max(FRAC × radius, MIN) beyond the distance at mute time (or when
-        // it goes from warning to alarm level).
+        // than min(max(FRAC × radius, MIN), MAX) beyond the distance at mute time
+        // (or when it goes from warning to alarm level).
         const val MUTE_DRAG_REARM_FRAC = 0.5
         const val MUTE_DRAG_REARM_MIN_M = 20.0
+        const val MUTE_DRAG_REARM_MAX_M = 50.0
+
+        // A muted ALARM-level cause that is still active rings again after this
+        // long (a reminder: a muted alarm must not be forgotten for hours).
+        const val MUTE_REMIND_MS = 15 * 60_000L
+
+        // Siren self-check: when the alarm mode is set but the audio is not
+        // actually playing (AudioTrack failed), retry with exponential backoff
+        // (BASE, 2×BASE, 4×BASE…) at most HW_RETRY_MAX times per ringing period.
+        const val HW_RETRY_BASE_MS = 2_000L
+        const val HW_RETRY_MAX = 5
     }
 
     /** Background GPS feed (AnchorMonitorService). */

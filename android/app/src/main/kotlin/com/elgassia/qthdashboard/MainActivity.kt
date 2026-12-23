@@ -581,8 +581,13 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         result.success(null)
                     }
                     "startAnchorService" -> {
-                        val lat  = call.argument<Double>("lat")  ?: 0.0
-                        val lon  = call.argument<Double>("lon")  ?: 0.0
+                        // A missing / corrupt position must never arm 0,0 (§5.4).
+                        val lat  = call.argument<Double>("lat")
+                        val lon  = call.argument<Double>("lon")
+                        if (lat == null || lon == null || lat.isNaN() || lon.isNaN()) {
+                            result.error("BAD_ANCHOR", "Anchor position missing", null)
+                            return@setMethodCallHandler
+                        }
                         val r    = call.argument<Double>("radius")   ?: 50.0
                         val wf   = call.argument<Double>("warnFrac") ?: 0.80
                         // Arm the controller IN-PROCESS right now, so the alarm logic
@@ -597,28 +602,61 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             putExtra("lat", lat); putExtra("lon", lon)
                             putExtra("radius", r); putExtra("warnFrac", wf)
                         }
-                        try {
+                        // The controller is armed above, but without the service there
+                        // is no GPS feed, no ticks and no survival: surface it (the
+                        // card shows "Anchor watch NOT running"), never hide it.
+                        val started = try {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
                                 startForegroundService(svc) else startService(svc)
-                        } catch (_: Exception) { /* controller is already armed above */ }
-                        result.success(null)
+                            true
+                        } catch (_: Exception) { false }
+                        if (!started) AnchorController.watchFailed = true
+                        result.success(started)
                     }
                     "stopAnchorService" -> {
-                        startService(Intent(this, AnchorMonitorService::class.java).apply {
-                            action = AnchorMonitorService.ACTION_STOP
-                        })
+                        // Silence + disarm in-process at once (does not depend on
+                        // the service start succeeding), then stop the service.
+                        AnchorController.stopAll()
+                        try {
+                            startService(Intent(this, AnchorMonitorService::class.java).apply {
+                                action = AnchorMonitorService.ACTION_STOP
+                            })
+                        } catch (_: Exception) {
+                            try {
+                                (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).apply {
+                                    cancel(AnchorMonitorService.NOTIF_ID)
+                                    cancel(AnchorMonitorService.ALARM_NOTIF_ID)
+                                }
+                            } catch (_: Exception) {}
+                        }
                         result.success(null)
                     }
                     "getAnchorSnapshot"   -> result.success(AnchorController.snapshot())
-                    "muteAnchor"          -> { AnchorController.mute(); result.success(null) }
+                    "muteAnchor"          -> {
+                        // Mute only what the UI showed (causes + levels) — a cause
+                        // raised during the hold keeps ringing.
+                        val shown = call.argument<List<Int>>("levels")
+                        if (shown == null) AnchorController.mute()
+                        else AnchorController.mute(shown.toIntArray(),
+                            call.argument<Int>("state") ?: AnchorController.State.ALARM.ordinal)
+                        result.success(null)
+                    }
                     "isCharging"          -> result.success(isCharging())
                     "forwardPosition"     -> {
-                        // Foreground forwards its (reliable, fused) fixes so the
-                        // GPS-loss timer is reset by the most reliable source.
+                        // Foreground (fused) fix: may be wifi / cell, so it updates
+                        // the DISTANCE only (gated, and only while fresh) and never
+                        // the GPS-loss liveness — unless the provider is known gps.
+                        val lat = call.argument<Double>("lat")
+                        val lon = call.argument<Double>("lon")
+                        if (lat == null || lon == null) {
+                            result.error("BAD_FIX", "Position missing", null)
+                            return@setMethodCallHandler
+                        }
                         AnchorController.onPosition(
-                            call.argument<Double>("lat") ?: 0.0,
-                            call.argument<Double>("lon") ?: 0.0,
-                            call.argument<Double>("acc") ?: -1.0)
+                            lat, lon,
+                            call.argument<Double>("acc") ?: -1.0,
+                            fromGps = call.argument<String>("provider") == "gps",
+                            ageMs = (call.argument<Number>("ageMs") ?: Long.MAX_VALUE).toLong())
                         result.success(null)
                     }
                     else -> result.notImplemented()

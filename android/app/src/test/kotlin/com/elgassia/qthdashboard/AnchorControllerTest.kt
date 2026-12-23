@@ -23,6 +23,11 @@ class AnchorControllerTest {
 
     private class FakeHw : AnchorController.Hardware {
         override var mode = HwMode.NONE
+        override var soundOk = true
+        var retries = 0
+        val retryTimes = mutableListOf<Long>()
+        var clock: () -> Long = { 0L }
+        override fun retrySound() { retries++; retryTimes += clock() }
         var alarmStarts = 0; var warningStarts = 0; var stops = 0
         override fun startWarning() { mode = HwMode.WARNING; warningStarts++ }
         override fun startAlarm() { mode = HwMode.ALARM; alarmStarts++ }
@@ -62,6 +67,13 @@ class AnchorControllerTest {
 
     private fun hold(north: Double?, seconds: Int) = repeat(seconds) { second(north) }
 
+    /** One second: a FORWARDED (fused, Flutter) fix — provider unknown — + tick. */
+    private fun fwdSecond(north: Double, acc: Double, ageMs: Long = 0L) {
+        now += 1000
+        c.onPosition(north, 0.0, acc, fromGps = false, ageMs = ageMs)
+        c.tick()
+    }
+
     private fun drop(radius: Double = 50.0, warn: Double = 0.8) {
         c.start(0.0, 0.0, radius, warn)
         c.onBattery(80, false)
@@ -87,11 +99,115 @@ class AnchorControllerTest {
         assertEquals(0, hw.alarmStarts + hw.warningStarts)
     }
 
-    @Test fun inaccurateFixesKeepLivenessButNotDistance() {
+    @Test fun inaccurateGpsReceiverFixesKeepLivenessButNotDistance() {
+        // The user rule: a still boat with a working GPS (phone flat / obstructed)
+        // reports poor accuracy — that must never become a "GPS lost" alarm.
         drop()
-        repeat(300) { now += 1000; c.onPosition(400.0, 0.0, 500.0); c.tick() }
+        repeat(300) { now += 1000; c.onPosition(400.0, 0.0, 500.0, fromGps = true); c.tick() }
         assertEquals(0, c.gpsLostSeconds)
+        assertEquals(0, c.level(Cause.GPS))
         assertEquals(State.SAFE, c.state)
+        assertEquals(0, hw.alarmStarts + hw.warningStarts)
+    }
+
+    // ── Liveness from the GPS receiver only (cabin scenario) ──────────────────
+
+    @Test fun cabinFusedOnlyFixesDoNotHideADeadGps() {
+        // In a cabin with cell coverage: fused gives 300–1500 m fixes, the GPS
+        // receiver gives nothing. Those fixes must not keep "GPS alive".
+        drop()
+        val accs = doubleArrayOf(300.0, 800.0, 1500.0)
+        repeat(59) { fwdSecond(200.0, accs[it % 3]) }
+        assertEquals(0, c.level(Cause.GPS))
+        repeat(2) { fwdSecond(200.0, 900.0) }
+        assertEquals(1, c.level(Cause.GPS))
+        assertEquals(State.WARNING, c.state)
+        repeat(120) { fwdSecond(200.0, 1200.0) }
+        assertEquals(2, c.level(Cause.GPS))
+        assertEquals(State.ALARM, c.state)
+        assertEquals(0, c.level(Cause.DRAG))       // coarse fixes never moved the distance
+        assertFalse(c.hasFix)
+    }
+
+    @Test fun freshAccurateForwardedFixesUpdateDistanceOnly() {
+        drop()
+        hold(5.0, 3)                               // GPS receiver alive
+        repeat(10) { fwdSecond(60.0, 8.0, ageMs = 500) }
+        assertEquals(60.0, c.distanceM, 1e-9)
+        assertEquals(State.ALARM, c.state)          // a real, fresh drag counts
+        assertEquals(0, c.level(Cause.GPS))         // 10 s: still inside the grace
+    }
+
+    @Test fun staleOrFutureForwardedFixesAreIgnored() {
+        drop()
+        hold(5.0, 2)
+        repeat(5) { fwdSecond(60.0, 8.0, ageMs = 6_000) }      // too old
+        assertEquals(5.0, c.distanceM, 1e-9)
+        repeat(5) { fwdSecond(61.0, 8.0, ageMs = -3_000) }     // clock skew > 2 s
+        assertEquals(5.0, c.distanceM, 1e-9)
+        fwdSecond(62.0, 8.0, ageMs = -1_500)                   // small skew: fresh
+        assertEquals(62.0, c.distanceM, 1e-9)
+    }
+
+    @Test fun forwardedFixWithKnownGpsProviderFeedsLiveness() {
+        drop()
+        hold(null, 61)
+        assertEquals(1, c.level(Cause.GPS))
+        now += 1000
+        c.onPosition(5.0, 0.0, 900.0, fromGps = true, ageMs = 0)
+        assertEquals(0, c.gpsLostSeconds)
+    }
+
+    // ── Fix-counted debounce ──────────────────────────────────────────────────
+
+    @Test fun oneOutsideFixThenSilenceIsGpsLossNotDrag() {
+        drop()
+        hold(5.0, 5)
+        second(200.0)                              // one (accurate) outside fix
+        hold(null, 61)                             // …then the GPS goes silent
+        assertEquals(0, c.level(Cause.DRAG))
+        assertEquals(1, c.level(Cause.GPS))
+        assertEquals(State.WARNING, c.state)
+        hold(null, 120)
+        assertEquals(0, c.level(Cause.DRAG))       // never a false DRAG latch
+        assertEquals(2, c.level(Cause.GPS))        // the correct cause
+        assertEquals(State.ALARM, c.state)
+    }
+
+    @Test fun twoOutsideFixesAreNotEnoughEvenAfterLongTime() {
+        drop()
+        hold(5.0, 3)
+        second(200.0)
+        repeat(9) { second(null) }
+        second(200.0)                              // 2 fixes, 10 s apart
+        assertEquals(0, c.level(Cause.DRAG))
+        assertEquals(State.SAFE, c.state)
+    }
+
+    @Test fun sparseOutsideFixesStillEscalate() {
+        drop()
+        hold(5.0, 3)
+        // An outside fix every 10 s (gaps count at most 3 s each).
+        var alarmAt = -1
+        for (k in 0 until 8) {
+            second(200.0)
+            if (c.state == State.ALARM && alarmAt < 0) alarmAt = k
+            repeat(9) { second(null) }
+        }
+        assertEquals(2, c.level(Cause.DRAG))
+        assertEquals(3, alarmAt)                   // 4th fix: 3 gaps × 3 s = 9 s ≥ 8 s
+    }
+
+    @Test fun positionAgeIsReportedForDisplay() {
+        drop()
+        hold(5.0, 3)
+        hold(null, 30)
+        assertEquals(30, c.positionAgeS())
+        assertEquals(false, c.snapshot()["positionStale"])
+        hold(null, 31)
+        assertEquals(true, c.snapshot()["positionStale"])
+        second(5.0)
+        assertEquals(0, c.positionAgeS())
     }
 
     // ── Warning → alarm → latch ───────────────────────────────────────────────
@@ -366,6 +482,40 @@ class AnchorControllerTest {
         assertNull(store.saved)                // lift clears the record
     }
 
+    @Test fun restoredGpsMuteSurvivesUntilAGpsFix() {
+        drop()
+        hold(5.0, 2)
+        hold(null, 181)
+        assertEquals(State.ALARM, c.state)
+        c.mute()
+        assertEquals(2, store.saved!!.mutedLevels[Cause.GPS.ordinal])
+        reset(keepStore = true)
+        c.start(0.0, 0.0, 50.0, 0.8)
+        c.onBattery(80, false)
+        hold(null, 20)                             // no evidence yet: keep the mute
+        assertEquals(2, store.saved!!.mutedLevels[Cause.GPS.ordinal])
+        hold(null, 170)                            // still lost, at the muted level
+        assertEquals(2, c.level(Cause.GPS))
+        assertTrue(c.isMuted(Cause.GPS))
+        assertEquals(State.SAFE, c.state)
+        second(5.0)                                // a GPS fix: positive evidence
+        assertEquals(0, store.saved!!.mutedLevels[Cause.GPS.ordinal])
+    }
+
+    @Test fun restoredBatteryMuteSurvivesUntilAReading() {
+        drop()
+        c.onBattery(5, false)
+        assertEquals(State.ALARM, c.state)
+        c.mute()
+        reset(keepStore = true)                    // battery unknown in the new process
+        c.start(0.0, 0.0, 50.0, 0.8)
+        hold(5.0, 5)
+        assertEquals(2, store.saved!!.mutedLevels[Cause.BATTERY.ordinal])
+        c.onBattery(5, false)
+        assertTrue(c.isMuted(Cause.BATTERY))
+        assertEquals(State.SAFE, c.state)
+    }
+
     @Test fun storeIsWrittenOnlyOnChange() {
         drop()
         val n = store.saves
@@ -396,6 +546,36 @@ class AnchorControllerTest {
         assertTrue(c.hasFix)
     }
 
+    @Test fun changeRadiusWithMutedDrag() {
+        drop()
+        hold(60.0, 9)
+        c.mute()
+        c.start(0.0, 0.0, 55.0, 0.8)               // still outside the new radius
+        assertTrue(store.saved!!.mutedLevels[Cause.DRAG.ordinal] > 0)
+        hold(60.0, 12)
+        assertTrue(c.isMuted(Cause.DRAG))
+        assertEquals(State.SAFE, c.state)
+        c.start(0.0, 0.0, 200.0, 0.8)              // now well inside: the mute goes
+        assertEquals(0, store.saved!!.mutedLevels[Cause.DRAG.ordinal])
+        c.start(0.0, 0.0, 50.0, 0.8)               // back to 50 m: rings again
+        hold(60.0, 9)
+        assertEquals(State.ALARM, c.state)
+    }
+
+    @Test fun sameAnchorToleranceBoundary() {
+        val tol = Tuning.Anchor.SAME_ANCHOR_TOL_DEG
+        assertTrue(c.near(0.0, 0.0, tol * 0.99, 0.0))
+        assertTrue(c.near(0.0, 0.0, 0.0, -tol * 0.99))
+        assertFalse(c.near(0.0, 0.0, tol * 1.01, 0.0))
+        assertFalse(c.near(0.0, 0.0, 0.0, tol))
+        drop()
+        hold(60.0, 9)
+        c.start(tol * 0.99, 0.0, 50.0, 0.8)        // same drop re-delivered
+        assertEquals(State.ALARM, c.state)
+        c.start(tol * 2, 0.0, 50.0, 0.8)           // a different anchor
+        assertEquals(State.SAFE, c.state)
+    }
+
     @Test fun reDropStartsSafeAndSilences() {
         drop()
         hold(60.0, 9)
@@ -413,5 +593,144 @@ class AnchorControllerTest {
         assertFalse(c.charging)
         second(5.0)
         assertEquals(State.WARNING, c.state)
+    }
+
+    // ── Mute: only what the user saw ──────────────────────────────────────────
+
+    @Test fun muteRacingANewCauseLetsTheNewCauseRing() {
+        drop()
+        c.onBattery(15, false)                     // UI shows: WARNING, BATTERY 1
+        hold(60.0, 9)                              // meanwhile DRAG reaches ALARM
+        assertEquals(State.ALARM, c.state)
+        c.mute(intArrayOf(0, 0, 1), State.WARNING.ordinal)
+        assertTrue(c.isMuted(Cause.BATTERY))
+        assertFalse(c.isMuted(Cause.DRAG))
+        assertEquals(State.ALARM, c.state)
+        assertEquals(HwMode.ALARM, hw.mode)
+    }
+
+    @Test fun muteAtShownLevelReRingsWhenItWorsened() {
+        drop()
+        hold(45.0, 5)                              // UI shows DRAG warning
+        hold(60.0, 9)                              // native is at ALARM now
+        c.mute(intArrayOf(1, 0, 0), State.WARNING.ordinal)
+        assertFalse(c.isMuted(Cause.DRAG))         // muted at 1 < 2: rings
+        assertEquals(State.ALARM, c.state)
+        c.mute(intArrayOf(2, 0, 0), State.ALARM.ordinal)
+        assertEquals(State.SAFE, c.state)
+    }
+
+    @Test fun warningMuteDoesNotReleaseAnUnseenLatch() {
+        drop()
+        hold(60.0, 9)                              // latched ALARM
+        hold(0.0, 3)                               // cause cleared, still latched
+        c.mute(intArrayOf(0, 0, 0), State.WARNING.ordinal)
+        assertEquals(State.ALARM, c.state)
+        c.mute(intArrayOf(0, 0, 0), State.ALARM.ordinal)
+        assertEquals(State.SAFE, c.state)
+    }
+
+    // ── Reminders / final battery step / re-arm cap ───────────────────────────
+
+    @Test fun mutedAlarmRemindsAfterFifteenMinutes() {
+        drop()
+        hold(60.0, 9)
+        c.mute()
+        val remindS = (Tuning.Anchor.MUTE_REMIND_MS / 1000).toInt()
+        hold(60.0, remindS - 2)
+        assertEquals(State.SAFE, c.state)
+        hold(60.0, 3)
+        assertEquals(State.ALARM, c.state)
+        assertEquals(HwMode.ALARM, hw.mode)
+    }
+
+    @Test fun mutedWarningDoesNotRemind() {
+        drop()
+        hold(45.0, 5)
+        c.mute()
+        hold(45.0, (Tuning.Anchor.MUTE_REMIND_MS / 1000).toInt() + 60)
+        assertEquals(State.SAFE, c.state)
+    }
+
+    @Test fun mutedBatteryRingsAtTheFinalStepAndEachPercentBelow() {
+        drop()
+        c.onBattery(7, false); assertEquals(State.ALARM, c.state)
+        c.mute()
+        c.onBattery(5, false); assertEquals(State.SAFE, c.state)
+        c.onBattery(4, false); assertEquals(State.SAFE, c.state)
+        c.onBattery(3, false); assertEquals(State.ALARM, c.state)
+        c.mute()
+        c.onBattery(3, false); assertEquals(State.SAFE, c.state)
+        c.onBattery(2, false); assertEquals(State.ALARM, c.state)
+        c.mute()
+        c.onBattery(1, false); assertEquals(State.ALARM, c.state)
+    }
+
+    @Test fun dragReArmMarginIsCapped() {
+        c.start(0.0, 0.0, 30.0, 0.8);   assertEquals(20.0, c.muteDragRearmMarginM(), 1e-9)
+        c.start(0.0, 0.0, 60.0, 0.8);   assertEquals(30.0, c.muteDragRearmMarginM(), 1e-9)
+        c.start(0.0, 0.0, 1000.0, 0.8); assertEquals(50.0, c.muteDragRearmMarginM(), 1e-9)
+        c.stopAll()
+        drop(radius = 400.0)
+        hold(400.0, 9)
+        c.mute()
+        hold(449.0, 5); assertEquals(State.SAFE, c.state)
+        hold(451.0, 1); assertEquals(State.ALARM, c.state)
+    }
+
+    // ── Siren self-check ──────────────────────────────────────────────────────
+
+    @Test fun sirenThatFailsToStartIsRetriedWithBackoffAndALimit() {
+        hw.clock = { now }
+        hw.soundOk = false
+        drop()
+        hold(60.0, 9)
+        assertEquals(HwMode.ALARM, hw.mode)
+        val t0 = now
+        hold(60.0, 300)
+        assertEquals(Tuning.Anchor.HW_RETRY_MAX, hw.retries)
+        val gaps = hw.retryTimes.zipWithNext { a, b -> b - a }
+        assertTrue("backoff grows: $gaps", gaps.zipWithNext().all { (a, b) -> b > a })
+        assertTrue(hw.retryTimes.first() - t0 >= Tuning.Anchor.HW_RETRY_BASE_MS - 1000)
+        assertEquals(false, c.snapshot()["soundOk"])
+    }
+
+    @Test fun workingSirenIsNeverRetried() {
+        drop()
+        hold(60.0, 60)
+        assertEquals(0, hw.retries)
+        assertEquals(1, hw.alarmStarts)
+    }
+
+    // ── Service notification keys (pure; JVM-testable) ────────────────────────
+
+    @Test fun notificationKeys() {
+        assertNull(AnchorMonitorService.statusKey(c))           // inactive: cancel
+        assertNull(AnchorMonitorService.alarmKey(c))
+        drop()
+        hold(5.0, 3)
+        assertNotNull(AnchorMonitorService.statusKey(c))
+        assertNull(AnchorMonitorService.alarmKey(c))            // SAFE: no alarm notif
+        hold(60.0, 9)
+        val k1 = AnchorMonitorService.alarmKey(c)
+        hold(70.0, 3)
+        assertEquals(k1, AnchorMonitorService.alarmKey(c))      // distance alone: same
+        assertTrue(AnchorMonitorService.reasonText(c).startsWith("Dragging 70 m"))
+        c.onBattery(5, false)
+        assertTrue(AnchorMonitorService.alarmKey(c) != k1)       // new cause: re-alert
+        c.mute()
+        assertNull(AnchorMonitorService.alarmKey(c))
+        assertTrue(AnchorMonitorService.reasonText(c, muted = true).contains("Battery 5 %"))
+        c.stopAll()                                             // lift / ACTION_STOP
+        assertNull(AnchorMonitorService.statusKey(c))           // never re-post "Active"
+    }
+
+    @Test fun ridingTextIsHonestAboutAStalePosition() {
+        drop()
+        assertEquals("Waiting for a GPS position…", AnchorMonitorService.ridingText(c))
+        hold(12.0, 2)
+        assertTrue(AnchorMonitorService.ridingText(c).startsWith("Riding — 12 m"))
+        hold(null, 61)
+        assertTrue(AnchorMonitorService.ridingText(c).startsWith("Position 61 s old"))
     }
 }

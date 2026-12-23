@@ -20,11 +20,11 @@ import 'package:qth_dashboard/utils/units.dart';
 // the anchor sheet's Change radius vs Re-drop (live position at the moment of
 // the drop), the test tone refusal, and GPS-on-lock kept from the first drop.
 
-Position _pos(double lat, double lon, {DateTime? at}) => Position(
+Position _pos(double lat, double lon, {DateTime? at, double acc = 5}) => Position(
       latitude: lat,
       longitude: lon,
       timestamp: at ?? DateTime.now(),
-      accuracy: 5,
+      accuracy: acc,
       altitude: 0,
       altitudeAccuracy: 0,
       heading: 0,
@@ -35,10 +35,13 @@ Position _pos(double lat, double lon, {DateTime? at}) => Position(
 
 class _FakeGeo extends GeolocatorPlatform {
   Position? next; // null = the one-shot fix fails
+  Completer<Position>? pending; // set: the one-shot fix waits for this
   int calls = 0;
   @override
   Future<Position> getCurrentPosition({LocationSettings? locationSettings}) async {
     calls++;
+    final w = pending;
+    if (w != null) return w.future;
     final p = next;
     if (p == null) throw TimeoutException('no fix');
     return p;
@@ -75,6 +78,11 @@ Map<String, Object> _snap({
   bool mutedDrag = false,
   bool mutedGps = false,
   bool mutedBatt = false,
+  int posAge = 0,
+  bool posStale = false,
+  bool soundOk = true,
+  bool watchFailed = false,
+  bool hasFix = true,
 }) =>
     {
       'active': true,
@@ -83,7 +91,11 @@ Map<String, Object> _snap({
       'bearingDeg': 90.0,
       'gpsLossSeconds': gpsLoss,
       'muted': mutedDrag || mutedGps || mutedBatt,
-      'hasFix': true,
+      'hasFix': hasFix,
+      'positionAgeS': posAge,
+      'positionStale': posStale,
+      'soundOk': soundOk,
+      'watchFailed': watchFailed,
       'batteryPct': batt,
       'charging': false,
       'dragLevel': drag,
@@ -103,6 +115,10 @@ void main() {
   final svc = AnchorService.instance;
   final calls = <String>[];
   Map<String, Object>? nativeSnapshot; // what getAnchorSnapshot answers
+  Map<String, Object>? afterMute; // becomes the snapshot once muteAnchor arrives
+  Object? muteArgs;
+  Object? forwardArgs;
+  var startOk = true;
   var testAllowed = true;
 
   void mockAnchor() => messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/anchor_alarm'), (c) async {
@@ -110,6 +126,15 @@ void main() {
         switch (c.method) {
           case 'getAnchorSnapshot':
             return nativeSnapshot;
+          case 'muteAnchor':
+            muteArgs = c.arguments;
+            if (afterMute != null) nativeSnapshot = afterMute;
+            return null;
+          case 'forwardPosition':
+            forwardArgs = c.arguments;
+            return null;
+          case 'startAnchorService':
+            return startOk;
           case 'startTestAlarm':
             return testAllowed;
           case 'notificationStatus':
@@ -128,6 +153,10 @@ void main() {
     svc.debugReset();
     calls.clear();
     nativeSnapshot = null;
+    afterMute = null;
+    muteArgs = null;
+    forwardArgs = null;
+    startOk = true;
     testAllowed = true;
     LivePosition.notifier.value = null;
     mockAnchor();
@@ -195,7 +224,10 @@ void main() {
       expect(calls, isNot(contains('muteAnchor')));
       expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
 
-      nativeSnapshot = _snap(level: 0, drag: 2, dist: 70, mutedDrag: true);
+      // The host polls natively every second: keep answering the alarm until
+      // the mute arrives.
+      nativeSnapshot = _snap(level: 2, drag: 2, dist: 70);
+      afterMute = _snap(level: 0, drag: 2, dist: 70, mutedDrag: true);
       g = await t.startGesture(t.getCenter(hold));
       await t.pump(); // the hold animation starts on this frame
       await t.pump(const Duration(milliseconds: 3100));
@@ -203,8 +235,68 @@ void main() {
       await g.up();
       await t.pump();
       expect(calls, contains('muteAnchor'));
+      // Only what was shown is muted: DRAG at level 2, overall ALARM.
+      expect(muteArgs, {'levels': [2, 0, 0], 'state': 2});
       expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsNothing);
       expect(svc.isMuted, isTrue);
+    });
+
+    testWidgets('a hold restarts when the shown causes change under the finger', (t) async {
+      await pumpApp(t);
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(level: 1, battLvl: 1, batt: 18));
+      nativeSnapshot = _snap(level: 1, battLvl: 1, batt: 18);
+      await t.pump();
+      final g = await t.startGesture(t.getCenter(find.byKey(const ValueKey('anchorMuteHold'))));
+      await t.pump();
+      await t.pump(const Duration(seconds: 2));
+      // A drag alarm appears during the hold.
+      nativeSnapshot = _snap(level: 2, drag: 2, dist: 80, battLvl: 1, batt: 18);
+      await t.pump(const Duration(milliseconds: 1100)); // host poll picks it up
+      await t.pump(const Duration(milliseconds: 1200));
+      expect(calls, isNot(contains('muteAnchor')));        // 3 s total, but restarted
+      expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
+      await g.up();
+      await t.pump();
+    });
+
+    testWidgets('the host polls the native snapshot itself (no dashboard needed)', (t) async {
+      await pumpApp(t);
+      svc.debugSetActive();
+      await t.pump();
+      final before = calls.where((m) => m == 'getAnchorSnapshot').length;
+      nativeSnapshot = _snap(level: 2, gps: 2, gpsLoss: 185);
+      await t.pump(const Duration(seconds: 1));
+      await t.pump();
+      expect(calls.where((m) => m == 'getAnchorSnapshot').length, greaterThan(before));
+      expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
+      expect(find.text('GPS lost 185 s'), findsOneWidget);
+
+      // Lifted: the poll stops (one periodic timer only while anchored).
+      svc.liftAnchor();
+      await t.pump();
+      final n = calls.where((m) => m == 'getAnchorSnapshot').length;
+      await t.pump(const Duration(seconds: 3));
+      expect(calls.where((m) => m == 'getAnchorSnapshot').length, n);
+
+      // Paused app: no polling either.
+      svc.debugSetActive();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      final m = calls.where((c) => c == 'getAnchorSnapshot').length;
+      await t.pump(const Duration(seconds: 3));
+      expect(calls.where((c) => c == 'getAnchorSnapshot').length, m);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump(const Duration(seconds: 1));
+      expect(calls.where((c) => c == 'getAnchorSnapshot').length, greaterThan(m));
+    });
+
+    testWidgets('a siren that could not start says so on the alarm screen', (t) async {
+      await pumpApp(t);
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(level: 2, drag: 2, dist: 70, soundOk: false));
+      await t.pump();
+      expect(find.byKey(const ValueKey('anchorSirenFailed')), findsOneWidget);
     });
 
     testWidgets('reasons: battery and GPS alarms say so (not "outside radius")', (t) async {
@@ -283,6 +375,37 @@ void main() {
       await pumpCard(t, true);
       expect(find.text('RIDING'), findsOneWidget);
       expect(find.byKey(const ValueKey('anchorCardNotifOff')), findsOneWidget);
+    });
+
+    testWidgets('a stale position is not shown as a confident distance (no sound)', (t) async {
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(dist: 12, posAge: 75, posStale: true));
+      await pumpCard(t, true);
+      expect(find.text('position 75 s old'), findsOneWidget);
+      expect(find.text('12 m'), findsNothing);
+      svc.applySnapshot(_snap(dist: 12, posAge: 1));
+      await pumpCard(t, true);
+      expect(find.text('12 m'), findsOneWidget);
+      svc.applySnapshot(_snap(hasFix: false));
+      await pumpCard(t, true);
+      expect(find.text('no position yet'), findsOneWidget);
+    });
+
+    testWidgets('the watch not running is shown, never hidden', (t) async {
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(watchFailed: true));
+      await pumpCard(t, true);
+      expect(find.byKey(const ValueKey('anchorCardWatchFailed')), findsOneWidget);
+
+      svc.applySnapshot(_snap());
+      startOk = false;                 // the start call itself is refused
+      expect(await svc.startWatch(), isFalse);
+      await pumpCard(t, true);
+      expect(find.byKey(const ValueKey('anchorCardWatchFailed')), findsOneWidget);
+      startOk = true;
+      expect(await svc.startWatch(), isTrue);
+      await pumpCard(t, true);
+      expect(find.byKey(const ValueKey('anchorCardWatchFailed')), findsNothing);
     });
   });
 
@@ -369,6 +492,118 @@ void main() {
       expect(drops.single.sublist(0, 2), [50.004, 19.0]);
     });
 
+    testWidgets('Lift needs a deliberate hold', (t) async {
+      var lifts = 0;
+      svc.debugSetActive(lat: 50.0, lon: 19.0);
+      t.view.physicalSize = const Size(360, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(
+        theme: paletteTheme(Palette.of(true)),
+        home: WaypointsScreen(
+          currentPosition: null,
+          speedUnit: SpeedUnit.metric,
+          coordFormat: CoordFormat.degDec,
+          locatorType: LocatorType.maidenhead,
+          timeUtc: true,
+          dayMode: true,
+          onAnchorLift: () => lifts++,
+        ),
+      ));
+      await t.pumpAndSettle();
+      await t.longPress(find.byKey(const ValueKey('wpAnchor')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('anchorLift')));
+      await t.pump();
+      expect(lifts, 0); // a tap only explains
+      expect(find.textContaining('Hold to lift'), findsOneWidget);
+      await t.longPress(find.byKey(const ValueKey('anchorLift')));
+      await t.pumpAndSettle();
+      expect(lifts, 1);
+    });
+
+    testWidgets('an uncertain fix asks before dropping; the snack shows the accuracy', (t) async {
+      // 50 m radius → limit min(25, 25) = 25 m; the fix is ±40 m.
+      LivePosition.notifier.value = _pos(50.0, 19.0, acc: 40);
+      await openSheet(t);
+      await t.tap(find.byKey(const ValueKey('anchorDrop')));
+      await t.pumpAndSettle();
+      expect(find.text('Position uncertain (±40 m) — drop anyway?'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('anchorUncertainWait')));
+      await t.pumpAndSettle();
+      expect(drops, isEmpty);
+
+      await t.longPress(find.byKey(const ValueKey('wpAnchor')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('anchorDrop')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('anchorUncertainDrop')));
+      await t.pumpAndSettle();
+      expect(drops, hasLength(1));
+      expect(find.textContaining('(±40 m)'), findsOneWidget);
+
+      // A good fix drops at once, no question.
+      drops.clear();
+      LivePosition.notifier.value = _pos(50.0, 19.0, acc: 6);
+      await t.longPress(find.byKey(const ValueKey('wpAnchor')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('anchorDrop')));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('anchorUncertainDialog')), findsNothing);
+      expect(drops, hasLength(1));
+    });
+
+    testWidgets('leaving Waypoints while the fresh fix is pending still drops', (t) async {
+      t.view.physicalSize = const Size(360, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      final navKey = GlobalKey<NavigatorState>();
+      await t.pumpWidget(MaterialApp(
+        navigatorKey: navKey,
+        theme: paletteTheme(Palette.of(true)),
+        home: const Scaffold(body: Center(child: Text('dashboard'))),
+      ));
+      navKey.currentState!.push(MaterialPageRoute(
+        builder: (_) => WaypointsScreen(
+          currentPosition: _pos(50.0, 19.0, at: DateTime.now().subtract(const Duration(minutes: 1))),
+          speedUnit: SpeedUnit.metric,
+          coordFormat: CoordFormat.degDec,
+          locatorType: LocatorType.maidenhead,
+          timeUtc: true,
+          dayMode: true,
+          onAnchorDrop: (lat, lon, r, wf) => drops.add([lat, lon, r, wf]),
+        ),
+      ));
+      await t.pumpAndSettle();
+      geo.pending = Completer<Position>();
+      await t.longPress(find.byKey(const ValueKey('wpAnchor')));
+      await t.pumpAndSettle();
+      await t.tap(find.byKey(const ValueKey('anchorDrop')));
+      await t.pump();
+      expect(geo.calls, 1);
+      navKey.currentState!.pop(); // the user leaves Waypoints
+      await t.pumpAndSettle();
+      expect(find.text('dashboard'), findsOneWidget);
+      geo.pending!.complete(_pos(50.01, 19.0));
+      await t.pumpAndSettle();
+      expect(drops.single.sublist(0, 2), [50.01, 19.0]);
+      expect(find.textContaining('Anchor dropped at current position'), findsOneWidget);
+    });
+
+    testWidgets('a lift during a pending re-drop is not undone by the late fix', (t) async {
+      svc.debugSetActive(lat: 50.0, lon: 19.0);
+      await openSheet(t, opened: _pos(50.0, 19.0, at: DateTime.now().subtract(const Duration(minutes: 1))));
+      geo.pending = Completer<Position>();
+      await t.longPress(find.byKey(const ValueKey('anchorRedrop')));
+      await t.pump();
+      expect(geo.calls, 1);
+      svc.liftAnchor(); // lifted elsewhere while the fix is pending
+      geo.pending!.complete(_pos(50.02, 19.0));
+      await t.pumpAndSettle();
+      expect(drops, isEmpty);
+      expect(find.textContaining('Re-drop cancelled'), findsOneWidget);
+    });
+
     testWidgets('an active anchor can be changed without any fix', (t) async {
       svc.debugSetActive(lat: 50.0, lon: 19.0);
       await openSheet(t);
@@ -407,6 +642,41 @@ void main() {
       svc.dropAnchor(lat: 50, lon: 19, radiusM: 50, warningFraction: 0.8, prevGpsOnLock: true);
       expect(svc.prevGpsOnLock, isTrue);
       svc.liftAnchor();
+    });
+
+    test('fix freshness: no .abs() — a future timestamp only within the skew', () {
+      final now = DateTime(2026, 1, 1, 12);
+      expect(AnchorService.isFreshFix(now.subtract(const Duration(seconds: 9)), now), isTrue);
+      expect(AnchorService.isFreshFix(now.subtract(const Duration(seconds: 11)), now), isFalse);
+      expect(AnchorService.isFreshFix(now.add(const Duration(seconds: 1)), now), isTrue);
+      expect(AnchorService.isFreshFix(now.add(const Duration(seconds: 3)), now), isFalse);
+      expect(AnchorService.isFreshFix(now.add(const Duration(seconds: 9)), now), isFalse);
+    });
+
+    test('drop accuracy limit is min(radius / 2, 25 m)', () {
+      expect(AnchorService.dropAccuracyLimitM(10), 5);
+      expect(AnchorService.dropAccuracyLimitM(50), 25);
+      expect(AnchorService.dropAccuracyLimitM(400), 25);
+    });
+
+    test('forwarded fixes carry their age (native: distance only, never liveness)', () async {
+      svc.debugSetActive();
+      final ts = DateTime.now().subtract(const Duration(seconds: 3));
+      svc.forwardPosition(50, 19, 12, timestamp: ts);
+      await Future<void>.delayed(Duration.zero);
+      final m = forwardArgs as Map;
+      expect(m['lat'], 50);
+      expect(m['acc'], 12);
+      expect(m['ageMs'] as int, inInclusiveRange(3000, 4000));
+      expect(m.containsKey('provider'), isFalse); // unknown: never counts as GPS
+    });
+
+    test('generation changes on drop and lift', () {
+      final g0 = svc.generation;
+      svc.dropAnchor(lat: 50, lon: 19, radiusM: 50, warningFraction: 0.8, prevGpsOnLock: false);
+      expect(svc.generation, g0 + 1);
+      svc.liftAnchor();
+      expect(svc.generation, g0 + 2);
     });
 
     test('reasons list only the ringing causes; muted ones separately', () {
