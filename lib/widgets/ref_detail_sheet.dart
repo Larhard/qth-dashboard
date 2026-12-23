@@ -202,9 +202,17 @@ class RefDetailSheet extends StatelessWidget {
             Row(children: [
               PoiTag(hit.category, dayMode: dayMode, fontSize: 12),
               const SizedBox(width: 10),
+              // One line, shrunk to fit: an ID must never break mid-ID.
               Expanded(
-                child: Text(ref.ref,
-                    style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: color)),
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(ref.ref,
+                      key: const ValueKey('refDetailId'),
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(fontSize: 24, fontWeight: FontWeight.w800, color: color)),
+                ),
               ),
               PoiRatingControl(category: hit.category, id: hit.userId, dayMode: dayMode),
             ]),

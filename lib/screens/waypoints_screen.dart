@@ -7,11 +7,13 @@ import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../utils/gpx_utils.dart';
 import '../services/anchor_service.dart';
+import '../services/live_position.dart';
 import '../services/overlay_service.dart';
 import '../widgets/bandplan_screen.dart';
 import 'about_screen.dart';
 import 'map_screen.dart';
 import 'nearby_poi_screen.dart';
+import 'offline_maps_screen.dart';
 import 'settings_screen.dart';
 import '../models/waypoint.dart';
 import '../services/waypoint_service.dart';
@@ -49,27 +51,44 @@ class WaypointsScreen extends StatefulWidget {
   State<WaypointsScreen> createState() => _WaypointsScreenState();
 }
 
-class _WaypointsScreenState extends State<WaypointsScreen> {
+class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingObserver {
+  /// Drives only the "elapsed" texts (no full-list rebuild): every second
+  /// while some waypoint is under an hour old (seconds are shown then),
+  /// otherwise once a minute; stopped while the app is in the background.
+  final ValueNotifier<int> _tick = ValueNotifier(0);
   Timer? _ticker;
+  Duration? _tickEvery;
   final Set<String> _selected = {};
   bool _selectModeActive = false;
   bool get _inSelectMode => _selectModeActive;
+
+  /// Deleted from the list but not yet from [WaypointService]: the UNDO
+  /// snackbar is still up. Committed when it closes, before leaving the
+  /// screen, before a reorder and before the next delete.
+  final Set<String> _pendingDelete = {};
+  ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? _undoBar;
 
   bool get _day => widget.dayMode;
   Palette get _pal => Palette.of(_day);
   Color get _cPrimary  => _pal.textPrimary;
   Color get _cSecond   => _pal.textTertiary;
   Color get _cTertiary => _pal.textDim;
-  Color get _cDim      => _pal.pick(kDFg4, kN3);
+  Color get _cDim      => _pal.textDim;
   Color get _cDistText => _pal.textDim;
   Color _locColor(LocatorType t) => !_day
       ? kN2
       : t == LocatorType.maidenhead ? kDGps : kDAmb;
 
+  /// The list as shown (pending deletes hidden).
+  List<Waypoint> get _shown => _pendingDelete.isEmpty
+      ? WaypointService.instance.waypoints
+      : WaypointService.instance.waypoints.where((w) => !_pendingDelete.contains(w.id)).toList();
+
   @override
   void initState() {
     super.initState();
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+    WidgetsBinding.instance.addObserver(this);
+    _syncTicker();
     // This is a settings-style screen (not glanced at while driving), so show the
     // system bars — otherwise immersive mode hides the status bar and the AppBar
     // back arrow can sit under a display cutout.
@@ -78,11 +97,78 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
 
   @override
   void dispose() {
-    _ticker?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _stopTicker();
+    _tick.dispose();
+    _commitPendingDeletes();
     WaypointService.instance.clearImportHighlights();
     // Restore the dashboard's immersive (full-screen) mode on the way out.
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _tick.value++; // catch up at once
+      _syncTicker();
+    } else if (state == AppLifecycleState.paused || state == AppLifecycleState.hidden) {
+      _stopTicker();
+    }
+  }
+
+  /// Test seam: the current tick period (null = no timer).
+  @visibleForTesting
+  Duration? get tickPeriod => _tickEvery;
+
+  void _stopTicker() {
+    _ticker?.cancel();
+    _ticker = null;
+    _tickEvery = null;
+  }
+
+  /// (Re)starts the elapsed-text timer at the period the list needs: 1 s
+  /// while a waypoint is under an hour old, 1 min otherwise, none when empty.
+  void _syncTicker() {
+    final now = DateTime.now();
+    final shown = _shown;
+    final Duration? want = shown.isEmpty
+        ? null
+        : shown.any((w) => now.difference(w.timestamp) < const Duration(hours: 1))
+            ? const Duration(seconds: 1)
+            : const Duration(minutes: 1);
+    if (want == _tickEvery && (_ticker != null || want == null)) return;
+    _stopTicker();
+    if (want == null) return;
+    _tickEvery = want;
+    _ticker = Timer.periodic(want, (_) {
+      _tick.value++;
+      // A waypoint crossing the 1 h mark slows the timer down.
+      if (want == const Duration(seconds: 1)) _syncTicker();
+    });
+  }
+
+  /// After the list changed: rebuild and re-pick the timer period.
+  void _changed() {
+    if (!mounted) return;
+    setState(() {});
+    _syncTicker();
+  }
+
+  void _commitPendingDeletes() {
+    if (_pendingDelete.isEmpty) return;
+    final ids = List.of(_pendingDelete);
+    _pendingDelete.clear();
+    for (final id in ids) {
+      WaypointService.instance.remove(id);
+    }
+    final bar = _undoBar;
+    _undoBar = null;
+    try {
+      bar?.close();
+    } catch (_) {
+      // Already gone (e.g. replaced by another snackbar a moment ago).
+    }
   }
 
   // ── Snackbar helper (mirrors _HomeScreenState style) ─────────────────────
@@ -103,6 +189,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
   /// Nearby POI list. If a POI was picked as the navigation target, close this
   /// screen too and tell the dashboard to refresh (same as tapping a waypoint).
   Future<void> _openNearby() async {
+    _commitPendingDeletes();
     final picked = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => NearbyPoiScreen(
           position: widget.currentPosition,
           dayMode: widget.dayMode,
@@ -116,6 +203,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
   /// Offline map. Same contract as [_openNearby]: a navigation target picked on
   /// the map closes this screen too.
   Future<void> _openMap() async {
+    _commitPendingDeletes();
     final picked = await Navigator.push<bool>(context, MaterialPageRoute(builder: (_) => MapScreen(
           position: widget.currentPosition,
           dayMode: widget.dayMode,
@@ -125,10 +213,15 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
         )));
     if (picked == true && mounted) {
       Navigator.pop(context, true);
-    } else if (mounted) {
-      setState(() {}); // waypoints may have been added on the map
+    } else {
+      _changed(); // waypoints may have been added on the map
     }
   }
+
+  void _openBandplan() => openBandplan(context,
+      dayMode: widget.dayMode,
+      lat: (LivePosition.notifier.value ?? widget.currentPosition)?.latitude,
+      lon: (LivePosition.notifier.value ?? widget.currentPosition)?.longitude);
 
   Future<void> _toggleOverlay() async {
     final oc = OverlayController.instance;
@@ -152,18 +245,80 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
   }
 
   // ── Multi-select delete ───────────────────────────────────────────────────
-  void _deleteSelected() {
-    final count = _selected.length;
-    for (final id in List.of(_selected)) {
-      WaypointService.instance.remove(id);
+  /// A MOB point: the active MOB, or any point the MOB button created.
+  static bool _isMob(Waypoint w) => w.isEmergency || w.id == WaypointService.instance.emergencyId;
+
+  /// Deletes the selection with an 8 s UNDO (CONSTITUTION §5.8); asks first
+  /// when a MOB point is selected (it may be the live MOB track).
+  Future<void> _deleteSelected() async {
+    final ws = WaypointService.instance;
+    final mobs = ws.waypoints.where((w) => _selected.contains(w.id) && _isMob(w)).toList();
+    if (mobs.isNotEmpty) {
+      final activeMob = mobs.any((w) => w.id == ws.emergencyId);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (d) => AlertDialog(
+          backgroundColor: _pal.sheetBg,
+          title: Text(activeMob ? 'Delete the active MOB?' : 'Delete MOB points?',
+              style: TextStyle(color: _pal.textPrimary)),
+          content: Text(
+              activeMob
+                  ? 'The selection includes the active man-overboard point. Deleting it stops MOB tracking '
+                      'on the dashboard.'
+                  : 'The selection includes ${mobs.length == 1 ? 'a MOB point' : '${mobs.length} MOB points'}.',
+              style: TextStyle(color: _pal.textSecondary)),
+          actions: [
+            TextButton(
+                key: const ValueKey('wpDeleteMobCancel'),
+                onPressed: () => Navigator.pop(d, false),
+                child: Text('Keep', style: TextStyle(color: _pal.textSecondary))),
+            TextButton(
+                key: const ValueKey('wpDeleteMobConfirm'),
+                onPressed: () => Navigator.pop(d, true),
+                child: Text('Delete', style: TextStyle(color: _pal.emergency))),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
     }
+    _commitPendingDeletes(); // a previous batch can no longer be undone
+    final batch = Set.of(_selected);
+    final count = batch.length;
+    _pendingDelete.addAll(batch);
     setState(() { _selected.clear(); _selectModeActive = false; });
-    _snack('Deleted $count waypoint${count == 1 ? '' : 's'}.');
+    _syncTicker();
+    final bar = ScaffoldMessenger.of(context)
+      ..clearSnackBars();
+    final ctrl = bar.showSnackBar(SnackBar(
+      content: Text('Deleted $count waypoint${count == 1 ? '' : 's'}.',
+          style: TextStyle(color: _pal.textSecondary, fontSize: 13)),
+      backgroundColor: _pal.snackBg,
+      duration: const Duration(seconds: 8),
+      persist: false, // an action would otherwise keep it up forever
+      action: SnackBarAction(
+        label: 'UNDO',
+        textColor: _pal.pick(kDFg0, kN0),
+        onPressed: () {
+          _undoBar = null;
+          _pendingDelete.removeAll(batch);
+          _changed();
+        },
+      ),
+      behavior: SnackBarBehavior.floating,
+      margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+    ));
+    _undoBar = ctrl;
+    ctrl.closed.then((reason) {
+      if (reason == SnackBarClosedReason.action || !identical(_undoBar, ctrl)) return;
+      _undoBar = null; // closed already: nothing to close
+      _commitPendingDeletes();
+    });
   }
 
   // ── GPX export ────────────────────────────────────────────────────────────
   Future<void> _exportGpx() async {
-    final all   = WaypointService.instance.waypoints;
+    final all   = _shown;
     final wpts  = (_inSelectMode && _selected.isNotEmpty)
         ? all.where((w) => _selected.contains(w.id)).toList()
         : all.toList();
@@ -207,7 +362,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
       return;
     }
     final r = WaypointService.instance.importWaypoints(parsed);
-    setState(() {});
+    _changed();
     _snackWithUndo(_importSummary(r, parsed.length), r.added);
   }
 
@@ -221,12 +376,13 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
         content: Text(msg, style: TextStyle(color: fg, fontSize: 13), maxLines: 3),
         backgroundColor: bg,
         duration: const Duration(seconds: 8),
+        persist: false, // an action would otherwise keep it up forever
         action: added > 0 ? SnackBarAction(
           label: 'UNDO',
           textColor: act,
           onPressed: () {
             WaypointService.instance.undoLastImport();
-            setState(() {});
+            _changed();
           },
         ) : null,
         behavior: SnackBarBehavior.floating,
@@ -247,10 +403,13 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final wpts = WaypointService.instance.waypoints;
+    final wpts = _shown;
     return PopScope(
       canPop: !_inSelectMode,
       onPopInvokedWithResult: (didPop, _) {
+        // Leaving: deletions still awaiting UNDO become final now, before the
+        // dashboard reads the list.
+        if (didPop) _commitPendingDeletes();
         if (!didPop && _inSelectMode) setState(() {
           _selected.clear();
           _selectModeActive = false;
@@ -259,12 +418,63 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
       child: Scaffold(
       backgroundColor: Colors.black,
       appBar: _inSelectMode ? _selectionAppBar(wpts) : _normalAppBar(),
-      body: wpts.isEmpty
+      body: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        if (!_inSelectMode) _quickRow(),
+        _sectionHeader('Waypoints'),
+        Expanded(child: _list(wpts)),
+      ]),
+      ),   // Scaffold
+    );   // PopScope
+  }
+
+  // ── Quick actions (the screen is the app's main menu) ─────────────────────
+  Widget _quickButton(String label, IconData icon, VoidCallback onTap, Key key) => Expanded(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4),
+          child: OutlinedButton(
+            key: key,
+            onPressed: onTap,
+            style: OutlinedButton.styleFrom(
+              minimumSize: const Size(48, 56),
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
+              foregroundColor: _pal.textSecondary,
+              overlayColor: _pal.rippleMuted,
+              side: BorderSide(color: _pal.border),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+            ),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Icon(icon, size: 22, color: _pal.textSecondary),
+              const SizedBox(height: 2),
+              Text(label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: _pal.textSecondary)),
+            ]),
+          ),
+        ),
+      );
+
+  Widget _quickRow() => Padding(
+        padding: const EdgeInsets.fromLTRB(12, 4, 12, 4),
+        child: Row(children: [
+          _quickButton('Map', Icons.map_outlined, _openMap, const ValueKey('menuMap')),
+          _quickButton('Nearby', Icons.near_me_outlined, _openNearby, const ValueKey('menuNearby')),
+          _quickButton('Bandplan', Icons.settings_input_antenna, _openBandplan, const ValueKey('menuBandplan')),
+        ]),
+      );
+
+  Widget _sectionHeader(String title) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 16, 4),
+        child: Text(title.toUpperCase(),
+            style: TextStyle(fontSize: 11, color: _pal.textDim, letterSpacing: 2, fontWeight: FontWeight.w700)),
+      );
+
+  Widget _list(List<Waypoint> wpts) => wpts.isEmpty
           ? Center(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(32),
                 child: Text(
-                  'No waypoints saved.\n\nTap MOB on the main screen to mark your current position, or use + to enter coordinates manually.',
+                  'No waypoints saved.\n\nUse + to save your current position or to enter coordinates.',
                   textAlign: TextAlign.center,
                   style: TextStyle(color: _cDim, fontSize: 15, height: 1.6),
                 ),
@@ -280,14 +490,13 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
                 child: child,
               ),
               onReorderItem: (oldIndex, newIndex) {
+                // Indices are of the shown list: make it the stored one first.
+                _commitPendingDeletes();
                 setState(() => WaypointService.instance.reorder(oldIndex, newIndex));
               },
               itemCount: wpts.length,
               itemBuilder: (ctx, i) => _tile(wpts[i], index: i, key: ValueKey(wpts[i].id)),
-            ),
-      ),   // Scaffold
-    );   // WillPopScope
-  }
+            );
 
   // ── Import badge ─────────────────────────────────────────────────────────
   Widget _importBadge(String label, Color color) => Container(
@@ -306,7 +515,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
     backgroundColor: Colors.black,
     foregroundColor: _cTertiary,
     elevation: 0,
-    title: Text('Waypoints',
+    title: Text('Menu',
         style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600, color: _cTertiary)),
     actions: [
       IconButton(
@@ -315,28 +524,35 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
         onPressed: () => _showEditSheet(null),
       ),
       // Anchor alarm — long-press required to prevent accidental activation.
-      GestureDetector(
-        onLongPress: () {
-          if (widget.currentPosition == null) {
-            _snack('No GPS fix yet — cannot drop anchor without a position.');
-            return;
-          }
-          _showAnchorSetupSheet();
-        },
-        onTap: () => _snack(
-          AnchorService.instance.isActive
-              ? 'Anchor is active. Long-press to change settings.'
-              : 'Long-press the anchor icon to drop anchor.',
-          duration: const Duration(milliseconds: 1800),
-        ),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 8),
-          child: Icon(
-            Icons.anchor,
-            color: AnchorService.instance.isActive
-                ? (_pal.port)
-                : _cTertiary,
-            size: 24,
+      Semantics(
+        button: true,
+        label: AnchorService.instance.isActive ? 'Anchor alarm (active)' : 'Anchor alarm',
+        hint: 'Long-press to set up',
+        child: InkResponse(
+          key: const ValueKey('wpAnchor'),
+          radius: 24,
+          onLongPress: () {
+            if (widget.currentPosition == null) {
+              _snack('No GPS fix yet — cannot drop anchor without a position.');
+              return;
+            }
+            _showAnchorSetupSheet();
+          },
+          onTap: () => _snack(
+            AnchorService.instance.isActive
+                ? 'Anchor is active. Long-press to change settings.'
+                : 'Long-press the anchor icon to drop anchor.',
+            duration: const Duration(milliseconds: 1800),
+          ),
+          child: SizedBox.square(
+            dimension: 48,
+            child: Icon(
+              Icons.anchor,
+              color: AnchorService.instance.isActive
+                  ? (_pal.port)
+                  : _cTertiary,
+              size: 24,
+            ),
           ),
         ),
       ),
@@ -370,15 +586,10 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
           case 'import': _importGpx();
           case 'export': _exportGpx();
           case 'overlay': _toggleOverlay();
-          case 'nearby':
-            _openNearby();
-          case 'map':
-            _openMap();
-          case 'bandplan':
-            openBandplan(context,
-                dayMode: widget.dayMode,
-                lat: widget.currentPosition?.latitude,
-                lon: widget.currentPosition?.longitude);
+          case 'offline':
+            _commitPendingDeletes();
+            Navigator.push(context,
+                MaterialPageRoute(builder: (_) => OfflineMapsScreen(dayMode: widget.dayMode)));
           case 'guides':
             openProgramList(context, dayMode: widget.dayMode);
           case 'settings':
@@ -396,11 +607,10 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
             overlayOn ? Icons.picture_in_picture_alt : Icons.picture_in_picture_alt_outlined,
             overlayOn ? 'Floating compass: ON' : 'Floating compass',
             color: overlayOn ? (_pal.port) : null),
-        item('nearby', Icons.near_me_outlined, 'Nearby POI list'),
-        item('map', Icons.map_outlined, 'Map'),
-        item('bandplan', Icons.settings_input_antenna, 'Bandplan'),
+        // Map, Nearby and Bandplan are the buttons at the top of the screen.
         item('guides', Icons.checklist, 'Program guides'),
         item('settings', Icons.tune, 'Settings & reference data'),
+        item('offline', Icons.download_for_offline_outlined, 'Offline maps'),
         item('about', Icons.info_outline, 'About & Legal'),
       ],
     );
@@ -424,9 +634,11 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
     actions: [
       IconButton(
         icon: Icon(Icons.select_all, color: _cTertiary),
-        tooltip: 'Select all',
+        tooltip: 'Select all (MOB points only by ticking them)',
+        // MOB points only by an explicit tick (a stray "all" + delete must
+        // not stop MOB tracking).
         onPressed: () => setState(() {
-          _selected.addAll(wpts.map((w) => w.id));
+          _selected.addAll(wpts.where((w) => !_isMob(w)).map((w) => w.id));
         }),
       ),
       IconButton(
@@ -475,10 +687,14 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
                : BorderSide.none,
         ),
       ),
+      // Own (transparent) Material: the ink ripple and the tile colour paint
+      // above the selection tint instead of under it on the Scaffold's.
+      child: Material(
+      type: MaterialType.transparency,
       child: Theme(
       data: Theme.of(context).copyWith(splashColor: inkColor, highlightColor: inkColor),
       child: ListTile(
-      tileColor: (isEmergency || isActive) ? kNBg : Colors.transparent,
+      tileColor: (isEmergency || isActive) ? _pal.cardBg : Colors.transparent,
       leading: _inSelectMode
           ? Checkbox(
               value: isSelected,
@@ -520,16 +736,20 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(children: [
+          // Wraps (no overflow at large text scales on 360 dp).
+          Wrap(spacing: 8, children: [
             Text(_fmtTimestamp(wp.timestamp, widget.timeUtc),
                 style: TextStyle(color: _cDim, fontSize: 11)),
-            const SizedBox(width: 8),
-            Text(
-              formatElapsed(DateTime.now().difference(wp.timestamp)),
-              style: TextStyle(
-                  color: _cTertiary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600),
+            // Only this text follows the clock (see [_tick]).
+            ValueListenableBuilder<int>(
+              valueListenable: _tick,
+              builder: (_, __, ___) => Text(
+                formatElapsed(DateTime.now().difference(wp.timestamp)),
+                style: TextStyle(
+                    color: _cTertiary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600),
+              ),
             ),
           ]),
           const SizedBox(height: 2),
@@ -543,13 +763,12 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
                   color: _cSecond,
                   fontSize: 11,
                   fontFeatures: const [FontFeature.tabularFigures()])),
-          Row(children: [
+          Wrap(spacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
             Text(locStr,
                 style: TextStyle(
                     color: locColor,
                     fontSize: 11,
                     fontFeatures: const [FontFeature.tabularFigures()])),
-            const SizedBox(width: 4),
             Text(locLabel,
                 style: TextStyle(
                     color: _cDim,
@@ -573,9 +792,13 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
             const SizedBox(width: 6),
             ReorderableDragStartListener(
               index: index,
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
-                child: Icon(Icons.drag_handle, color: _cDim, size: 20),
+              child: Semantics(
+                label: 'Drag to reorder',
+                child: SizedBox.square(
+                  key: ValueKey('wpDrag_${wp.id}'),
+                  dimension: 48,
+                  child: Icon(Icons.drag_handle, color: _cDim, size: 22),
+                ),
               ),
             ),
           ],
@@ -591,6 +814,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
         }
         if (isActive) {
           WaypointService.instance.deactivate();
+          _stoppedSnack(wp.id);
         } else {
           WaypointService.instance.setActive(wp.id);
         }
@@ -608,7 +832,32 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
       },
     ),   // ListTile
     ),   // Theme
+    ),   // Material
     );   // DecoratedBox
+  }
+
+  /// Tapping the active waypoint stops navigation: say so, with UNDO. Shown
+  /// on the app-wide messenger, so it stays up on the dashboard this screen
+  /// returns to.
+  void _stoppedSnack(String id) {
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(SnackBar(
+        key: const ValueKey('wpNavStopped'),
+        content: Text('Navigation stopped.', style: TextStyle(color: _pal.textSecondary, fontSize: 13)),
+        backgroundColor: _pal.snackBg,
+        duration: const Duration(seconds: 6),
+        persist: false,
+        action: SnackBarAction(
+          label: 'UNDO',
+          textColor: _pal.pick(kDFg0, kN0),
+          // The dashboard reads the target on its next rebuild (every fix).
+          onPressed: () => WaypointService.instance.setActive(id),
+        ),
+        behavior: SnackBarBehavior.floating,
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      ));
   }
 
   // ── Anchor setup ─────────────────────────────────────────────────────────
@@ -677,9 +926,9 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
                 ),
               ),
               Row(children: [
-                Text('10 m', style: TextStyle(fontSize: 10, color: _pal.textFaint)),
+                Text('10 m', style: TextStyle(fontSize: 10, color: _pal.textDim)),
                 const Spacer(),
-                Text('1 000 m', style: TextStyle(fontSize: 10, color: _pal.textFaint)),
+                Text('1 000 m', style: TextStyle(fontSize: 10, color: _pal.textDim)),
               ]),
               const SizedBox(height: 16),
 
@@ -710,9 +959,9 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
                 ),
               ),
               Row(children: [
-                Text('50 %', style: TextStyle(fontSize: 10, color: _pal.textFaint)),
+                Text('50 %', style: TextStyle(fontSize: 10, color: _pal.textDim)),
                 const Spacer(),
-                Text('95 %', style: TextStyle(fontSize: 10, color: _pal.textFaint)),
+                Text('95 %', style: TextStyle(fontSize: 10, color: _pal.textDim)),
               ]),
               const SizedBox(height: 16),
 
@@ -801,7 +1050,10 @@ class _WaypointsScreenState extends State<WaypointsScreen> {
         screenCtx: context,
         coordFormat: widget.coordFormat,
         dayMode: widget.dayMode,
-        onSaved: () => setState(() {}),
+        // Last known fix: the dashboard's live stream (no new GPS request),
+        // else the fix this screen was opened with.
+        lastPosition: () => LivePosition.notifier.value ?? widget.currentPosition,
+        onSaved: _changed,
       ),
     );
   }
@@ -825,6 +1077,7 @@ class _WptEditSheet extends StatefulWidget {
   final BuildContext screenCtx;
   final CoordFormat coordFormat;
   final bool dayMode;
+  final Position? Function() lastPosition;
   final VoidCallback onSaved;
 
   const _WptEditSheet({
@@ -832,6 +1085,7 @@ class _WptEditSheet extends StatefulWidget {
     required this.screenCtx,
     required this.coordFormat,
     required this.dayMode,
+    required this.lastPosition,
     required this.onSaved,
   });
 
@@ -892,6 +1146,18 @@ class _WptEditSheetState extends State<_WptEditSheet> {
     focus.requestFocus();
   }
 
+  /// Fills latitude / longitude with the last known fix.
+  void _useCurrentPosition() {
+    final p = widget.lastPosition();
+    if (p == null) return;
+    setState(() {
+      _latCtrl.text = formatLatF(p.latitude, widget.coordFormat);
+      _lonCtrl.text = formatLonF(p.longitude, widget.coordFormat);
+      _latError = null;
+      _lonError = null;
+    });
+  }
+
   void _save() {
     final lat = parseCoordValue(_latCtrl.text);
     final lon = parseCoordValue(_lonCtrl.text);
@@ -920,7 +1186,7 @@ class _WptEditSheetState extends State<_WptEditSheet> {
   Palette get _pal => Palette.of(_day);
   Color get _cText    => _pal.textPrimary;
   Color get _cLabel   => _pal.pick(kDFg3, kN2);
-  Color get _cHint    => _pal.pick(kDFg4, kN3);
+  Color get _cHint    => _pal.textDim;
   Color get _cBorder  => _pal.border;
   Color get _cFocus   => _pal.pick(kDFoc, kN2);
   Color get _cSymBg   => _pal.pick(kDFormBg, kNBg); // green-tinted form bg
@@ -951,7 +1217,7 @@ class _WptEditSheetState extends State<_WptEditSheet> {
               widget.onSaved();
             },
             style: TextButton.styleFrom(
-                foregroundColor: kDEmg),
+                foregroundColor: _pal.emergency),
             child: const Text('Delete'),
           ),
         ],
@@ -1008,6 +1274,26 @@ class _WptEditSheetState extends State<_WptEditSheet> {
                 signed: true, decimal: true),
           ),
 
+          // ── Current position (add only) ─────────────────────────────────
+          if (widget.existing == null) ...[
+            const SizedBox(height: 8),
+            Builder(builder: (_) {
+              final fix = widget.lastPosition() != null;
+              return TextButton.icon(
+                key: const ValueKey('wpUseCurrentPosition'),
+                onPressed: fix ? _useCurrentPosition : null,
+                style: TextButton.styleFrom(
+                  minimumSize: const Size(48, 48),
+                  foregroundColor: _cSymFg,
+                  disabledForegroundColor: _pal.textFaint,
+                  overlayColor: _pal.rippleMuted,
+                ),
+                icon: const Icon(Icons.my_location, size: 20),
+                label: Text(fix ? 'Use current position' : 'Use current position (no GPS fix yet)'),
+              );
+            }),
+          ],
+
           // ── Symbol buttons (DDM / DMS only) ──────────────────────────────
           if (needsSymbols) ...[
             const SizedBox(height: 10),
@@ -1018,10 +1304,8 @@ class _WptEditSheetState extends State<_WptEditSheet> {
                   .map((s) => TextButton(
                         onPressed: () => _insertSym(s),
                         style: TextButton.styleFrom(
-                          minimumSize: Size.zero,
-                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                          padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
+                          minimumSize: const Size(48, 48), // ≥48 dp target
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
                           backgroundColor: _cSymBg,
                           foregroundColor: _cSymFg,
                           shape: RoundedRectangleBorder(
@@ -1043,7 +1327,7 @@ class _WptEditSheetState extends State<_WptEditSheet> {
               TextButton(
                 onPressed: _confirmDelete,
                 style: TextButton.styleFrom(
-                    foregroundColor: kDEmg),
+                    foregroundColor: _pal.emergency),
                 child: const Text('Delete'),
               ),
             const Spacer(),

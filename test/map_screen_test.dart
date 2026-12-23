@@ -374,6 +374,9 @@ void main() {
     expect(find.text('Navigate here'), findsOneWidget);
     final sheetList = find.descendant(of: find.byType(RefDetailSheet), matching: find.byType(Scrollable)).first;
     await tester.scrollUntilVisible(find.byKey(const ValueKey('zonePinButton')), 150, scrollable: sheetList);
+    // Built is not on screen (lazy list cache extent): bring it fully into view.
+    await tester.ensureVisible(find.byKey(const ValueKey('zonePinButton')));
+    await tester.pumpAndSettle();
     expect(map(tester).zone, isNotNull);
     await tester.tap(find.byKey(const ValueKey('zonePinButton')));
     await tester.pump();
@@ -531,11 +534,14 @@ void main() {
     live.value = _pos(50.01, 15.01);
     await tester.pump();
     expect(centre().latitude, closeTo(50.01, 1e-6));
-    expect(find.byIcon(Icons.gps_fixed), findsOneWidget);
+    // One position button: filled while following, outline when not.
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
+    expect(find.byTooltip('Following my position'), findsOneWidget);
 
     await tester.drag(find.byType(QthMap), const Offset(80, 60));
     await tester.pumpAndSettle();
-    expect(find.byIcon(Icons.gps_not_fixed), findsOneWidget, reason: 'a pan turns follow-me off');
+    expect(find.byIcon(Icons.location_searching), findsOneWidget, reason: 'a pan turns follow-me off');
+    expect(find.byIcon(Icons.my_location), findsNothing);
     final panned = centre();
 
     live.value = _pos(50.02, 15.02);
@@ -543,10 +549,21 @@ void main() {
     expect(centre(), panned, reason: 'no auto-move while follow is off');
     expect(map(tester).nav.position, const LatLng(50.02, 15.02));
 
-    // Follow on again re-centres on the latest fix.
-    await tester.tap(find.byIcon(Icons.gps_not_fixed));
+    // A tap re-centres on the latest fix and turns follow on again.
+    await tester.tap(find.byKey(const ValueKey('mapFollow')));
     await tester.pump();
     expect(centre().latitude, closeTo(50.02, 1e-6));
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
+    live.value = _pos(50.03, 15.03);
+    await tester.pump();
+    expect(centre().latitude, closeTo(50.03, 1e-6), reason: 'following again');
+    // Tapping while following keeps following (and re-centres).
+    await tester.tap(find.byKey(const ValueKey('mapFollow')));
+    await tester.pump();
+    expect(find.byIcon(Icons.my_location), findsOneWidget);
+    final btn = tester.getSize(find.descendant(of: find.byKey(const ValueKey('mapFollow')), matching: find.byType(IconButton)));
+    expect(btn.width, greaterThanOrEqualTo(48));
+    expect(btn.height, greaterThanOrEqualTo(48));
   });
 
   testWidgets('map source: file by default when installed; switching rebuilds a fresh provider', (tester) async {
@@ -751,7 +768,7 @@ void main() {
     addTearDown(tester.view.resetPadding);
     await tester.pumpAndSettle();
 
-    final recentre = tester.getRect(find.byTooltip('Re-centre on my position'));
+    final recentre = tester.getRect(find.byKey(const ValueKey('mapFollow')));
     expect(recentre.bottom, lessThanOrEqualTo(800 - 48));
 
     await tapMapCentre(tester);

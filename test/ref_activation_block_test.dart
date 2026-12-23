@@ -106,6 +106,30 @@ void main() {
         (GetStorage().read<Map>(ActivationService.activationsKey)!)['sota|$ref'], [dayKey(now)]);
   });
 
+  testWidgets('Mark activated offers Undo (stray tap); Undo removes only that day', (t) async {
+    await svc.addActivation(PoiCategory.sota, ref, DateTime(2025, 7, 14));
+    await pumpBlock(t);
+    expect(find.byKey(const ValueKey('actUndo')), findsNothing);
+    await t.tap(find.byKey(const ValueKey('actMark')));
+    await t.pumpAndSettle();
+    expect(svc.datesFor(PoiCategory.sota, ref), [DateTime(2025, 7, 14), DateTime(2026, 12, 20)]);
+    expect(find.byKey(const ValueKey('actUndo')), findsOneWidget);
+    expect(t.getSize(find.byKey(const ValueKey('actUndo'))).height, greaterThanOrEqualTo(48));
+    await t.tap(find.byKey(const ValueKey('actUndo')));
+    await t.pumpAndSettle();
+    expect(svc.datesFor(PoiCategory.sota, ref), [DateTime(2025, 7, 14)]);
+    expect(find.byKey(const ValueKey('actUndo')), findsNothing);
+    expect(find.text('Mark activated'), findsOneWidget);
+  });
+
+  testWidgets('remove buttons are ≥48 dp targets', (t) async {
+    await svc.addActivation(PoiCategory.sota, ref, DateTime(2025, 7, 14));
+    await pumpBlock(t);
+    final s = t.getSize(find.byKey(const ValueKey('actRemove_2025-07-14')));
+    expect(s.width, greaterThanOrEqualTo(48));
+    expect(s.height, greaterThanOrEqualTo(48));
+  });
+
   testWidgets('cities / ports: no activation block', (t) async {
     await pumpSheet(t, cat: PoiCategory.port);
     expect(find.byType(RefActivationBlock), findsNothing);

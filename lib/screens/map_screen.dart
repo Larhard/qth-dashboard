@@ -637,9 +637,11 @@ class _MapScreenState extends State<MapScreen> {
     _moveTo(LatLng(p.latitude, p.longitude), minZoom: PhoneMapTuning.recentreMinZoom);
   }
 
-  void _toggleFollow() {
-    setState(() => _follow = !_follow);
-    if (_follow) _recentre();
+  /// The one position button: re-centre and follow (panning by hand turns
+  /// follow off again — [_onCamera]).
+  void _recentreAndFollow() {
+    if (!_follow) setState(() => _follow = true);
+    _recentre();
   }
 
   NavOverlay _nav() {
@@ -1139,11 +1141,23 @@ class _MapScreenState extends State<MapScreen> {
   static Future<bool> _openExternal(Uri url) =>
       launcher.launchUrl(url, mode: launcher.LaunchMode.externalApplication);
 
+  /// Chip row. The right edge fades out, so chips cut off at 360 dp read as
+  /// "more this way" (the filters after the categories start off-screen);
+  /// the end padding lets the last chip scroll fully clear of the fade.
   Widget _filters() => SizedBox(
         height: 44,
-        child: ListView(
+        child: RepaintBoundary(
+        child: ShaderMask(
+          key: const ValueKey('mapChipsFade'),
+          blendMode: BlendMode.dstIn,
+          // Only the alpha of the gradient matters (dstIn): no colour is drawn.
+          shaderCallback: (r) => LinearGradient(
+            colors: const [Colors.black, Colors.black, Colors.transparent],
+            stops: [0, r.width <= 0 ? 1 : (1 - 32 / r.width).clamp(0.0, 1.0), 1],
+          ).createShader(r),
+          child: ListView(
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 12),
+          padding: const EdgeInsets.fromLTRB(12, 0, 40, 0),
           // Categories first (what the map shows), the filters after them —
           // at 360 dp the filter chips would otherwise push the categories off
           // screen (U2-2).
@@ -1168,11 +1182,14 @@ class _MapScreenState extends State<MapScreen> {
             _activationMenu(),
           ],
         ),
+        ),
+        ),
       );
 
-  Widget _mapButton({required String tooltip, required IconData icon, required Color color,
+  Widget _mapButton({Key? key, required String tooltip, required IconData icon, required Color color,
           required VoidCallback onPressed}) =>
       Padding(
+        key: key,
         padding: const EdgeInsets.only(top: 10),
         child: Material(
           color: _pal.sheetBg.withValues(alpha: 0.9),
@@ -1315,17 +1332,13 @@ class _MapScreenState extends State<MapScreen> {
               right: 12 + MediaQuery.paddingOf(context).right,
               bottom: 28 + MediaQuery.paddingOf(context).bottom,
               child: Column(mainAxisSize: MainAxisSize.min, children: [
+                // Filled + position colour while following; outline when not.
                 _mapButton(
-                  tooltip: _follow ? 'Follow position: on' : 'Follow position: off',
-                  icon: _follow ? Icons.gps_fixed : Icons.gps_not_fixed,
-                  color: _follow ? _pal.mapPosition : _pal.textDim,
-                  onPressed: _toggleFollow,
-                ),
-                _mapButton(
-                  tooltip: 'Re-centre on my position',
-                  icon: Icons.my_location,
-                  color: _pal.textSecondary,
-                  onPressed: _recentre,
+                  key: const ValueKey('mapFollow'),
+                  tooltip: _follow ? 'Following my position' : 'Re-centre and follow my position',
+                  icon: _follow ? Icons.my_location : Icons.location_searching,
+                  color: _follow ? _pal.mapPosition : _pal.textSecondary,
+                  onPressed: _recentreAndFollow,
                 ),
               ]),
             ),

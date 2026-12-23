@@ -28,9 +28,10 @@ import '../widgets/ref_detail_sheet.dart';
 
 /// Every nearby point of interest, nearest first, across the categories the
 /// user picks (cities, ports, SOTA, POTA…). Reached from the Waypoints screen
-/// menu — not from the dashboard. Tap a row to copy its coordinates; ⓘ for the
-/// detail sheet; the navigate button makes the POI the active waypoint (saved
-/// to the waypoint list, like any other) and returns to the dashboard.
+/// menu — not from the dashboard. Tap a row for the detail sheet, as on the
+/// map ("Copy coordinates" lives there); the navigate button makes the POI the
+/// active waypoint (saved to the waypoint list, like any other) and returns to
+/// the dashboard.
 ///
 /// Playgrounds are a category like the others; restricted ones (private,
 /// customers only…) are hidden unless the "Private" chip is on. The app-bar action
@@ -234,19 +235,6 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
     _reload();
   }
 
-  void _copy(PoiHit h) {
-    Clipboard.setData(ClipboardData(text: h.coordsText));
-    HapticFeedback.lightImpact();
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(SnackBar(
-        content: Text('Copied ${h.coordsText}', style: TextStyle(color: _pal.textSecondary, fontSize: 13)),
-        backgroundColor: _pal.snackBg,
-        behavior: SnackBarBehavior.floating,
-        duration: const Duration(milliseconds: 1400),
-      ));
-  }
-
   void _navigate(PoiHit h) {
     HapticFeedback.mediumImpact();
     WaypointService.instance.navigateTo(h.label, h.lat, h.lon);
@@ -351,8 +339,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
     final playground = h.category == PoiCategory.playground;
     final facts = playground ? playgroundFacts(PlaygroundFlags.decode(h.ref!.extra)) : const <String>[];
     return InkWell(
-      onTap: () => _copy(h),
-      onLongPress: () => _details(h),
+      onTap: () => _details(h),
       child: Container(
         padding: const EdgeInsets.fromLTRB(12, 8, 4, 8),
         decoration: BoxDecoration(
@@ -422,11 +409,6 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
             tooltip: 'Navigate here (set as waypoint)',
             icon: Icon(Icons.navigation_outlined, size: 22, color: color),
             onPressed: () => _navigate(h),
-          ),
-          IconButton(
-            tooltip: 'Details',
-            icon: Icon(Icons.info_outline, size: 20, color: sub),
-            onPressed: () => _details(h),
           ),
         ]),
       ),

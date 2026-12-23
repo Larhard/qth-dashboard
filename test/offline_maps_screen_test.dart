@@ -91,8 +91,11 @@ void main() {
 
     await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
     await tester.pumpAndSettle();
+    // The dialog's buttons say what they do (no "Cancel" vs "Cancel").
+    expect(find.widgetWithText(TextButton, 'Keep downloading'), findsOneWidget);
+    expect(find.widgetWithText(TextButton, 'Stop and delete'), findsOneWidget);
     await tester.runAsync(() async {
-      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await tester.tap(find.widgetWithText(TextButton, 'Stop and delete'));
       await tester.pump();
       await Future<void>.delayed(const Duration(milliseconds: 50));
     });

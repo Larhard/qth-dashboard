@@ -80,7 +80,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   String _status(PoiCategory c) {
     if (!c.isReference) {
-      return PoiService.instance.hasData(c) ? 'Built in' : 'No data — run the setup scripts';
+      return PoiService.instance.hasData(c) ? 'Built in' : 'Not included in this version';
     }
     final info = ReferenceService.instance.info(c);
     if (info == null) {
@@ -146,6 +146,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (ok == true) _updateAll();
   }
 
+  /// "Revert to built-in data" deletes the downloaded list: ask first.
+  Future<void> _confirmRevert(PoiCategory c) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (d) => AlertDialog(
+        backgroundColor: _pal.sheetBg,
+        title: Text('Revert ${c.tag} to built-in data?', style: TextStyle(color: _pal.textPrimary)),
+        content: Text('Deletes the downloaded ${c.label} list from the phone. The list built into the app '
+            'is used again; Update downloads the current one again.', style: TextStyle(color: _pal.textSecondary)),
+        actions: [
+          TextButton(key: const ValueKey('revertCancel'), onPressed: () => Navigator.pop(d, false),
+              child: Text('Keep', style: TextStyle(color: _pal.textSecondary))),
+          TextButton(key: const ValueKey('revertConfirm'), onPressed: () => Navigator.pop(d, true),
+              child: Text('Revert', style: TextStyle(color: _pal.textPrimary))),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    await ReferenceService.instance.deleteDownloaded(c);
+    if (mounted) _snack('${c.tag}: reverted to built-in data');
+  }
+
   Future<void> _openOfflineMaps({bool poiPacks = false}) async {
     await Navigator.push(context,
         MaterialPageRoute(builder: (_) => OfflineMapsScreen(dayMode: widget.dayMode, showPoiPacks: poiPacks)));
@@ -177,7 +199,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (hint != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text(hint, style: TextStyle(fontSize: 12, color: _pal.textFaint, height: 1.35)),
+              // Hints use the dim role (≥4.5:1 by day); faint is for disabled items.
+              child: Text(hint, style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.35)),
             ),
         ]),
       );
@@ -234,10 +257,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 IconButton(
                   tooltip: 'Revert to built-in data',
                   icon: Icon(Icons.restore, color: _pal.textDim),
-                  onPressed: () async {
-                    await ReferenceService.instance.deleteDownloaded(c);
-                    _snack('${c.tag}: reverted to built-in data');
-                  },
+                  onPressed: () => _confirmRevert(c),
                 ),
               IconButton(
                 tooltip: 'Update via network',

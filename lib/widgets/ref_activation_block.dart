@@ -43,10 +43,27 @@ class RefActivationBlock extends StatefulWidget {
 class _RefActivationBlockState extends State<RefActivationBlock> {
   bool _showAll = false;
 
+  /// The day "Mark activated" just added (this sheet session): offers Undo
+  /// next to the button until the sheet closes. No timer.
+  DateTime? _justMarked;
+
   ActivationService get _svc => widget.service ?? ActivationService.instance;
   DateTime get _today => dayOf((widget.clock ?? DateTime.now)());
 
   Future<void> _add(DateTime day) => _svc.addActivation(widget.category, widget.ref, day);
+
+  Future<void> _mark(DateTime day) async {
+    final had = _svc.datesFor(widget.category, widget.ref).any((d) => dayKey(d) == dayKey(day));
+    await _add(day);
+    if (mounted && !had) setState(() => _justMarked = day);
+  }
+
+  Future<void> _undoMark() async {
+    final day = _justMarked;
+    if (day == null) return;
+    setState(() => _justMarked = null);
+    await _svc.removeActivation(widget.category, widget.ref, day);
+  }
 
   Future<void> _pickDate() async {
     final p = Palette.of(widget.dayMode);
@@ -62,7 +79,7 @@ class _RefActivationBlockState extends State<RefActivationBlock> {
       confirmText: 'Mark activated',
       builder: (_, child) => Theme(data: activationPickerTheme(p), child: child!),
     );
-    if (picked != null && !dayOf(picked).isAfter(today)) await _add(picked);
+    if (picked != null && !dayOf(picked).isAfter(today)) await _mark(picked);
   }
 
   Future<void> _confirmRemove(DateTime day) async {
@@ -131,7 +148,7 @@ class _RefActivationBlockState extends State<RefActivationBlock> {
             message: 'Long press to pick another date',
             child: OutlinedButton.icon(
               key: const ValueKey('actMark'),
-              onPressed: doneToday ? null : () => _add(today),
+              onPressed: doneToday ? null : () => _mark(today),
               onLongPress: _pickDate,
               icon: Icon(Icons.check_circle_outline, size: 18, color: doneToday ? p.textDim : accent),
               label: Text(doneToday ? 'Activated today' : 'Mark activated',
@@ -150,6 +167,15 @@ class _RefActivationBlockState extends State<RefActivationBlock> {
             label: Text('Other date…', style: TextStyle(color: p.textSecondary)),
             style: OutlinedButton.styleFrom(side: BorderSide(color: p.border), overlayColor: p.rippleMuted),
           ),
+          // Undo of the mark just made (a stray tap on "Mark activated").
+          if (_justMarked != null && dates.any((d) => dayKey(d) == dayKey(_justMarked!)))
+            TextButton.icon(
+              key: const ValueKey('actUndo'),
+              onPressed: _undoMark,
+              icon: Icon(Icons.undo, size: 18, color: p.textPrimary),
+              label: Text('Undo', style: TextStyle(fontWeight: FontWeight.w700, color: p.textPrimary)),
+              style: TextButton.styleFrom(minimumSize: const Size(48, 48), overlayColor: p.rippleMuted),
+            ),
         ]),
         for (final d in visible)
           Row(
@@ -163,7 +189,6 @@ class _RefActivationBlockState extends State<RefActivationBlock> {
               IconButton(
                 key: ValueKey('actRemove_${dayKey(d)}'),
                 tooltip: 'Remove this activation',
-                visualDensity: VisualDensity.compact,
                 icon: Icon(Icons.close, size: 18, color: p.textDim),
                 style: IconButton.styleFrom(overlayColor: p.rippleMuted),
                 onPressed: () => _confirmRemove(d),

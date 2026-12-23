@@ -143,7 +143,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
       behavior: SnackBarBehavior.floating,
     ));
 
-  Future<bool> _confirm(String title, String body, String action) async {
+  /// [cancel] labels the button that keeps things as they are.
+  Future<bool> _confirm(String title, String body, String action, {String cancel = 'Cancel'}) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (d) => AlertDialog(
@@ -152,7 +153,7 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
         content: Text(body, style: TextStyle(color: _pal.textSecondary)),
         actions: [
           TextButton(onPressed: () => Navigator.pop(d, false),
-              child: Text('Cancel', style: TextStyle(color: _pal.textDim))),
+              child: Text(cancel, style: TextStyle(color: _pal.textDim))),
           TextButton(onPressed: () => Navigator.pop(d, true),
               child: Text(action, style: TextStyle(color: _pal.textPrimary))),
         ],
@@ -373,7 +374,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
           if (hint != null)
             Padding(
               padding: const EdgeInsets.only(top: 4),
-              child: Text(hint, style: TextStyle(fontSize: 12, color: _pal.textFaint, height: 1.35)),
+              // Hints use the dim role (≥4.5:1 by day); faint is for disabled items.
+              child: Text(hint, style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.35)),
             ),
         ]),
       );
@@ -399,8 +401,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
     if (maps.isEmpty) {
       return [
         ListTile(
-          leading: Icon(Icons.map_outlined, color: _pal.textFaint),
-          title: Text('No offline map installed', style: TextStyle(color: _pal.textFaint)),
+          leading: Icon(Icons.map_outlined, color: _pal.textDim),
+          title: Text('No offline map installed', style: TextStyle(color: _pal.textDim)),
           subtitle: Text('Only the built-in world map is shown offline.', style: _sub),
         ),
       ];
@@ -506,7 +508,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
                   ? null
                   : () async {
                       if (await _confirm(
-                          'Cancel the download?', 'The partly downloaded data is deleted.', 'Delete')) {
+                          'Cancel the download?', 'The partly downloaded data is deleted.', 'Stop and delete',
+                          cancel: 'Keep downloading')) {
                         await _dl.cancel();
                       }
                     },
@@ -824,8 +827,8 @@ class _OfflineMapsScreenState extends State<OfflineMapsScreen> {
           ..._orthoSection(),
           Divider(color: _pal.divider, height: 32),
           _section('Import a file',
-              'A raster .mbtiles file (PNG / JPEG / WebP tiles) already on the phone — e.g. made with '
-              'the PC scripts (docs/offline-maps.md). Vector (pbf) files are not supported.'),
+              'A raster .mbtiles file (PNG / JPEG / WebP tiles) already on the phone — e.g. one made on a '
+              'computer and copied over. Vector (pbf) files are not supported.'),
           if (_importBusy) Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: _progressBar(null)),
           _button('Import…', Icons.file_open_outlined, _importBusy ? null : _import),
         ],
