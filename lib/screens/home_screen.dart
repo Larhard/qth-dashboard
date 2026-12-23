@@ -5,13 +5,13 @@ import 'package:flutter/scheduler.dart' show Ticker;
 import 'package:flutter/services.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:flutter_compass/flutter_compass.dart';
 import '../config/tuning.dart';
 import '../controllers/build_memo.dart';
 import '../controllers/driving_mode.dart';
+import '../controllers/mob_fix.dart';
+import '../controllers/native_compass.dart';
 import '../controllers/sensor_lifecycle.dart';
 import '../utils/heading_source.dart';
-import '../services/city_service.dart';
 import '../services/declination_service.dart';
 import '../services/in_zone_service.dart';
 import '../services/live_position.dart';
@@ -39,14 +39,17 @@ import '../models/poi_hit.dart';
 import '../models/poi_user_data.dart' show PoiRatingFilter;
 import '../services/activation_service.dart';
 import '../services/poi_service.dart';
+import '../services/pinned_zones_service.dart' show PinnedZones;
 import '../services/reference_service.dart';
 import '../widgets/city_detail_sheet.dart';
+import '../widgets/pinned_zones_ui.dart' show ZonePinActions;
 import '../widgets/anchor_alarm_overlay.dart';
 import '../widgets/covered_route_aware.dart';
 import 'debug_screen.dart';
 import 'waypoints_screen.dart';
 
-/// Which waypoint card the current hold gesture is targeting.
+/// Why the dashboard has no position, when it is not just acquiring.
+enum _GpsBlock { none, permission, permissionForever, servicesOff }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -60,7 +63,6 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Constants ───────────────────────────────────────────────────────────
   // Tunable values live in lib/config/tuning.dart; these are local aliases so
   // call sites stay terse.  Adjust the value in tuning.dart, not here.
-  static const _compassIntervalMs = DisplayTuning.compassMinIntervalMs;
   static const _cityRecalcThresholdM = DisplayTuning.cityRecalcThresholdM;
 
   // ── GPS / compass / tick lifecycle ────────────────────────────────────────
@@ -80,7 +82,10 @@ class _HomeScreenState extends State<HomeScreen>
   PoiRatingFilter _ratingFilter = ActivationService.instance.ratingFilter;
   int _ratingsRev = ActivationService.instance.favouritesRevision;
   Position? _lastCityCalcPos;
-  String? _error;
+  // Why there is no position yet, when it is not just "acquiring" (first run
+  // without permission, location services off): the screen says so and offers
+  // the way out instead of waiting forever.
+  _GpsBlock _block = _GpsBlock.none;
 
   // Cached display strings — updated in GPS listener, read in build.
   // Avoids re-running formatLat/formatLon/maidenhead on every widget rebuild.
@@ -93,12 +98,20 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Compass state ─────────────────────────────────────────────────────────
   double _compassHeading = 0;
   bool _compassReceived = false;
-  int _lastCompassMs = 0;
   // ValueNotifier drives the secondary arrow directly, bypassing setState batching.
   final _compassNotifier = ValueNotifier<double>(0.0);
-  // The primary heading for the POI section's bearing arrow: the section widget
-  // is memoised ([_poiMemo]) so compass ticks rebuild only the arrow.
+  // The primary heading: the dial, the degree readout and every bearing arrow
+  // (POI / nav / MOB / anchor) listen to it, so a compass event rebuilds those
+  // few widgets and never the dashboard (setState only when the heading
+  // SOURCE, colour or label changes — on fixes / toggles, not compass ticks).
   final _headingNotifier = ValueNotifier<double>(0.0);
+  // The 1 Hz tick for the clock / stale counter / MOB elapsed rows (they listen;
+  // the dashboard does not rebuild every second). Bumped only while visible.
+  final _tick = ValueNotifier<DashTick>((seq: 0, staleSec: 0));
+  // The MOB point's fix and its refresh when the fix was stale (§5.4).
+  final _mobFix = MobFixTracker();
+  // One one-shot fix request at a time (with GPS lost they would pile up).
+  bool _fixInFlight = false;
   final _poiMemo = MemoWidget();
   // Driving ("glance-and-go") layout: auto switch fed by the fixes and the
   // existing 1 Hz tick (no timer of its own); Settings can force it on/off.
@@ -124,9 +137,11 @@ class _HomeScreenState extends State<HomeScreen>
   // True while the screen is on (resumed lifecycle). Used to skip wasted
   // display work and city lookups when the GPS fires in LIVE mode background.
   bool _screenOn = true;
-  // Last compass heading that actually triggered a setState — used to suppress
-  // rebuilds when the heading hasn't changed enough to matter visually.
-  double _lastRenderedCompassHeading = -1.0;
+  // True while the display is on (PowerManager.isInteractive, kept current by
+  // the native SCREEN_ON/OFF broadcast). Paused + interactive = another app in
+  // front (the floating overlay is visible); paused + not interactive = screen
+  // off (nothing is visible: the overlay alone keeps nothing running).
+  bool _interactive = true;
 
   // ── Pocket-lock feature ───────────────────────────────────────────────────
   // When enabled: proximity sensor detects pocket → screen locks after 5 s.
@@ -241,7 +256,12 @@ class _HomeScreenState extends State<HomeScreen>
         accuracyMeters: _cachedAccuracy,
         gpsClockOffset: _gpsClockOffset,
         gpsStaleSeconds: _gpsStaleSeconds,
+        headingListenable: _headingNotifier,
+        tick: _tick,
+        mobStaleSince: _mobStaleSince,
       );
+
+  DateTime? get _mobStaleSince => _mobFix.staleSince(WaypointService.instance.emergency?.id);
 
   void _toggleDayMode() {
     HapticFeedback.mediumImpact();
@@ -274,9 +294,6 @@ class _HomeScreenState extends State<HomeScreen>
   // True when GPS/TRK data is actually available — drives live degrees vs "---".
   bool get _intendedSourceHasData => _hc.hasData;
 
-  // Compass listener: while waiting for TRK/GPS the computed source is still MAG,
-  // so this stays false and the listener keeps calling setState → arrow rotates.
-  bool get _usingGps => _hc.usingGps;
 
   double get _heading {
     // In auto mode before GPS/TRK data arrives: freeze the ring/primary arrow at
@@ -379,7 +396,8 @@ class _HomeScreenState extends State<HomeScreen>
       WidgetsBinding.instance.addPostFrameCallback((_) => _restoreAnchor());
     }
     _sensors.ensureTimer();
-    _init();
+    _screenChannel.setMethodCallHandler(_onScreenCall);
+    _init(request: true);
     // Check for a GPX file that was opened to launch the app (cold start).
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkPendingGpx());
   }
@@ -399,8 +417,10 @@ class _HomeScreenState extends State<HomeScreen>
       ..detach();
     DrivingLayoutSetting.pref.removeListener(_onDrivingPrefChanged);
     DrivingSecondarySetting.pref.removeListener(_onDrivingPrefChanged);
+    _screenChannel.setMethodCallHandler(null);
     _compassNotifier.dispose();
     _headingNotifier.dispose();
+    _tick.dispose();
     _sensors.dispose();
     super.dispose();
   }
@@ -415,26 +435,19 @@ class _HomeScreenState extends State<HomeScreen>
       // Show the floating overlay while the user is in another app.
       if (OverlayController.instance.enabled) OverlayController.instance.show();
 
-      // Keep sensors alive when there's a background consumer (GPS-on-lock,
-      // an active anchor, or the floating overlay).  Otherwise release them.
-      final keepAlive = _gpsOnLock ||
-          AnchorService.instance.isActive ||
-          OverlayController.instance.enabled;
-
-      if (keepAlive) {
-        // Compass + 1 Hz tick stay running so the overlay/anchor keep updating
-        // (the compass is restarted if a page on top had stopped it).
-        _sensors.resumeCompass();
-        _sensors.ensureTimer();
-        _sensors.startBackgroundGps(); // foreground-service backed GPS
-      } else {
-        // Battery-saving default: release everything.
-        _sensors.pauseCompass();
-        _sensors.stopTimer();
-        _sensors.stopGps();
-      }
+      // Keep sensors alive only for a background consumer that needs them
+      // (backgroundSensorPlan: GPS-on-lock, an active anchor, or the overlay
+      // while it is visible). The screen-off broadcast may come before or
+      // after this pause, so ask the system whether the screen is on first
+      // (last known state if that fails); the broadcast re-applies the plan.
+      _screenChannel.invokeMethod<bool>('isInteractive').then((on) {
+        if (on != null) _interactive = on;
+      }).catchError((_) {}).whenComplete(() {
+        if (mounted && !_screenOn) _applyBackgroundPlan();
+      });
     } else if (state == AppLifecycleState.resumed) {
       _screenOn = true;
+      _interactive = true;
       // Hide the overlay while the dashboard itself is in front (idempotent —
       // call whenever the feature is enabled, regardless of locally-tracked state).
       if (OverlayController.instance.enabled) OverlayController.instance.hide();
@@ -446,6 +459,10 @@ class _HomeScreenState extends State<HomeScreen>
       _refreshChargingProfile(); // adapt nav GPS to charger state on each resume
       _requestImmediateGpsFix();
       _checkPendingGpx(); // handle files opened from other apps
+      // Back from the system settings (permission / location switched on)?
+      // Re-check without asking again (asking here would loop on a denial).
+      if (_position == null) _init(request: false);
+      _bumpTick();
       // Immediately sync the anchor snapshot so the alarm overlay / silence
       // button appears at once when the service raised the alarm in the
       // background (e.g. the service launched us, or the user tapped the
@@ -471,14 +488,64 @@ class _HomeScreenState extends State<HomeScreen>
   void onUncovered() {
     if (_screenOn) _sensors.resumeCompass();
     _gpsStaleSeconds = DateTime.now().difference(_lastGpsFix).inSeconds;
+    _bumpTick();
+  }
+
+  // ── Screen on / off while the app is in the background ────────────────────
+  Future<Object?> _onScreenCall(MethodCall call) async {
+    if (call.method == 'screen') {
+      final on = (call.arguments as Map?)?['on'];
+      if (on is bool) _onScreenChanged(on);
+    }
+    return null;
+  }
+
+  void _onScreenChanged(bool on) {
+    _interactive = on;
+    // In front, the resumed lifecycle owns the sensors (and the screen-off
+    // pause arrives as a lifecycle change anyway).
+    if (!_screenOn) _applyBackgroundPlan();
+  }
+
+  /// The sensors to keep while paused ([backgroundSensorPlan], §5.5 / §9).
+  void _applyBackgroundPlan() {
+    final plan = backgroundSensorPlan(
+      gpsOnLock: _gpsOnLock,
+      anchorActive: AnchorService.instance.isActive,
+      overlayEnabled: OverlayController.instance.enabled,
+      interactive: _interactive,
+    );
+    _sensors.applyBackground(plan);
+    if (plan.compass && _interactive) _pushOverlay(heartbeat: true);
+  }
+
+  // setState only while something is on screen (§5.5: no rebuilds from
+  // background paths); covered pages update state without a rebuild ([refresh]).
+  void _refreshVisible([VoidCallback? fn]) {
+    if (!_screenOn) {
+      fn?.call();
+      return;
+    }
+    refresh(fn);
+  }
+
+  // The 1 Hz rows (clock, GPS stale counter, MOB elapsed) — visible only.
+  void _bumpTick() {
+    if (!_screenOn || covered || !mounted) return;
+    _tick.value = (seq: _tick.value.seq + 1, staleSec: _gpsStaleSeconds);
   }
 
   void _requestImmediateGpsFix() {
+    if (_fixInFlight) return; // one at a time: never pile up while GPS is lost
+    _fixInFlight = true;
     Geolocator.getCurrentPosition(
-      locationSettings: const LocationSettings(accuracy: LocationAccuracy.high),
+      locationSettings: const LocationSettings(
+          accuracy: LocationAccuracy.high, timeLimit: GpsTuning.immediateFixTimeLimit),
     ).then((pos) {
+      _fixInFlight = false;
       if (!mounted) return;
       _lastGpsFix = DateTime.now();
+      _refineMob(pos, _lastGpsFix);
       _cachedLatStr = formatLatF(pos.latitude, _coordFormat);
       _cachedLonStr = formatLonF(pos.longitude, _coordFormat);
       _cachedLocStr = _locStr(pos.latitude, pos.longitude);
@@ -486,30 +553,35 @@ class _HomeScreenState extends State<HomeScreen>
       _cachedAccuracy = pos.accuracy;
       _gpsClockOffset = pos.timestamp.difference(DateTime.now());
       AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy);
-      LivePosition.publish(pos); // screens on top (map) follow the dashboard's fixes
-      refresh(() {
+      if (_screenOn) LivePosition.publish(pos); // screens on top (map) follow the dashboard's fixes
+      _refreshVisible(() {
         _position = pos;
         _gpsStaleSeconds = 0;
       });
+      _bumpTick();
       if (_screenOn) InZoneService.instance.onFix(pos.latitude, pos.longitude, pos.accuracy);
-    }).catchError((_) {});
+    }).catchError((_) {
+      _fixInFlight = false;
+    });
   }
 
   // ── GPS staleness timer (driven by SensorLifecycle's 1 Hz tick) ────────────
   void _onStaleTick() {
     if (!mounted) return;
     final sec = DateTime.now().difference(_lastGpsFix).inSeconds;
-    // Conditional rebuild: only when the stale counter actually changes.
-    if (sec != _gpsStaleSeconds) refresh(() => _gpsStaleSeconds = sec);
+    _gpsStaleSeconds = sec;
+    // The clock / stale counter / MOB rows listen to the tick themselves: no
+    // dashboard rebuild per second.
+    _bumpTick();
     // Driving layout: completes a hold between sparse fixes / treats a long
     // silence as stopped; rebuilds only when the shown layout flips.
     if (_drivingDetector.onTick(DateTime.now()) &&
         DrivingLayoutSetting.pref.value == DrivingLayoutPref.auto) {
-      refresh();
+      _refreshVisible();
     }
 
-    // Keep the floating overlay fresh (cheap; only when shown).
-    _pushOverlay();
+    // Keep the floating overlay fresh; an unchanged frame is only a heartbeat.
+    _pushOverlay(heartbeat: true);
 
     // Re-check the charger state every ~30 s so the nav power profile adapts even
     // during a long screen-on session (e.g. the user plugs in mid-drive).
@@ -523,7 +595,8 @@ class _HomeScreenState extends State<HomeScreen>
 
       // GPS keep-alive — request a fresh single-fix if updates have stalled.
       // (Battery and GPS-loss are monitored natively in AnchorMonitorService so
-      // they work even when the app is closed.)
+      // they work even when the app is closed.) At most one in flight, each
+      // given up after GpsTuning.immediateFixTimeLimit.
       if (sec > 0 && sec % GpsTuning.keepAliveFixAfterStaleSec == 0) {
         _requestImmediateGpsFix();
       }
@@ -531,49 +604,86 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   // ── Stream init ───────────────────────────────────────────────────────────
-  Future<void> _init() async {
-    var perm = await Geolocator.checkPermission();
-    if (perm == LocationPermission.denied) {
-      perm = await Geolocator.requestPermission();
+  // [request]: ask for the permission when it is not granted (first run, the
+  // Retry button); on resume only re-check (asking there would loop: the
+  // dialog itself pauses and resumes the app).
+  bool _initRunning = false;
+  Future<void> _init({required bool request}) async {
+    if (_initRunning) return;
+    _initRunning = true;
+    try {
+      await _initOnce(request: request);
+    } finally {
+      _initRunning = false;
     }
-    if (perm == LocationPermission.denied ||
-        perm == LocationPermission.deniedForever) {
-      if (mounted) {
-        setState(() =>
-            _error = 'Location permission required.\nEnable it in Settings.');
-      }
-      return;
-    }
-
-    _sensors.startForegroundGps();
-    _refreshChargingProfile(); // pick the right nav power profile at startup
-    _sensors.startCompass();
   }
 
-  // Compass event handler (declination correction + ~10 Hz throttle + redraw gate).
-  void _onCompassEvent(CompassEvent e) {
-    final h = e.heading;
-    if (h == null) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastCompassMs < _compassIntervalMs) return;
-    _lastCompassMs = now;
-    final corrected =
-        (h + DeclinationService.instance.declination + 360) % 360;
-    _compassHeading = corrected;
-    _compassNotifier.value = corrected;
-    if (!_compassReceived) _compassReceived = true;
-    // Feed the floating overlay at the compass rate (~10 Hz) when shown.
-    if (OverlayController.instance.isShown) _pushOverlay();
-    // Only rebuild when the heading has changed enough to be visible.
-    // Suppresses ~10 Hz redraws when stationary (compass jitter ±0.5°).
-    if (!_usingGps && mounted) {
-      final delta = (corrected - _lastRenderedCompassHeading).abs();
-      final wrapped = delta > 180 ? 360 - delta : delta; // handle 359°→1° wrap
-      if (wrapped >= DisplayTuning.compassRedrawMinDeltaDeg) {
-        _lastRenderedCompassHeading = corrected;
-        refresh();
+  Future<void> _initOnce({required bool request}) async {
+    LocationPermission perm;
+    try {
+      perm = await Geolocator.checkPermission();
+      if (request && perm == LocationPermission.denied) {
+        perm = await Geolocator.requestPermission();
       }
+    } catch (_) {
+      perm = LocationPermission.denied;
     }
+    if (!mounted) return;
+    if (perm == LocationPermission.denied ||
+        perm == LocationPermission.deniedForever) {
+      final block = perm == LocationPermission.deniedForever
+          ? _GpsBlock.permissionForever
+          : _GpsBlock.permission;
+      if (block != _block) setState(() => _block = block);
+      return;
+    }
+    // The compass needs no location: it runs (waiting screen) even while
+    // location services are off.
+    _sensors.startCompass();
+    bool services;
+    try {
+      services = await Geolocator.isLocationServiceEnabled();
+    } catch (_) {
+      services = true; // unknown: try the stream
+    }
+    if (!mounted) return;
+    if (!services) {
+      if (_block != _GpsBlock.servicesOff) setState(() => _block = _GpsBlock.servicesOff);
+      return;
+    }
+    if (_block != _GpsBlock.none) setState(() => _block = _GpsBlock.none);
+    if (!_sensors.gpsRunning) _sensors.startForegroundGps();
+    _refreshChargingProfile(); // pick the right nav power profile at startup
+  }
+
+  // Compass event handler (declination correction + 0.5° gate). The ~10 Hz
+  // throttle (DisplayTuning.compassMinIntervalMs) is applied natively, before
+  // the channel (Tuning.Compass, kept equal by tuning_sync_test).
+  // Never rebuilds the dashboard: the secondary MAG arrow listens to
+  // [_compassNotifier], the primary heading to [_headingNotifier] (updated only
+  // when the primary actually follows the compass: MAG source).
+  void _onCompassEvent(CompassReading e) {
+    final corrected =
+        (e.heading + DeclinationService.instance.declination + 360) % 360;
+    _compassHeading = corrected;
+    final first = !_compassReceived;
+    _compassReceived = true;
+    if (!mounted) return;
+    if (_screenOn && !covered) {
+      const gate = DisplayTuning.compassRedrawMinDeltaDeg;
+      if (first || headingDelta(corrected, _compassNotifier.value) >= gate) {
+        _compassNotifier.value = corrected;
+      }
+      final hc = _hc;
+      if (hc.computed == HeadingSource.mag && hc.hasData &&
+          headingDelta(corrected, _headingNotifier.value) >= gate) {
+        _headingNotifier.value = corrected;
+      }
+      if (first && _position == null) setState(() {}); // waiting screen: show the compass
+    }
+    // Feed the floating overlay (visible only with the screen on); an
+    // unchanged frame is not sent.
+    if (OverlayController.instance.isShown && _interactive) _pushOverlay();
   }
 
   // The position stream is cancelled when the screen turns off (see lifecycle
@@ -585,7 +695,11 @@ class _HomeScreenState extends State<HomeScreen>
     _lastGpsFix = DateTime.now();
     // Driving-layout detector (cheap; the foreground path below rebuilds anyway).
     _drivingDetector.onFix(pos.speed, _lastGpsFix);
-    if (_gpsStaleSeconds > 0) _gpsStaleSeconds = 0;
+    _refineMob(pos, _lastGpsFix);
+    if (_gpsStaleSeconds > 0) {
+      _gpsStaleSeconds = 0;
+      _bumpTick();
+    }
     // Forward the (reliable, fused) foreground fix to the native anchor authority
     // so its GPS-loss timer is reset by the most reliable source available.
     AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy);
@@ -611,7 +725,7 @@ class _HomeScreenState extends State<HomeScreen>
       // needs a fresh nearest-city + POI markers while driving. Recompute the city
       // (throttled) and push a frame so the overlay isn't frozen at the position
       // where the app was backgrounded.
-      if (mounted && OverlayController.instance.isShown) {
+      if (mounted && OverlayController.instance.isShown && _interactive) {
         final needsCity = _lastCityCalcPos == null ||
             Geolocator.distanceBetween(
                   _lastCityCalcPos!.latitude, _lastCityCalcPos!.longitude,
@@ -700,16 +814,36 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   // ── Actions ───────────────────────────────────────────────────────────────
+  // MOB is instant: dropped at once from the last fix, never waiting for GPS.
+  // If that fix is stale (> DisplayTuning.mobStaleFixS) a fresh fix is
+  // requested and moves the point when it arrives ([_refineMob]); the card
+  // shows the position's age until then (§5.4).
   void _addWaypoint() {
     final pos = _position;
     if (pos == null) return;
     HapticFeedback.heavyImpact();
-    WaypointService.instance.addEmergency(pos.latitude, pos.longitude);
+    final w = WaypointService.instance.addEmergency(pos.latitude, pos.longitude);
+    final stale = _mobFix.onDrop(w.id, pos.latitude, pos.longitude, _lastGpsFix, DateTime.now());
     setState(() {});
+    if (stale) _requestImmediateGpsFix();
+  }
+
+  // A fix received at [at]: moves a MOB dropped from a stale fix to it (unless
+  // the user moved / cleared the MOB meanwhile).
+  void _refineMob(Position pos, DateTime at) {
+    if (!_mobFix.refining) return;
+    final mob = WaypointService.instance.emergency;
+    final moved = _mobFix.onFix(pos.latitude, pos.longitude, at,
+        mob == null ? null : (id: mob.id, lat: mob.lat, lon: mob.lon));
+    if (moved != null && mob != null) {
+      WaypointService.instance.updateCoords(mob.id, moved.lat, moved.lon);
+    }
+    _refreshVisible();
   }
 
   void _clearEmergency() {
     WaypointService.instance.clearEmergency();
+    _mobFix.clear();
     if (mounted) setState(() {});
   }
 
@@ -1040,9 +1174,11 @@ class _HomeScreenState extends State<HomeScreen>
 
   // ── Floating overlay data push ────────────────────────────────────────────
   // Builds one frame for the native compass overlay (compass + all POI dots +
-  // one coloured text line per active item).  No-op unless the overlay is shown.
-  void _pushOverlay() {
-    if (!OverlayController.instance.isShown) return;
+  // one coloured text line per active item).  No-op unless the overlay is shown
+  // and the screen is on; only a changed frame crosses the channel ([heartbeat]:
+  // the 1 Hz tick, which pings the native watchdog when nothing changed).
+  void _pushOverlay({bool heartbeat = false}) {
+    if (!OverlayController.instance.isShown || !_interactive) return;
     final windRose  = _headingArrowMode == HeadingArrowMode.windRose;
     final secondary = _headingSourceMode == HeadingSourceMode.auto
         ? _compassHeading
@@ -1103,7 +1239,7 @@ class _HomeScreenState extends State<HomeScreen>
       addLine(status, detail, _anchorLevelColor(a.level));
     }
 
-    OverlayController.instance.update(
+    OverlayController.instance.update(OverlayFrame(
       heading: _heading,
       headingValid: _intendedSourceHasData,
       windRose: windRose,
@@ -1120,7 +1256,7 @@ class _HomeScreenState extends State<HomeScreen>
       markerBearings: mB,
       markerColors: mC,
       markerScales: mS,
-    );
+    ), heartbeat: heartbeat);
   }
 
   void _onAnchorStateChanged() {
@@ -1216,57 +1352,203 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Build ─────────────────────────────────────────────────────────────────
   @override
   Widget build(BuildContext context) {
-    if (_error != null) return _buildError(_error!);
+    if (_block != _GpsBlock.none && _position == null) return _buildBlocked(_block);
     if (_position == null) return _buildWaiting();
     return _buildMain();
   }
 
-  Widget _buildWaiting() => Scaffold(
+  // Waiting / blocked states keep the top icons (waypoints → map, settings…;
+  // day / night; diagnostics): the app is usable without a fix.
+  Widget _statusScaffold(Widget body) => Scaffold(
         backgroundColor: Colors.black,
-        body: Center(
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            // Show compass heading while GPS is still acquiring.
-            if (_compassReceived) ...[
-              SizedBox(
-                width: 80,
-                height: 80,
-                child: Stack(alignment: Alignment.center, children: [
-                  ArrowWidget(bearingDeg: _compassHeading,
-                      color: _pal.pick(kDFg0, kN2), size: 80),
-                ]),
-              ),
-              const SizedBox(height: 6),
-              Text('${_compassHeading.round()}°',
-                  style: TextStyle(
-                      fontSize: 52,
-                      fontWeight: FontWeight.w900,
-                      color: _pal.pick(kDFg0, kN2),
-                      height: 1.0)),
-              Text('MAG',
-                  style: TextStyle(
-                      color: _pal.textDim,
-                      fontSize: 12, letterSpacing: 2.5)),
-              const SizedBox(height: 32),
-            ],
-            CircularProgressIndicator(color: _pal.textFaint),
-            const SizedBox(height: 20),
-            Text('Acquiring GPS…',
-                style: TextStyle(color: _pal.textDim, fontSize: 18)),
+        body: SafeArea(
+          child: Stack(children: [
+            Positioned.fill(child: body),
+            ..._topIcons(),
           ]),
         ),
       );
 
-  Widget _buildError(String msg) => Scaffold(
-        backgroundColor: Colors.black,
-        body: Center(
-          child: Padding(
-            padding: const EdgeInsets.all(32),
-            child: Text(msg,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: _pal.textTertiary, fontSize: 18)),
+  Widget _buildWaiting() => _statusScaffold(Center(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          // Show compass heading while GPS is still acquiring.
+          if (_compassReceived) ...[
+            ValueListenableBuilder<double>(
+              valueListenable: _compassNotifier,
+              builder: (_, h, __) => Column(mainAxisSize: MainAxisSize.min, children: [
+                SizedBox(
+                  width: 80,
+                  height: 80,
+                  child: ArrowWidget(bearingDeg: h, color: _pal.pick(kDFg0, kN2), size: 80),
+                ),
+                const SizedBox(height: 6),
+                Text('${h.round()}°',
+                    style: TextStyle(
+                        fontSize: 52,
+                        fontWeight: FontWeight.w900,
+                        color: _pal.pick(kDFg0, kN2),
+                        height: 1.0)),
+              ]),
+            ),
+            Text('MAG',
+                style: TextStyle(
+                    color: _pal.textDim,
+                    fontSize: 12, letterSpacing: 2.5)),
+            const SizedBox(height: 32),
+          ],
+          CircularProgressIndicator(color: _pal.textFaint),
+          const SizedBox(height: 20),
+          Text('Acquiring GPS…',
+              style: TextStyle(color: _pal.textDim, fontSize: 18)),
+        ]),
+      ));
+
+  // No permission / location off: say why and offer the way out.
+  Widget _buildBlocked(_GpsBlock block) {
+    final (title, detail) = switch (block) {
+      _GpsBlock.servicesOff => ('Location is off', 'Turn on location to see your position.'),
+      _GpsBlock.permissionForever =>
+        ('Location permission is off', 'Allow location for this app in the app settings.'),
+      _ => ('Location permission required', 'The dashboard needs your position.'),
+    };
+    final btnStyle = OutlinedButton.styleFrom(
+      foregroundColor: _pal.textPrimary,
+      side: BorderSide(color: _pal.textDim),
+      minimumSize: const Size(0, 48),
+    );
+    final primary = switch (block) {
+      _GpsBlock.servicesOff => OutlinedButton.icon(
+          key: const ValueKey('gpsTurnOn'),
+          style: btnStyle,
+          onPressed: () => Geolocator.openLocationSettings().catchError((_) => false),
+          icon: const Icon(Icons.location_on_outlined),
+          label: const Text('Turn on'),
+        ),
+      _ => OutlinedButton.icon(
+          key: const ValueKey('gpsOpenSettings'),
+          style: btnStyle,
+          onPressed: () => Geolocator.openAppSettings().catchError((_) => false),
+          icon: const Icon(Icons.settings_outlined),
+          label: const Text('Open app settings'),
+        ),
+    };
+    return _statusScaffold(Center(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(32, 56, 32, 32),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(block == _GpsBlock.servicesOff ? Icons.location_off_outlined : Icons.lock_outline,
+              size: 48, color: _pal.textDim),
+          const SizedBox(height: 16),
+          Text(title,
+              key: const ValueKey('gpsBlockTitle'),
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _pal.textPrimary, fontSize: 20, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Text(detail,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _pal.textTertiary, fontSize: 16)),
+          const SizedBox(height: 24),
+          Wrap(alignment: WrapAlignment.center, spacing: 12, runSpacing: 12, children: [
+            primary,
+            OutlinedButton.icon(
+              key: const ValueKey('gpsRetry'),
+              style: btnStyle,
+              onPressed: () => _init(request: true),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+            ),
+          ]),
+        ]),
+      ),
+    ));
+  }
+
+  // Top-row icons: diagnostics (hold), day / night (hold) and the Menu (tap:
+  // waypoints, Map / Nearby / Bandplan). A tap on a hold-only icon says so
+  // instead of doing nothing.
+  List<Widget> _topIcons() => [
+        // Menu — 48 × 48 hit area, icon visually at the top-right corner; the
+        // brightest of the three (the one meant to be tapped), pure red at night.
+        Positioned(
+          top: 0,
+          right: 0,
+          child: Semantics(
+            button: true,
+            label: 'Menu',
+            child: GestureDetector(
+              key: const ValueKey('topWaypoints'),
+              onTap: _openWaypoints,
+              behavior: HitTestBehavior.opaque,
+              child: SizedBox(
+                width: 48,
+                height: 48,
+                child: Align(
+                  alignment: Alignment.topRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 5, right: 5),
+                    child: Icon(Icons.menu, size: 26, color: _pal.pick(kDFg1, kN1)),
+                  ),
+                ),
+              ),
+            ),
           ),
         ),
-      );
+        // Debug screen — hold to open; deliberate action required.
+        // GestureDetector instead of IconButton: IconButton's Tooltip
+        // widget intercepts long-press to show tooltip text, so the
+        // onLongPress callback never fires when a tooltip is set.
+        // HitTestBehavior.opaque: transparent padding area responds to touches.
+        // 48 px minimum touch target matches Material spec and IconButton default.
+        Positioned(
+          top: 0,
+          left: 0,
+          child: GestureDetector(
+            key: const ValueKey('topDebug'),
+            onTap: () => _showSnack('Hold to open diagnostics', duration: const Duration(milliseconds: 1500)),
+            onLongPress: _openDebug,
+            behavior: HitTestBehavior.opaque,
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6, left: 6),
+                  child: Icon(Icons.bug_report_outlined, size: 22, color: _pal.focus),
+                ),
+              ),
+            ),
+          ),
+        ),
+        // Day / Night toggle — hold required (accidental switch during night
+        // sailing would be dangerous).  Placed immediately left of waypoints.
+        Positioned(
+          top: 0,
+          right: 48,
+          child: GestureDetector(
+            key: const ValueKey('topDayNight'),
+            onTap: () => _showSnack(_dayMode ? 'Hold to switch to night mode' : 'Hold to switch to day mode',
+                duration: const Duration(milliseconds: 1500)),
+            onLongPress: _toggleDayMode,
+            behavior: HitTestBehavior.opaque,
+            child: SizedBox(
+              width: 48,
+              height: 48,
+              child: Align(
+                alignment: Alignment.topRight,
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 6, right: 6),
+                  child: Icon(
+                    _dayMode ? Icons.nightlight_round : Icons.wb_sunny_outlined,
+                    size: 22,
+                    color: _pal.pick(kDFg3, kN2),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ];
 
   Widget _buildMain() {
     final pos = _position!;
@@ -1283,84 +1565,7 @@ class _HomeScreenState extends State<HomeScreen>
                 !AnchorService.instance.isMuted)
               AnchorAlarmOverlay(
                 dayMode: _dayMode, strobe: _strobeCtrl, muteController: _muteCtrl),
-            // Waypoints — 48 × 48 hit area, icon visually at top-right corner.
-            Positioned(
-              top: 0,
-              right: 0,
-              child: GestureDetector(
-                onTap: _openWaypoints,
-                behavior: HitTestBehavior.opaque,
-                child: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Align(
-                    alignment: Alignment.topRight,
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 6, right: 6),
-                      child: Icon(
-                        Icons.pin_drop_outlined,
-                        size: 22,
-                        color: _pal.textDim,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            // Debug screen — hold to open; deliberate action required.
-            // GestureDetector instead of IconButton: IconButton's Tooltip
-            // widget intercepts long-press to show tooltip text, so the
-            // onLongPress callback never fires when a tooltip is set.
-            // HitTestBehavior.opaque: transparent padding area responds to touches.
-            // 48 px minimum touch target matches Material spec and IconButton default.
-            Positioned(
-              top: 0,
-              left: 0,
-              child: GestureDetector(
-                onLongPress: _openDebug,
-                behavior: HitTestBehavior.opaque,
-                child: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Align(
-                    alignment: Alignment.topLeft,
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 6, left: 6),
-                      child: Icon(
-                        Icons.bug_report_outlined,
-                        size: 22,
-                        color: _pal.focus,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            // Day / Night toggle — hold required (accidental switch during night
-            // sailing would be dangerous).  Placed immediately left of waypoints.
-            Positioned(
-              top: 0,
-              right: 48,
-              child: GestureDetector(
-                onLongPress: _toggleDayMode,
-                behavior: HitTestBehavior.opaque,
-                child: SizedBox(
-                  width: 48,
-                  height: 48,
-                  child: Align(
-                    alignment: Alignment.topRight,
-                    child: Padding(
-                      padding: const EdgeInsets.only(top: 6, right: 6),
-                      child: Icon(
-                        _dayMode ? Icons.nightlight_round : Icons.wb_sunny_outlined,
-                        size: 22,
-                        color: _pal.pick(kDFg3, kN2),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
+            ..._topIcons(),
           ],
         ),
       ),
@@ -1400,7 +1605,7 @@ class _HomeScreenState extends State<HomeScreen>
               if (anchoring) ...[
                 NavWaypointCompact(vm: vm, actions: _actions),
                 const SizedBox(height: 4),
-                AnchorCard(dayMode: _dayMode, portrait: true, heading: _heading),
+                _anchorCard(portrait: true),
               ] else if (nav != null) ...[
                 const SizedBox(height: 8),
                 NavWaypointCard(vm: vm, actions: _actions, landscape: false, emphasis: driving),
@@ -1485,7 +1690,7 @@ class _HomeScreenState extends State<HomeScreen>
                       if (anchoring) ...[
                         NavWaypointCompact(vm: vm, actions: _actions),
                         const SizedBox(height: 4),
-                        AnchorCard(dayMode: _dayMode, portrait: false, heading: _heading),
+                        _anchorCard(portrait: false),
                         const SizedBox(height: 4),
                       ],
                     ],
@@ -1499,6 +1704,12 @@ class _HomeScreenState extends State<HomeScreen>
       ),
     );
   }
+
+  // The anchor card's bearing arrow follows the live heading on its own.
+  Widget _anchorCard({required bool portrait}) => ValueListenableBuilder<double>(
+        valueListenable: _headingNotifier,
+        builder: (_, h, __) => AnchorCard(dayMode: _dayMode, portrait: portrait, heading: h),
+      );
 
   Color get _cDivider => _pal.divider;
 
@@ -1591,46 +1802,57 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  void _showPoiDetails(PoiHit hit) {
-    if (!hit.isRef) {
-      _showCityDetails((city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg));
-      return;
-    }
+  // The POI details sheet, with "Navigate here" (like the map's) and, for a
+  // reference, the zone pin actions.
+  Future<void> _showPoiDetails(PoiHit hit) async {
     HapticFeedback.lightImpact();
-    showModalBottomSheet(
+    final pins = PinnedZones.instance..ensureLoaded();
+    final go = await showModalBottomSheet<bool>(
       context: context,
-      backgroundColor: _pal.sheetBg,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
+      backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) => RefDetailSheet(
-        hit: hit,
-        dayMode: _dayMode,
-        position: _position,
-        speedUnit: _speedUnit,
-        coordFormat: _coordFormat,
-        locatorType: _locatorType,
+      builder: (sheetCtx) => Stack(
+        alignment: Alignment.bottomCenter,
+        children: [
+          // The sheet ends with room for the floating button (bottomInset).
+          hit.isRef
+              ? RefDetailSheet(
+                  hit: hit,
+                  dayMode: _dayMode,
+                  position: _position,
+                  speedUnit: _speedUnit,
+                  coordFormat: _coordFormat,
+                  locatorType: _locatorType,
+                  bottomInset: RefDetailSheet.floatingActionInset,
+                  zoneActions: ZonePinActions(hit: hit, dayMode: _dayMode, pins: pins),
+                )
+              : CityDetailSheet(
+                  nc: (city: hit.city!, distKm: hit.distKm, bearingDeg: hit.bearingDeg),
+                  dayMode: _dayMode,
+                  position: _position,
+                  speedUnit: _speedUnit,
+                  coordFormat: _coordFormat,
+                  locatorType: _locatorType,
+                  bottomInset: RefDetailSheet.floatingActionInset,
+                ),
+          Positioned(
+            right: 16 + MediaQuery.paddingOf(sheetCtx).right,
+            bottom: 16 + MediaQuery.paddingOf(sheetCtx).bottom, // above the system nav bar
+            child: FilledButton.icon(
+              key: const ValueKey('dashNavigateHere'),
+              style: FilledButton.styleFrom(backgroundColor: _pal.nav, foregroundColor: Colors.black),
+              onPressed: () => Navigator.pop(sheetCtx, true),
+              icon: const Icon(Icons.navigation_outlined),
+              label: const Text('Navigate here'),
+            ),
+          ),
+        ],
       ),
     );
+    if (go != true || !mounted) return;
+    HapticFeedback.mediumImpact();
+    WaypointService.instance.navigateTo(hit.label, hit.lat, hit.lon);
+    setState(() {});
+    _showSnack('Navigating to ${hit.label}', duration: const Duration(milliseconds: 1500));
   }
-
-  void _showCityDetails(NearestCity nc) {
-    HapticFeedback.lightImpact();
-    showModalBottomSheet(
-      context: context,
-      backgroundColor: _pal.sheetBg,
-      shape: const RoundedRectangleBorder(
-          borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
-      isScrollControlled: true,
-      builder: (_) => CityDetailSheet(
-        nc: nc,
-        dayMode: _dayMode,
-        position: _position,
-        speedUnit: _speedUnit,
-        coordFormat: _coordFormat,
-        locatorType: _locatorType,
-      ),
-    );
-  }
-
 }

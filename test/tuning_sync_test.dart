@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qth_dashboard/config/tuning.dart' show DisplayTuning;
 import 'package:qth_dashboard/utils/anchor_math.dart';
 
 /// Guard test: the anchor-alarm thresholds that exist in BOTH languages must
@@ -39,6 +40,15 @@ void main() {
     test('GPS alarm seconds agree', () {
       expect(ktInt(src, 'GPS_ALARM_S'), AnchorMath.gpsAlarmSeconds,
           reason: 'Tuning.Anchor.GPS_ALARM_S must equal AnchorMath.gpsAlarmSeconds');
+    });
+
+    test('native compass gate agrees with the dashboard redraw gate', () {
+      expect(ktInt(src, 'MIN_INTERVAL_MS'), DisplayTuning.compassMinIntervalMs,
+          reason: 'Tuning.Compass.MIN_INTERVAL_MS must equal DisplayTuning.compassMinIntervalMs');
+      final m = RegExp(r'const val MIN_DELTA_DEG\s*=\s*([0-9.]+)').firstMatch(src);
+      expect(m, isNotNull, reason: '`MIN_DELTA_DEG` not found in Tuning.kt');
+      expect(double.parse(m!.group(1)!), DisplayTuning.compassRedrawMinDeltaDeg,
+          reason: 'Tuning.Compass.MIN_DELTA_DEG must equal DisplayTuning.compassRedrawMinDeltaDeg');
     });
 
     test('escalation ordering is sane (warn before alarm, both positive)', () {

@@ -63,7 +63,8 @@ final _longCity = PoiHit.city(
 final _ref = PoiHit.ref(
     PoiCategory.sota, const HamRef(ref: 'SP/BZ-005', name: 'Turbacz long summit name', lat: 49.54, lon: 20.11), _lat, _lon);
 
-DashboardVm _vm(bool day, PoiHit? poi, {double speed = 0, double course = 0, double heading = 0, double? trk}) {
+DashboardVm _vm(bool day, PoiHit? poi,
+    {double speed = 0, double course = 0, double heading = 0, double? trk, DateTime? mobStaleSince}) {
   final pal = Palette.of(day);
   final cat = poi?.category ?? PoiCategory.cityLarge;
   return DashboardVm(
@@ -105,6 +106,7 @@ DashboardVm _vm(bool day, PoiHit? poi, {double speed = 0, double course = 0, dou
     accuracyMeters: 5,
     gpsClockOffset: Duration.zero,
     gpsStaleSeconds: 0,
+    mobStaleSince: mobStaleSince,
   );
 }
 
@@ -510,6 +512,75 @@ void main() {
         final tip = BearingRingPainter.arrowSize(s) / 2 * 0.92;
         expect(tip, lessThanOrEqualTo(BearingRingPainter.ringRadius(s) - BearingRingPainter.northFontSize(s) * 0.55));
         expect(BearingRingPainter.northFontSize(s), greaterThanOrEqualTo(16), reason: 'N readable at a glance');
+      }
+    });
+  });
+
+  group('B1 audit: touch targets, MOB card, hints', () {
+    testWidgets('POI ⓘ: a ≥ 48 dp target over the icon, every variant, same layout height', (t) async {
+      addTearDown(t.view.reset);
+      for (final poi in [_longCity, _ref]) {
+        for (final (v, w) in [(CityVariant.portrait, 320.0), (CityVariant.landscape, 300.0), (CityVariant.compact, 320.0)]) {
+          PoiHit? opened;
+          final actions = DashboardActions(
+            toggleHeadingArrowMode: () {}, toggleHeadingSource: () {}, toggleCoordFormat: () {},
+            toggleLocatorType: () {}, toggleTimeZone: () {}, cycleSpeedUnit: () {}, cyclePoi: () {},
+            toggleGpsLock: () {}, togglePocketLock: () {}, openWaypoints: () {}, addMob: () {},
+            copy: (_) {}, showPoiDetails: (h) => opened = h, startClear: (_) {}, cancelClear: () {},
+          );
+          final vm = _vm(true, poi);
+          final section = poi.isRef
+              ? ReferenceSection(hit: poi, vm: vm, actions: actions, variant: v)
+              : CitySection(hit: poi, vm: vm, actions: actions, variant: v);
+          await pump(t, const Size(800, 600), Align(alignment: Alignment.topLeft, child: SizedBox(width: w, child: section)));
+          final why = '${poi.label} $v';
+          expect(t.takeException(), isNull, reason: why);
+          final target = t.getRect(find.byKey(const ValueKey('poiInfoTarget')));
+          final icon = t.getRect(find.byKey(const ValueKey('poiInfoIcon')));
+          final sectionH = t.getSize(find.byType(section.runtimeType)).height;
+          expect(target.width, greaterThanOrEqualTo(48), reason: why);
+          expect(target.height, v == CityVariant.compact ? sectionH : greaterThanOrEqualTo(48), reason: why);
+          expect(target.contains(icon.center), isTrue, reason: '$why: target covers the icon');
+          // A tap well off the 24-28 dp glyph, inside the target, opens the details.
+          await t.tapAt(Offset(target.left + 3, target.bottom - 3));
+          expect(opened, same(poi), reason: why);
+        }
+      }
+    });
+
+    testWidgets('MOB card: stale position age shown (pure red at night), hold hint on MOB + nav', (t) async {
+      addTearDown(t.view.reset);
+      addTearDown(clearWaypoints);
+      clearWaypoints();
+      final ws = WaypointService.instance;
+      ws.navigateTo('Hut', 50.3, 20.2);
+      ws.addEmergency(50.079, 19.939);
+      for (final day in [true, false]) {
+        final vm = _vm(day, _longCity, mobStaleSince: DateTime.now().subtract(const Duration(seconds: 25)));
+        await pump(t, _usable(360, 800, false), _portrait(vm, driving: false));
+        expect(t.takeException(), isNull);
+        final row = t.widget<Text>(find.byKey(const ValueKey('mobElapsed')));
+        expect(row.data, matches(RegExp(r'^pos 2[5-9]s old · ')));
+        if (!day) expect(_pureRedOrBlack(row.style!.color!), isTrue);
+        expect(find.byKey(const ValueKey('holdToClearHint')), findsNWidgets(2), reason: 'MOB + nav cards');
+      }
+      // Fresh: just the elapsed time.
+      await pump(t, _usable(360, 800, false), _portrait(_vm(true, _longCity), driving: false));
+      expect(t.widget<Text>(find.byKey(const ValueKey('mobElapsed'))).data, isNot(contains('old')));
+    });
+
+    testWidgets('night MOB button: bright red on the dark card fill (≥ 4.5:1), pure red', (t) async {
+      addTearDown(t.view.reset);
+      clearWaypoints();
+      await pump(t, _usable(360, 800, false), _portrait(_vm(false, null), driving: false));
+      final style = t.widget<ElevatedButton>(find.byKey(const ValueKey('mobButton'))).style!;
+      final fg = style.foregroundColor!.resolve({})!;
+      final bg = style.backgroundColor!.resolve({})!;
+      final side = style.side!.resolve({})!;
+      double l(Color c) => c.computeLuminance() + 0.05;
+      expect(l(fg) / l(bg), greaterThanOrEqualTo(4.5));
+      for (final c in [fg, bg, side.color]) {
+        expect(_pureRedOrBlack(c), isTrue, reason: '$c');
       }
     });
   });

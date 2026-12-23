@@ -57,6 +57,21 @@ object Tuning {
         const val TICK_INTERVAL_MS = 1_000L     // drives the GPS-loss timer
     }
 
+    /**
+     * Native compass stream (MainActivity's CompassStreamHandler). One rotation-
+     * vector sensor at ~10 Hz (accelerometer + magnetometer only on devices
+     * without it); events are throttled and change-gated natively so a phone
+     * lying still sends nothing. MIN_INTERVAL_MS and MIN_DELTA_DEG mirror
+     * DisplayTuning.compassMinIntervalMs / compassRedrawMinDeltaDeg in
+     * tuning.dart (guarded by tuning_sync_test.dart).
+     */
+    object Compass {
+        const val SAMPLING_US = 100_000        // sensor sampling hint (≈ SENSOR_DELAY_UI)
+        const val MIN_INTERVAL_MS = 100        // ≤ 10 events/s to Dart
+        const val MIN_DELTA_DEG = 0.5          // smaller changes are not sent
+        const val LOW_PASS_ALPHA = 0.45f       // accel+mag fallback smoothing
+    }
+
     /** Alarm audio synthesis (AnchorAlarmManager). */
     object Audio {
         const val SAMPLE_RATE = 44_100

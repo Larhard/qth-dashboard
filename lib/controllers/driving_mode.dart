@@ -111,7 +111,19 @@ class DrivingDetector {
 
   /// Feeds one fix ([speedMps] as reported; NaN / negative = unknown = 0).
   /// Returns true when [active] changed.
+  ///
+  /// A fix after a silence of [DrivingTuning.staleAsStoppedS] or more starts
+  /// afresh: the silence counts as stopped (as [onTick] would have decided
+  /// had it run — it does not with the screen off), so a hold begun before
+  /// the gap never completes on one fast fix after it.
   bool onFix(double speedMps, DateTime now) {
+    final before = _active;
+    final prev = _lastFix;
+    if (prev != null && now.difference(prev).inMilliseconds >= DrivingTuning.staleAsStoppedS * 1000) {
+      _active = false;
+      _fastSince = null;
+      _slowSince = null;
+    }
     _lastFix = now;
     final kmh = (speedMps.isNaN || speedMps < 0) ? 0.0 : speedMps * 3.6;
     if (kmh >= DrivingTuning.enterKmh) {
@@ -124,7 +136,8 @@ class DrivingDetector {
       _fastSince = null;
       _slowSince = null;
     }
-    return _evaluate(now);
+    _evaluate(now);
+    return _active != before;
   }
 
   /// Called from the existing 1 Hz tick; completes a hold between sparse fixes

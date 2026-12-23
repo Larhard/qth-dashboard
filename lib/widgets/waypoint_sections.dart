@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../config/tuning.dart' show DisplayTuning;
 import '../services/waypoint_service.dart';
 import '../settings/display_settings.dart';
 import '../theme/palette.dart';
@@ -12,6 +13,22 @@ import 'rel_bearing_arrow.dart';
 
 String _locStr(double lat, double lon, LocatorType t) =>
     t == LocatorType.maidenhead ? maidenhead(lat, lon) : mgrs(lat, lon);
+
+/// Bearing arrow that follows the live heading on its own (compass ticks
+/// rebuild the arrow, not the card).
+Widget _relArrow(DashboardVm vm, double bearingDeg, Color color, double size) => vm.withHeading(
+    (h) => RelBearingArrow(bearingDeg: bearingDeg, heading: h, color: color, size: size, dayMode: vm.dayMode));
+
+/// The small dim "hold 3 s to clear" hint on the MOB / nav cards: a tap does
+/// nothing there (§5.8 deliberate gesture), so say what does.
+Widget _holdHint(Palette pal, double fontSize) => Text(
+      'hold ${DisplayTuning.holdToClearMs ~/ 1000} s to clear',
+      key: const ValueKey('holdToClearHint'),
+      maxLines: 1,
+      overflow: TextOverflow.fade,
+      softWrap: false,
+      style: TextStyle(fontSize: fontSize, color: pal.textDim, letterSpacing: 0.3),
+    );
 
 /// Compact one-line nav-waypoint row (shown while anchoring): arrow + name +
 /// bearing + distance. Long-press opens the Waypoints screen.
@@ -34,7 +51,7 @@ class NavWaypointCompact extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 3),
         child: Row(children: [
-          RelBearingArrow(bearingDeg: b, heading: vm.heading, color: navColor, size: 22, dayMode: vm.dayMode),
+          _relArrow(vm, b, navColor, 22),
           const SizedBox(width: 6),
           Expanded(child: Text(nav.name,
               overflow: TextOverflow.ellipsis,
@@ -91,7 +108,7 @@ class NavWaypointCard extends StatelessWidget {
                 ? const EdgeInsets.fromLTRB(10, 5, 10, 5)
                 : const EdgeInsets.fromLTRB(12, 8, 12, 8),
             child: Row(children: [
-              RelBearingArrow(bearingDeg: b, heading: vm.heading, color: navColor, size: arrowSz, dayMode: vm.dayMode),
+              _relArrow(vm, b, navColor, arrowSz),
               const SizedBox(width: 10),
               Expanded(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -105,6 +122,8 @@ class NavWaypointCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                           style: TextStyle(fontSize: 14, color: navSub, letterSpacing: 1.2)),
                     ),
+                    const SizedBox(width: 8),
+                    _holdHint(pal, landscape ? 9 : 10),
                   ]),
                   FittedBox(
                     fit: BoxFit.scaleDown,
@@ -148,10 +167,14 @@ class MobSection extends StatelessWidget {
         width: double.infinity,
         height: portrait ? 80 : 62,
         child: ElevatedButton(
+          key: const ValueKey('mobButton'),
           onPressed: actions.addMob,
+          // Night: brightest red text + border on the dark red card fill
+          // (≈ 5:1); kN1 on a kN3 fill was ≈ 2:1. Still pure red.
           style: ElevatedButton.styleFrom(
-            backgroundColor: pal.pick(kDEmgBg, kN3),
-            foregroundColor: pal.textPrimary,
+            backgroundColor: pal.pick(kDEmgBg, kNBg),
+            foregroundColor: pal.pick(kDFg0, kN0),
+            side: vm.dayMode ? null : const BorderSide(color: kN0, width: 2),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
             elevation: 0,
           ),
@@ -175,7 +198,7 @@ class MobSection extends StatelessWidget {
     final dataFontSize = portrait ? 22.0 : 17.0;
     final coordFontSize = portrait ? 14.0 : 11.0;
 
-    Widget dataRow(String left, String right) {
+    Widget dataRow(String left, String right, {Color? rightColor, Key? rightKey}) {
       final style = TextStyle(
           fontSize: coordFontSize, color: cCoords,
           fontFeatures: const [FontFeature.tabularFigures()]);
@@ -183,7 +206,18 @@ class MobSection extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         crossAxisAlignment: CrossAxisAlignment.baseline,
         textBaseline: TextBaseline.alphabetic,
-        children: [Text(left, style: style), Text(right, style: style)],
+        children: [
+          Text(left, style: style),
+          const SizedBox(width: 8),
+          Flexible(
+            child: Text(right,
+                key: rightKey,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: rightColor == null ? style : style.copyWith(color: rightColor)),
+          ),
+        ],
       );
     }
 
@@ -208,25 +242,31 @@ class MobSection extends StatelessWidget {
                 Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    RelBearingArrow(bearingDeg: b, heading: vm.heading, color: cName, size: arrowSize, dayMode: vm.dayMode),
+                    _relArrow(vm, b, cName, arrowSize),
                     const SizedBox(width: 14),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          FittedBox(
-                            fit: BoxFit.scaleDown,
-                            alignment: Alignment.centerLeft,
-                            child: Row(mainAxisSize: MainAxisSize.min, children: [
-                              // Same shape as the MOB marker on the compass ring.
-                              MarkerGlyph(MarkerShape.diamond, color: cName, size: nameFontSize * 0.8),
-                              const SizedBox(width: 6),
-                              Text(mob.name,
-                                style: TextStyle(
-                                    fontSize: nameFontSize, fontWeight: FontWeight.w900,
-                                    color: cName, letterSpacing: 1.5)),
-                            ]),
-                          ),
+                          Row(children: [
+                            Flexible(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                alignment: Alignment.centerLeft,
+                                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                                  // Same shape as the MOB marker on the compass ring.
+                                  MarkerGlyph(MarkerShape.diamond, color: cName, size: nameFontSize * 0.8),
+                                  const SizedBox(width: 6),
+                                  Text(mob.name,
+                                    style: TextStyle(
+                                        fontSize: nameFontSize, fontWeight: FontWeight.w900,
+                                        color: cName, letterSpacing: 1.5)),
+                                ]),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            _holdHint(pal, portrait ? 11 : 9),
+                          ]),
                           Row(children: [
                             Text('${b.round()}°',
                                 style: TextStyle(
@@ -250,8 +290,18 @@ class MobSection extends StatelessWidget {
                 dataRow(formatLonF(mob.lon, vm.coordFormat),
                     '${formatTimeHms(mob.timestamp, utc: vm.timeUtc)} ${vm.timeUtc ? 'UTC' : 'LCL'}'),
                 const SizedBox(height: 2),
-                dataRow(_locStr(mob.lat, mob.lon, vm.locatorType),
-                    formatElapsed(DateTime.now().difference(mob.timestamp))),
+                // Elapsed time (and, while the MOB point comes from a stale fix,
+                // that fix's age — §5.4) follow the 1 Hz tick on their own.
+                vm.withTick((_) {
+                  final now = DateTime.now();
+                  final elapsed = formatElapsed(now.difference(mob.timestamp));
+                  final since = vm.mobStaleSince;
+                  final loc = _locStr(mob.lat, mob.lon, vm.locatorType);
+                  if (since == null) return dataRow(loc, elapsed, rightKey: const ValueKey('mobElapsed'));
+                  final age = formatStaleDuration(now.difference(since).inSeconds);
+                  return dataRow(loc, 'pos $age old · $elapsed',
+                      rightColor: pal.stale, rightKey: const ValueKey('mobElapsed'));
+                }),
               ],
             ),
           ),

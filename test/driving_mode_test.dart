@@ -81,6 +81,33 @@ void main() {
       expect(e.active, isFalse);
     });
 
+    test('a fix gap of staleAsStoppedS restarts the holds (screen off: no ticks ran)', () {
+      // Fast, then silence (no ticks — screen off), then ONE fast fix: the
+      // hold begun before the gap must not complete on it.
+      final d = DrivingDetector();
+      d.onFix(mps(60), at(0));
+      expect(d.onFix(mps(60), at(DrivingTuning.staleAsStoppedS + 10)), isFalse);
+      expect(d.active, isFalse);
+      // It enters only after a fresh full hold.
+      expect(d.onFix(mps(60), at(DrivingTuning.staleAsStoppedS + 10 + DrivingTuning.enterHoldS)), isTrue);
+
+      // Driving, then a long gap: the gap counts as stopped (the tick would
+      // have left), and the next fast fix starts a new enter hold.
+      final e = DrivingDetector();
+      e.onFix(mps(60), at(0));
+      e.onFix(mps(60), at(DrivingTuning.enterHoldS));
+      expect(e.active, isTrue);
+      final back = DrivingTuning.enterHoldS + DrivingTuning.staleAsStoppedS;
+      expect(e.onFix(mps(60), at(back)), isTrue, reason: 'changed: left');
+      expect(e.active, isFalse);
+      expect(e.onFix(mps(60), at(back + DrivingTuning.enterHoldS)), isTrue);
+
+      // A gap just below staleAsStoppedS keeps the holds (battery profile spacing).
+      final g = DrivingDetector();
+      g.onFix(mps(60), at(0));
+      expect(g.onFix(mps(60), at(DrivingTuning.staleAsStoppedS - 1)), isTrue);
+    });
+
     test('NaN / negative speed counts as stopped', () {
       final d = DrivingDetector();
       d.onFix(mps(60), at(0));

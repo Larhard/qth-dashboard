@@ -37,19 +37,23 @@ class HeadingSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final pal = Palette.of(vm.dayMode);
-    final headingText = vm.headingValid ? '${vm.heading.round()}°' : '---';
     final degFont = landscape ? 52.0 : 64.0;
     final speedFont = speedFontSize(landscape: landscape, driving: driving);
     final lockFont = landscape ? 12.0 : 14.0;
 
+    // The readout follows the live heading on its own (compass ticks rebuild
+    // this Text, not the dashboard); its own layer keeps the repaint small.
+    final degStyle = TextStyle(
+        fontSize: degFont, fontWeight: FontWeight.w900, color: vm.headingColor, height: 1.0);
     final degrees = GestureDetector(
       onLongPress: actions.toggleHeadingSource,
       behavior: HitTestBehavior.opaque,
-      child: Text(headingText,
-          textAlign: TextAlign.start,
-          style: TextStyle(
-              fontSize: degFont, fontWeight: FontWeight.w900,
-              color: vm.headingColor, height: 1.0)),
+      child: RepaintBoundary(
+        child: vm.headingValid
+            ? vm.withHeading((h) => Text('${h.round()}°',
+                key: const ValueKey('dashHeading'), textAlign: TextAlign.start, style: degStyle))
+            : Text('---', key: const ValueKey('dashHeading'), textAlign: TextAlign.start, style: degStyle),
+      ),
     );
 
     final speed = GestureDetector(
@@ -98,35 +102,38 @@ class HeadingSection extends StatelessWidget {
   }
 
   // Bearing arrow + relative POI ring. Identical in both orientations.
+  // Its own layer (RepaintBoundary): compass ticks repaint the dial only.
   Widget _compass(double dial) {
     final arrow = BearingRingPainter.arrowSize(dial);
+    final live = vm.headingListenable;
     return GestureDetector(
       onLongPress: actions.toggleHeadingArrowMode,
       behavior: HitTestBehavior.opaque,
-      child: SizedBox(
+      child: RepaintBoundary(child: SizedBox(
         key: const ValueKey('dashDial'),
         width: dial,
         height: dial,
         child: Stack(alignment: Alignment.center, children: [
-          // Wind-rose: live ring via ValueListenableBuilder so the secondary dash
-          // repaints at compass rate even when GPS is the primary source.
-          // Arrow mode: static ring (driven by GPS setState).
+          // Wind-rose: the ring rotates with the primary heading and carries the
+          // secondary (MAG) dash, so it listens to both live values.
+          // Arrow mode: north-up static ring (repaints only when markers change).
           if (vm.windRose)
-            ValueListenableBuilder<double>(
-              valueListenable: vm.compassNotifier,
-              builder: (_, compassBearing, __) {
+            Positioned.fill(child: ListenableBuilder(
+              listenable: live == null ? vm.compassNotifier : Listenable.merge([vm.compassNotifier, live]),
+              builder: (_, __) {
+                final compassBearing = vm.compassNotifier.value;
                 final sec = vm.sourceAuto
                     ? compassBearing
                     : (vm.trackBearing ?? vm.lastValidGpsHeading);
-                return Positioned.fill(child: CustomPaint(
+                return CustomPaint(
                   painter: BearingRingPainter(
-                    primaryHeading: vm.heading, markers: vm.markers, dayMode: vm.dayMode,
+                    primaryHeading: live?.value ?? vm.heading, markers: vm.markers, dayMode: vm.dayMode,
                     windRoseMode: true, secondaryBearing: sec,
                     secondaryColor: vm.secondaryHeadingColor,
                   ),
-                ));
+                );
               },
-            )
+            ))
           else
             Positioned.fill(child: CustomPaint(
               painter: BearingRingPainter(
@@ -147,10 +154,10 @@ class HeadingSection extends StatelessWidget {
                     child: ArrowWidget(bearingDeg: sb, color: vm.secondaryHeadingColor, size: arrow));
               },
             ),
-            ArrowWidget(bearingDeg: vm.heading, color: vm.headingColor, size: arrow),
+            vm.withHeading((h) => ArrowWidget(bearingDeg: h, color: vm.headingColor, size: arrow)),
           ],
         ]),
-      ),
+      )),
     );
   }
 

@@ -49,9 +49,11 @@ class CoordsSection extends StatelessWidget {
       _locatorRow(
           fontSize: landscape ? 24 : 32, letterSpacing: landscape ? 2.5 : 4.0),
       SizedBox(height: landscape ? 4 : 6),
-      _altAccuracyRow(),
+      // Both rows follow the 1 Hz tick on their own (vm.tick): the clock and the
+      // "GPS 12s" stale counter never rebuild the whole dashboard.
+      vm.withTick(_altAccuracyRow),
       const SizedBox(height: 3),
-      _timeRow(fontSize: landscape ? 15.0 : 18.0),
+      vm.withTick((_) => _timeRow(fontSize: landscape ? 15.0 : 18.0)),
     ]);
   }
 
@@ -92,14 +94,14 @@ class CoordsSection extends StatelessWidget {
     );
   }
 
-  Widget _altAccuracyRow() {
+  Widget _altAccuracyRow(int staleSec) {
     final pal = Palette.of(vm.dayMode);
     final cAltAcc = pal.textTertiary;
-    final stale = vm.gpsStaleSeconds > 10;
+    final stale = staleSec > 10;
     final altStr = formatAlt(vm.altMeters, vm.speedUnit);
     final accStr = '±${vm.accuracyMeters.round()} m';
     final staleStr =
-        stale ? '  GPS ${formatStaleDuration(vm.gpsStaleSeconds)}' : '';
+        stale ? '  GPS ${formatStaleDuration(staleSec)}' : '';
     return Row(children: [
       Text('alt $altStr',
           style: TextStyle(
@@ -108,6 +110,7 @@ class CoordsSection extends StatelessWidget {
               fontFeatures: const [FontFeature.tabularFigures()])),
       const SizedBox(width: 12),
       Text('$accStr$staleStr',
+          key: const ValueKey('dashAccuracy'),
           style: TextStyle(
               fontSize: 14,
               color: stale ? pal.stale : cAltAcc,
@@ -117,7 +120,7 @@ class CoordsSection extends StatelessWidget {
 
   Widget _timeRow({required double fontSize}) {
     // GPS-calibrated time: the offset is updated on each fix; between fixes the
-    // system clock advances, so this ticks every second as the screen rebuilds.
+    // system clock advances; the row is rebuilt by the tick every second.
     final now = DateTime.now().add(vm.gpsClockOffset);
     final dateStr = formatDateYmd(now, utc: vm.timeUtc);
     final timeStr = formatTimeHms(now, utc: vm.timeUtc);

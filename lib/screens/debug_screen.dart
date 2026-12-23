@@ -3,10 +3,11 @@ import 'dart:math' show acos, atan2, cos, log, max, min, pi, pow, sin, sqrt;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
-import 'package:flutter_compass/flutter_compass.dart';
+import '../controllers/native_compass.dart';
 import '../services/city_service.dart';
 import '../services/environment_service.dart';
 import '../services/declination_service.dart';
+import '../services/live_position.dart';
 import '../utils/coordinate_utils.dart';
 import '../utils/geo_utils.dart';
 import '../utils/mgrs_utils.dart';
@@ -39,7 +40,7 @@ class DebugScreen extends StatefulWidget {
   State<DebugScreen> createState() => _DebugScreenState();
 }
 
-class _DebugScreenState extends State<DebugScreen> {
+class _DebugScreenState extends State<DebugScreen> with WidgetsBindingObserver {
   static const _gnssChannel = EventChannel('qth_helper/gnss');
 
   // Live data
@@ -48,6 +49,7 @@ class _DebugScreenState extends State<DebugScreen> {
   // Differencing this against pos.timestamp gives true clock skew (GPS − device).
   DateTime? _deviceTimeAtFix;
   double _compassHeading = 0;
+  CompassReading? _compass;
 
   // Satellite data from native EventChannel
   int _satTotal = -1;
@@ -58,9 +60,14 @@ class _DebugScreenState extends State<DebugScreen> {
   int _gpsPktCount = 0;
   DateTime? _sessionStart;
 
-  // Streams — started on open, stopped on close (no main-screen impact)
-  StreamSubscription<Position>? _posSub;
-  StreamSubscription<CompassEvent>? _compassSub;
+  // Streams — started on open and on resume, stopped on close and in the
+  // background (paused): nothing here runs with the screen off.
+  // GPS: the dashboard's own fixes (LivePosition) — NOT a second geolocator
+  // stream: geolocator shares one native stream per app, so a stream opened
+  // here would keep the dashboard's settings and block its restarts with new
+  // ones (charger / anchor profile) for as long as this screen is open.
+  bool _listeningPos = false;
+  StreamSubscription<CompassReading>? _compassSub;
   StreamSubscription? _gnssSub;
   StreamSubscription? _envSub;
   Map<String, dynamic> _env = {};
@@ -72,46 +79,59 @@ class _DebugScreenState extends State<DebugScreen> {
     _pos = widget.position;
     _compassHeading = widget.compassHeading;
     _sessionStart = DateTime.now();
+    WidgetsBinding.instance.addObserver(this);
     _startStreams();
-    // Tick every second so time-derived values (elapsed, fix age) stay live.
-    _ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (mounted) setState(() {});
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused || state == AppLifecycleState.detached) {
+      _stopStreams();
+    } else if (state == AppLifecycleState.resumed) {
+      _startStreams();
+    }
+  }
+
+  void _onLivePosition() {
+    final pos = LivePosition.notifier.value;
+    if (pos == null || !mounted) return;
+    _gpsPktCount++;
+    // Sample device clock the instant the packet arrives so the difference
+    // against pos.timestamp is true GPS–device clock skew, not fix age.
+    final deviceNow = DateTime.now();
+    setState(() {
+      _pos = pos;
+      _deviceTimeAtFix = deviceNow;
     });
   }
 
   void _startStreams() {
-    _posSub = Geolocator.getPositionStream(
-      locationSettings: const LocationSettings(
-        accuracy: LocationAccuracy.high,
-        distanceFilter: 0,
-      ),
-    ).listen((pos) {
-      if (!mounted) return;
-      _gpsPktCount++;
-      // Sample device clock the instant the packet arrives so the difference
-      // against pos.timestamp is true GPS–device clock skew, not fix age.
-      final deviceNow = DateTime.now();
-      setState(() {
-        _pos = pos;
-        _deviceTimeAtFix = deviceNow;
-      });
-    }, onError: (_) {});
+    // Tick every second so time-derived values (elapsed, fix age) stay live.
+    _ticker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted) setState(() {});
+    });
+    if (!_listeningPos) {
+      LivePosition.notifier.addListener(_onLivePosition);
+      _listeningPos = true;
+    }
 
-    _compassSub = FlutterCompass.events?.listen((e) {
-      final h = e.heading;
-      if (h == null || !mounted) return;
+    _compassSub ??= NativeCompass.events.listen((e) {
+      if (!mounted) return;
       final corrected =
-          (h + DeclinationService.instance.declination + 360) % 360;
-      setState(() => _compassHeading = corrected);
+          (e.heading + DeclinationService.instance.declination + 360) % 360;
+      setState(() {
+        _compassHeading = corrected;
+        _compass = e;
+      });
     });
 
-    _envSub = EnvironmentService.instance.stream.listen((data) {
+    _envSub ??= EnvironmentService.instance.stream.listen((data) {
       if (!mounted) return;
       setState(() => _env = data);
     }, onError: (_) {});
 
     try {
-      _gnssSub = _gnssChannel.receiveBroadcastStream().listen((data) {
+      _gnssSub ??= _gnssChannel.receiveBroadcastStream().listen((data) {
         if (!mounted) return;
         final m = Map<String, dynamic>.from(data as Map);
         setState(() {
@@ -125,13 +145,25 @@ class _DebugScreenState extends State<DebugScreen> {
     } catch (_) {}
   }
 
+  void _stopStreams() {
+    if (_listeningPos) {
+      LivePosition.notifier.removeListener(_onLivePosition);
+      _listeningPos = false;
+    }
+    _compassSub?.cancel();
+    _compassSub = null;
+    _gnssSub?.cancel();
+    _gnssSub = null;
+    _envSub?.cancel();
+    _envSub = null;
+    _ticker?.cancel();
+    _ticker = null;
+  }
+
   @override
   void dispose() {
-    _posSub?.cancel();
-    _compassSub?.cancel();
-    _gnssSub?.cancel();
-    _envSub?.cancel();
-    _ticker?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    _stopStreams();
     super.dispose();
   }
 
@@ -417,7 +449,12 @@ class _DebugScreenState extends State<DebugScreen> {
         // ── Compass ────────────────────────────────────────────────────────
         _section('Compass stream'),
         _divider(),
-        _row('Source', 'flutter_compass'),
+        _row('Source', switch (_compass?.source) {
+          CompassSource.accelMag => 'accelerometer + magnetometer',
+          CompassSource.rotationVector => 'rotation vector',
+          null => 'no event yet (unchanged heading sends none)',
+        }),
+        _row('Sensor accuracy', _compass?.accuracy == null ? 'unknown' : '± ${_compass!.accuracy!.round()}°'),
         _row('Raw heading', deg(rawCompass)),
         _row('Corrected', deg(_compassHeading)),
         _row('Declination applied', _fmtDecl(decl)),

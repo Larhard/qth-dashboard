@@ -13,6 +13,40 @@ import 'rel_bearing_arrow.dart';
 
 enum CityVariant { portrait, landscape, compact }
 
+/// Wraps a dashboard POI section so its ⓘ (details) is easy to hit: the icon
+/// stays small in its row (the layout height does not change), and the tap
+/// target is a transparent 48 × 48 dp square over the section's top-right
+/// corner, where the icon sits (the full row height for the one-line
+/// [CityVariant.compact] row, which is shorter than 48 dp).
+Widget poiInfoTarget(Widget section, {required VoidCallback onTap, required CityVariant variant}) {
+  final compact = variant == CityVariant.compact;
+  return Stack(fit: StackFit.passthrough, children: [
+    section,
+    Positioned(
+      top: 0,
+      right: 0,
+      width: poiInfoTargetSize,
+      height: compact ? null : poiInfoTargetSize,
+      bottom: compact ? 0 : null,
+      child: GestureDetector(
+        key: const ValueKey('poiInfoTarget'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: const SizedBox.expand(),
+      ),
+    ),
+  ]);
+}
+
+/// Minimum touch target (Material) for the ⓘ, dp.
+const double poiInfoTargetSize = 48;
+
+/// The ⓘ glyph (tap: [poiInfoTarget]).
+Widget poiInfoIcon(double size, Color color) => Padding(
+      padding: const EdgeInsets.all(4),
+      child: Icon(Icons.info_outline, key: const ValueKey('poiInfoIcon'), size: size, color: color),
+    );
+
 /// Nearest city / port section. Gestures match every POI category: TAP copies
 /// the coordinates, LONG-PRESS cycles the active categories, ⓘ opens the detail
 /// sheet. Three layouts share one widget: full (portrait), landscape, and a
@@ -49,14 +83,7 @@ class CitySection extends StatelessWidget {
   Color get _subColor => vm.poiSubColor;
   City get _city => hit.city!;
 
-  Widget _info(double size) => GestureDetector(
-        onTap: () => actions.showPoiDetails(hit),
-        behavior: HitTestBehavior.opaque,
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Icon(Icons.info_outline, size: size, color: _subColor),
-        ),
-      );
+  Widget _info(double size) => poiInfoIcon(size, _subColor);
 
   Widget _arrow(double size) {
     Widget arrow(double heading) => RelBearingArrow(
@@ -96,11 +123,15 @@ class CitySection extends StatelessWidget {
         onTap: () => actions.copy(hit.coordsText),
         onLongPress: actions.cyclePoi,
         behavior: HitTestBehavior.opaque,
-        child: switch (variant) {
-          CityVariant.portrait => _portrait(),
-          CityVariant.landscape => _landscape(),
-          CityVariant.compact => _compact(),
-        },
+        child: poiInfoTarget(
+          switch (variant) {
+            CityVariant.portrait => _portrait(),
+            CityVariant.landscape => _landscape(),
+            CityVariant.compact => _compact(),
+          },
+          onTap: () => actions.showPoiDetails(hit),
+          variant: variant,
+        ),
       );
 
   Widget _portrait() => Row(children: [
@@ -229,6 +260,7 @@ class CitySection extends StatelessWidget {
           Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
               style: TextStyle(fontSize: 12, color: _color,
                   fontFeatures: const [FontFeature.tabularFigures()])),
+          _info(14),
         ]),
       );
 }

@@ -56,12 +56,14 @@ class OverlayView(context: Context) : View(context) {
     // count changes; every other frame is a cheap repaint.
     private var measuredLineCount = -1
 
+    /** Called (main thread) only after a field changed (OverlayService.update
+     *  skips unchanged frames), so every call is a real redraw. */
     fun applyData() {
         if (lineLabels.size != measuredLineCount) {
             measuredLineCount = lineLabels.size
             requestLayout()
         }
-        postInvalidate()
+        invalidate()
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)

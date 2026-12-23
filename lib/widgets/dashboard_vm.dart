@@ -16,6 +16,12 @@ import 'compass_painters.dart' show BearingMarker;
 /// Sections derive their own *trivial* palette colours from `vm.dayMode`; the VM
 /// carries only the colours that need screen-side logic (heading source, POI category).
 
+/// The dashboard's 1 Hz tick as seen by the widgets that show time: [seq]
+/// changes every tick (the clock row, MOB elapsed time), [staleSec] is the
+/// seconds since the last GPS fix. Driving those rows through a listenable
+/// rebuilds them alone each second instead of the whole dashboard.
+typedef DashTick = ({int seq, int staleSec});
+
 /// Which card a hold-to-clear gesture targets (MOB vs nav waypoint).
 enum WptHoldTarget { emergency, nav }
 
@@ -101,6 +107,19 @@ class DashboardVm {
   final Duration gpsClockOffset;
   final int gpsStaleSeconds;
 
+  /// The primary heading, updated at compass rate without rebuilding the
+  /// dashboard: the dial, the degree readout and every bearing arrow listen to
+  /// it. Null (tests, previews): [heading] is used as is.
+  final ValueListenable<double>? headingListenable;
+
+  /// The 1 Hz tick ([DashTick]); null: the clock / stale rows use the snapshot
+  /// ([gpsStaleSeconds], `DateTime.now()` at build).
+  final ValueListenable<DashTick>? tick;
+
+  /// When the MOB point was taken from a stale fix and no fresh fix has
+  /// replaced it yet: when that fix was received (the card shows its age).
+  final DateTime? mobStaleSince;
+
   const DashboardVm({
     required this.dayMode,
     required this.timeUtc,
@@ -133,5 +152,28 @@ class DashboardVm {
     required this.accuracyMeters,
     required this.gpsClockOffset,
     required this.gpsStaleSeconds,
+    this.headingListenable,
+    this.tick,
+    this.mobStaleSince,
   });
+}
+
+extension DashboardVmLive on DashboardVm {
+  /// [builder] with the live primary heading: rebuilt alone on compass ticks
+  /// when [DashboardVm.headingListenable] is set.
+  Widget withHeading(Widget Function(double heading) builder) {
+    final l = headingListenable;
+    return l == null
+        ? builder(heading)
+        : ValueListenableBuilder<double>(valueListenable: l, builder: (_, h, __) => builder(h));
+  }
+
+  /// [builder] with the current tick: rebuilt alone every second when
+  /// [DashboardVm.tick] is set.
+  Widget withTick(Widget Function(int staleSec) builder) {
+    final t = tick;
+    return t == null
+        ? builder(gpsStaleSeconds)
+        : ValueListenableBuilder<DashTick>(valueListenable: t, builder: (_, v, __) => builder(v.staleSec));
+  }
 }

@@ -5,7 +5,7 @@ import '../models/poi_hit.dart';
 import '../services/in_zone_service.dart';
 import '../utils/formatting.dart';
 import '../utils/text_fit.dart';
-import 'city_section.dart' show CityVariant;
+import 'city_section.dart' show CityVariant, poiInfoIcon, poiInfoTarget;
 import 'dashboard_vm.dart';
 import 'in_zone_badge.dart';
 import 'poi_widgets.dart';
@@ -73,25 +73,22 @@ class ReferenceSection extends StatelessWidget {
           ),
         );
 
-  Widget _info(double size) => GestureDetector(
-        onTap: () => actions.showPoiDetails(hit),
-        behavior: HitTestBehavior.opaque,
-        child: Padding(
-          padding: const EdgeInsets.all(4),
-          child: Icon(Icons.info_outline, size: size, color: _subColor),
-        ),
-      );
+  Widget _info(double size) => poiInfoIcon(size, _subColor);
 
   @override
   Widget build(BuildContext context) => GestureDetector(
         onTap: () => actions.copy(hit.coordsText),
         onLongPress: actions.cyclePoi,
         behavior: HitTestBehavior.opaque,
-        child: switch (variant) {
-          CityVariant.portrait => _portrait(),
-          CityVariant.landscape => _landscape(),
-          CityVariant.compact => _compact(),
-        },
+        child: poiInfoTarget(
+          switch (variant) {
+            CityVariant.portrait => _portrait(),
+            CityVariant.landscape => _landscape(),
+            CityVariant.compact => _compact(),
+          },
+          onTap: () => actions.showPoiDetails(hit),
+          variant: variant,
+        ),
       );
 
   Widget _refLine(double maxSize, double minSize) => LayoutBuilder(builder: (_, bc) {
@@ -208,6 +205,7 @@ class ReferenceSection extends StatelessWidget {
           Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
               style: TextStyle(fontSize: 12, color: _color,
                   fontFeatures: const [FontFeature.tabularFigures()])),
+          _info(14),
         ]),
       );
 }

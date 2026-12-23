@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.PixelFormat
 import android.os.Build
 import android.os.Handler
@@ -70,9 +72,30 @@ class OverlayService : Service() {
         }
     }
 
+    // Screen off: nothing is visible and the app stops pushing frames (it releases
+    // its sensors), so the watchdog pauses instead of closing the overlay and
+    // waking the CPU every second. Screen on: the watchdog restarts with a fresh
+    // grace period; if the app is gone by then, it closes the overlay as usual.
+    private var screenOn = true
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            when (intent.action) {
+                Intent.ACTION_SCREEN_OFF -> { screenOn = false; stopWatchdog() }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenOn = true
+                    if (view != null) startWatchdog()
+                }
+            }
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        })
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -87,7 +110,10 @@ class OverlayService : Service() {
         return START_STICKY
     }
 
-    override fun onDestroy() { teardown(); super.onDestroy() }
+    override fun onDestroy() {
+        try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
+        teardown(); super.onDestroy()
+    }
     override fun onBind(intent: Intent?): IBinder? = null
 
     private fun canDraw(): Boolean =
@@ -124,6 +150,7 @@ class OverlayService : Service() {
     // ── Watchdog (close the overlay when the app stops driving it) ───────────────
 
     private fun startWatchdog() {
+        if (!screenOn) return
         startedAt = SystemClock.elapsedRealtime()
         handler.removeCallbacks(watchdog)
         handler.postDelayed(watchdog, 1000L)
@@ -184,6 +211,11 @@ class OverlayService : Service() {
 
     // ── Data push (called by MainActivity channel) ──────────────────────────────
 
+    /** An unchanged frame: the app is alive, nothing to redraw. */
+    fun ping() {
+        lastFlutterUpdate = SystemClock.elapsedRealtime()
+    }
+
     fun update(
         heading: Double, headingValid: Boolean, windRose: Boolean,
         secondaryBearing: Double?, primaryColor: Long, secondaryColor: Long,
@@ -193,10 +225,23 @@ class OverlayService : Service() {
     ) {
         lastFlutterUpdate = SystemClock.elapsedRealtime() // Flutter is alive → it drives
         val v = view ?: return
+        val sec = secondaryBearing?.toFloat() ?: Float.NaN
+        // Redraw only when something visible changed (the app already sends only
+        // changed frames; this also covers a repeated frame).
+        val same = v.heading == heading.toFloat() && v.headingValid == headingValid &&
+            v.windRose == windRose &&
+            (v.secondaryBearing == sec || (v.secondaryBearing.isNaN() && sec.isNaN())) &&
+            v.primaryColor == primaryColor.toInt() && v.secondaryColor == secondaryColor.toInt() &&
+            v.northColor == northColor.toInt() && v.ringColor == ringColor.toInt() &&
+            v.bgColor == bgColor.toInt() && v.textColor == textColor.toInt() &&
+            v.lineLabels.contentEquals(lineLabels) && v.lineValues.contentEquals(lineValues) &&
+            v.lineColors.contentEquals(lineColors) && v.markerBearings.contentEquals(markerBearings) &&
+            v.markerColors.contentEquals(markerColors) && v.markerScales.contentEquals(markerScales)
+        if (same) return
         v.heading = heading.toFloat()
         v.headingValid = headingValid
         v.windRose = windRose
-        v.secondaryBearing = secondaryBearing?.toFloat() ?: Float.NaN
+        v.secondaryBearing = sec
         v.primaryColor = primaryColor.toInt()
         v.secondaryColor = secondaryColor.toInt()
         v.northColor = northColor.toInt()

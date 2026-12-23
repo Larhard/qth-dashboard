@@ -1,6 +1,33 @@
 import 'dart:async';
-import 'package:flutter_compass/flutter_compass.dart';
 import 'package:geolocator/geolocator.dart';
+
+import 'native_compass.dart';
+
+/// What runs while the dashboard is NOT in front (app paused), per background
+/// consumer — pure policy, tested in sensor_lifecycle_test.dart (§5.5, §9).
+///
+///   * GPS-on-lock / anchor: background GPS (foreground service). The 1 Hz tick
+///     only while anchoring (snapshot poll + GPS keep-alive); GPS-on-lock alone
+///     needs no tick with nothing on screen.
+///   * Floating overlay: compass + tick + GPS while it is VISIBLE, i.e. another
+///     app is in front and the screen is on ([interactive]). With the screen
+///     off nothing is visible: the overlay alone keeps nothing running.
+///   * No consumer: everything released.
+typedef BackgroundSensorPlan = ({bool gps, bool compass, bool tick});
+
+BackgroundSensorPlan backgroundSensorPlan({
+  required bool gpsOnLock,
+  required bool anchorActive,
+  required bool overlayEnabled,
+  required bool interactive,
+}) {
+  final overlayVisible = overlayEnabled && interactive;
+  return (
+    gps: gpsOnLock || anchorActive || overlayVisible,
+    compass: overlayVisible,
+    tick: anchorActive || overlayVisible,
+  );
+}
 
 /// Owns the dashboard's sensor *plumbing* — the GPS position stream, the compass
 /// subscription, and the 1 Hz tick timer — plus their start/stop/pause lifecycle.
@@ -13,7 +40,7 @@ import 'package:geolocator/geolocator.dart';
 /// lifecycle" from the widget's layout and orchestration. No `BuildContext`.
 class SensorLifecycle {
   final void Function(Position) onPosition;
-  final void Function(CompassEvent) onCompass;
+  final void Function(CompassReading) onCompass;
   final void Function() onTick;
   final AndroidSettings Function({ForegroundNotificationConfig? fg}) buildSettings;
 
@@ -25,7 +52,7 @@ class SensorLifecycle {
   });
 
   StreamSubscription<Position>? _posSub;
-  StreamSubscription<CompassEvent>? _compassSub;
+  StreamSubscription<CompassReading>? _compassSub;
   Timer? _timer;
 
   static const _tick = Duration(seconds: 1);
@@ -44,10 +71,14 @@ class SensorLifecycle {
 
   // Foreground-service notification for background (screen-off) GPS — required by
   // Android API 26+ to keep location updates flowing while the app is backgrounded.
-  static const _bgNotif = ForegroundNotificationConfig(
+  // No wake lock: geolocator's would be an untimed PARTIAL_WAKE_LOCK held for the
+  // whole session (CPU never sleeps). Location updates are still delivered to a
+  // foreground service with the CPU asleep (the system wakes it per fix), and the
+  // anchor alarm holds its own native wake lock (AnchorMonitorService).
+  static const bgNotification = ForegroundNotificationConfig(
     notificationTitle: 'QTH Helper',
     notificationText: 'GPS tracking active',
-    enableWakeLock: true,
+    enableWakeLock: false,
   );
 
   // ── Compass ────────────────────────────────────────────────────────────────
@@ -55,8 +86,19 @@ class SensorLifecycle {
 
   void startCompass() {
     _compassStarted = true;
-    _compassSub ??= FlutterCompass.events?.listen(onCompass);
+    _compassSub ??= NativeCompass.events.listen(onCompass);
   }
+
+  /// Whether compass events are currently subscribed (tests / policy checks).
+  bool get compassRunning => _compassSub != null;
+
+  /// Whether the 1 Hz tick is running.
+  bool get timerRunning => _timer != null;
+
+  /// Whether a GPS stream is open; [gpsBackground] tells which kind.
+  bool get gpsRunning => _posSub != null;
+  bool get gpsBackground => _gpsBackground;
+  bool _gpsBackground = false;
 
   /// Stops compass events. Cancels (not `pause`s) the subscription: the compass
   /// is a broadcast EventChannel stream, so a paused subscription keeps the
@@ -70,7 +112,7 @@ class SensorLifecycle {
   /// Restarts compass events after [pauseCompass] — only if [startCompass] ran
   /// (e.g. not before the location permission was granted).
   void resumeCompass() {
-    if (_compassStarted) _compassSub ??= FlutterCompass.events?.listen(onCompass);
+    if (_compassStarted) _compassSub ??= NativeCompass.events.listen(onCompass);
   }
 
   // ── 1 Hz tick ────────────────────────────────────────────────────────────────
@@ -82,14 +124,41 @@ class SensorLifecycle {
 
   // ── GPS position stream ──────────────────────────────────────────────────────
   /// Foreground stream (screen on).
-  void startForegroundGps() => _restartGps(buildSettings());
+  void startForegroundGps() {
+    _gpsBackground = false;
+    _restartGps(buildSettings());
+  }
 
   /// Background stream (screen off) — carries the foreground-service notification.
-  void startBackgroundGps() => _restartGps(buildSettings(fg: _bgNotif));
+  void startBackgroundGps() {
+    _gpsBackground = true;
+    _restartGps(buildSettings(fg: bgNotification));
+  }
 
   void stopGps() {
     _posSub?.cancel();
     _posSub = null;
+    _gpsBackground = false;
+  }
+
+  /// Applies [plan] while the app is paused; a part already in the wanted
+  /// state is left alone (no needless GPS stream restart).
+  void applyBackground(BackgroundSensorPlan plan) {
+    if (plan.compass) {
+      resumeCompass();
+    } else {
+      pauseCompass();
+    }
+    if (plan.tick) {
+      ensureTimer();
+    } else {
+      stopTimer();
+    }
+    if (!plan.gps) {
+      stopGps();
+    } else if (!gpsRunning || !_gpsBackground) {
+      startBackgroundGps();
+    }
   }
 
   void _restartGps(AndroidSettings settings) {

@@ -296,6 +296,30 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         }
     }
 
+    // ── Screen on / off ───────────────────────────────────────────────────────
+    // Forwarded to Dart ("screen" on qth_helper/screen) so the dashboard can tell
+    // "another app is in front" (overlay visible: keep feeding it) from "screen
+    // off" (nothing visible: release the compass, the tick and overlay-only GPS).
+    // SCREEN_ON/OFF can only be received by a receiver registered at runtime.
+    private var screenChannel: MethodChannel? = null
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val on = when (intent.action) {
+                Intent.ACTION_SCREEN_ON -> true
+                Intent.ACTION_SCREEN_OFF -> false
+                else -> return
+            }
+            screenChannel?.invokeMethod("screen", mapOf("on" to on))
+        }
+    }
+
+    private fun isInteractive(): Boolean =
+        (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+
+    // Heading for the dashboard (replaces the flutter_compass plugin, which kept
+    // three sensors at 30 ms). Stopped with the activity.
+    private var compassHandler: CompassStreamHandler? = null
+
     // ── Lifecycle ─────────────────────────────────────────────────────────────
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -320,11 +344,18 @@ class MainActivity : FlutterActivity(), SensorEventListener {
             addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         registerReceiver(chargingReceiver, filter)
+        registerReceiver(screenReceiver, IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        })
         updateScreenKeepOn()
     }
 
     override fun onDestroy() {
         unregisterReceiver(chargingReceiver)
+        unregisterReceiver(screenReceiver)
+        screenChannel = null
+        compassHandler?.stop()
         if (proxRegistered) sm.unregisterListener(this, proxSensor)
         pocketHandler.removeCallbacks(sleepRunnable)
         super.onDestroy()
@@ -336,8 +367,9 @@ class MainActivity : FlutterActivity(), SensorEventListener {
 
         // ── Pocket-lock / screen control ─────────────────────────────────────
         // No Device Admin involved — see class-level comment.
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qth_helper/screen")
-            .setMethodCallHandler { call, result ->
+        val screen = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "qth_helper/screen")
+        screenChannel = screen
+        screen.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "setPocketLock" -> {
                         val enable = call.argument<Boolean>("enabled") ?: false
@@ -351,6 +383,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         result.success(mapOf("enabled" to pocketLockEnabled))
                     }
                     "getPocketLockStatus" -> result.success(mapOf("enabled" to pocketLockEnabled))
+                    "isInteractive" -> result.success(isInteractive())
                     else -> result.notImplemented()
                 }
             }
@@ -371,6 +404,12 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     result.notImplemented()
                 }
             }
+
+        // ── Compass heading (dashboard + debug screen) ───────────────────────
+        val compass = CompassStreamHandler(this)
+        compassHandler = compass
+        EventChannel(flutterEngine.dartExecutor.binaryMessenger, "qth_helper/compass")
+            .setStreamHandler(compass)
 
         // ── GNSS satellite status (debug screen only) ────────────────────────
         EventChannel(flutterEngine.dartExecutor.binaryMessenger, "qth_helper/gnss")
@@ -556,6 +595,11 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                                 startForegroundService(i) else startService(i)
                             result.success(true)
                         }
+                    }
+                    "ping" -> {
+                        // Unchanged frame: only tells the watchdog the app is alive.
+                        OverlayService.instance?.ping()
+                        result.success(null)
                     }
                     "hide" -> {
                         startService(Intent(this, OverlayService::class.java)
@@ -788,5 +832,159 @@ private class SensorStreamHandler(private val activity: FlutterActivity) :
         data["proximity_max"]    = proxMaxRange
 
         s.success(data)
+    }
+}
+
+// ── Compass stream ────────────────────────────────────────────────────────────
+//
+// Heading of the top of the device (degrees 0..360 from magnetic north), with
+// the same axis remapping as the flutter_compass plugin it replaces (display
+// rotation; screen held upright or face-down). Battery: ONE rotation-vector
+// sensor at ~10 Hz — accelerometer + magnetometer only where the rotation
+// vector is missing — and events go to Dart at most every
+// Tuning.Compass.MIN_INTERVAL_MS and only when the heading moved by at least
+// Tuning.Compass.MIN_DELTA_DEG (or the accuracy changed), so a phone lying
+// still sends nothing. Event: [heading, accuracy° (-1 unknown), source
+// (0 rotation vector, 1 accel+mag)].
+
+class CompassStreamHandler(activity: Activity) : EventChannel.StreamHandler, SensorEventListener {
+
+    private val sm = activity.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val display = (activity.getSystemService(Context.DISPLAY_SERVICE)
+        as android.hardware.display.DisplayManager).getDisplay(android.view.Display.DEFAULT_DISPLAY)
+    private val rotationSensor: Sensor? = sm.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+    private var sink: EventChannel.EventSink? = null
+
+    private val rv = FloatArray(4)
+    private var haveRv = false
+    private var gravity: FloatArray? = null
+    private var magnetic: FloatArray? = null
+    private val rot = FloatArray(9)
+    private val adjusted = FloatArray(9)
+    private val orientation = FloatArray(3)
+    private var accuracyStatus = -1
+    private var lastSentMs = 0L
+    private var lastSentHeading = Double.NaN
+    private var lastSentAccuracy = Double.NaN
+
+    override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+        sink = events
+        lastSentMs = 0L; lastSentHeading = Double.NaN; lastSentAccuracy = Double.NaN
+        haveRv = false; gravity = null; magnetic = null
+        sm.unregisterListener(this)
+        val rs = rotationSensor
+        if (rs != null) {
+            sm.registerListener(this, rs, Tuning.Compass.SAMPLING_US)
+        } else {
+            sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)?.let {
+                sm.registerListener(this, it, Tuning.Compass.SAMPLING_US)
+            }
+            sm.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)?.let {
+                sm.registerListener(this, it, Tuning.Compass.SAMPLING_US)
+            }
+        }
+    }
+
+    override fun onCancel(arguments: Any?) = stop()
+
+    fun stop() {
+        sm.unregisterListener(this)
+        sink = null
+    }
+
+    override fun onAccuracyChanged(sensor: Sensor, accuracy: Int) {
+        accuracyStatus = accuracy
+    }
+
+    override fun onSensorChanged(event: SensorEvent) {
+        if (sink == null) return
+        when (event.sensor.type) {
+            Sensor.TYPE_ROTATION_VECTOR -> {
+                // Some devices throw for vectors longer than 4 (crbug 335298).
+                System.arraycopy(event.values, 0, rv, 0, minOf(4, event.values.size))
+                haveRv = true
+            }
+            Sensor.TYPE_ACCELEROMETER -> gravity = lowPass(event.values, gravity)
+            Sensor.TYPE_MAGNETIC_FIELD -> magnetic = lowPass(event.values, magnetic)
+            else -> return
+        }
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastSentMs < Tuning.Compass.MIN_INTERVAL_MS) return
+        val heading = heading() ?: return
+        val acc = accuracyDeg()
+        if (!lastSentHeading.isNaN()) {
+            val d = Math.abs(heading - lastSentHeading) % 360.0
+            val delta = if (d > 180.0) 360.0 - d else d
+            if (delta < Tuning.Compass.MIN_DELTA_DEG && acc == lastSentAccuracy) return
+        }
+        lastSentMs = now
+        lastSentHeading = heading
+        lastSentAccuracy = acc
+        sink?.success(doubleArrayOf(heading, acc, if (rotationSensor != null) 0.0 else 1.0))
+    }
+
+    private fun lowPass(v: FloatArray, prev: FloatArray?): FloatArray {
+        if (prev == null) return v.copyOf(3)
+        val a = Tuning.Compass.LOW_PASS_ALPHA
+        for (i in 0 until 3) prev[i] = prev[i] + a * (v[i] - prev[i])
+        return prev
+    }
+
+    private fun accuracyDeg(): Double = when (accuracyStatus) {
+        SensorManager.SENSOR_STATUS_ACCURACY_HIGH -> 15.0
+        SensorManager.SENSOR_STATUS_ACCURACY_MEDIUM -> 30.0
+        SensorManager.SENSOR_STATUS_ACCURACY_LOW -> 45.0
+        else -> -1.0
+    }
+
+    /** Azimuth of the device's top edge, 0..360°, or null before data. */
+    private fun heading(): Double? {
+        if (haveRv) {
+            SensorManager.getRotationMatrixFromVector(rot, rv)
+        } else {
+            val g = gravity ?: return null
+            val m = magnetic ?: return null
+            if (!SensorManager.getRotationMatrix(rot, null, g, m)) return null
+        }
+        val rotation = display?.rotation ?: android.view.Surface.ROTATION_0
+        var (x, y) = when (rotation) {
+            android.view.Surface.ROTATION_90 -> SensorManager.AXIS_Y to SensorManager.AXIS_MINUS_X
+            android.view.Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Y
+            android.view.Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_X
+            else -> SensorManager.AXIS_X to SensorManager.AXIS_Y
+        }
+        SensorManager.remapCoordinateSystem(rot, x, y, adjusted)
+        SensorManager.getOrientation(adjusted, orientation)
+        val pitch = orientation[1]; val roll = orientation[2]
+        val remap = when {
+            // Screen upright (instrument panel).
+            pitch < -Math.PI / 4 -> when (rotation) {
+                android.view.Surface.ROTATION_90 -> SensorManager.AXIS_Z to SensorManager.AXIS_MINUS_X
+                android.view.Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_MINUS_Z
+                android.view.Surface.ROTATION_270 -> SensorManager.AXIS_MINUS_Z to SensorManager.AXIS_X
+                else -> SensorManager.AXIS_X to SensorManager.AXIS_Z
+            }
+            // Upside down, facing back.
+            pitch > Math.PI / 4 -> when (rotation) {
+                android.view.Surface.ROTATION_90 -> SensorManager.AXIS_MINUS_Z to SensorManager.AXIS_MINUS_X
+                android.view.Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_Z
+                android.view.Surface.ROTATION_270 -> SensorManager.AXIS_Z to SensorManager.AXIS_X
+                else -> SensorManager.AXIS_X to SensorManager.AXIS_MINUS_Z
+            }
+            // Face down.
+            Math.abs(roll) > Math.PI / 2 -> when (rotation) {
+                android.view.Surface.ROTATION_90 -> SensorManager.AXIS_MINUS_Y to SensorManager.AXIS_MINUS_X
+                android.view.Surface.ROTATION_180 -> SensorManager.AXIS_MINUS_X to SensorManager.AXIS_Y
+                android.view.Surface.ROTATION_270 -> SensorManager.AXIS_Y to SensorManager.AXIS_X
+                else -> SensorManager.AXIS_X to SensorManager.AXIS_MINUS_Y
+            }
+            else -> null
+        }
+        if (remap != null) {
+            x = remap.first; y = remap.second
+            SensorManager.remapCoordinateSystem(rot, x, y, adjusted)
+            SensorManager.getOrientation(adjusted, orientation)
+        }
+        return (Math.toDegrees(orientation[0].toDouble()) + 360.0) % 360.0
     }
 }

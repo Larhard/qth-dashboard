@@ -12,7 +12,6 @@ dependencies:
   flutter_web_plugins:   # web planner: plain-path addresses (usePathUrlStrategy)
     sdk: flutter
   geolocator: ^14.0.2
-  flutter_compass: ^0.8.0
   get_storage: ^2.1.1   # pure Dart, no Android plugin → no KGP issues
   url_launcher: ^6.3.2  # open links in the city/port detail sheet
   share_plus: ^10.1.3   # share GPX export via Android share sheet

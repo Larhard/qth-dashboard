@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import '../theme/palette.dart';
 import '../utils/anchor_math.dart';
@@ -350,14 +351,18 @@ class BearingRingPainter extends CustomPainter {
   }
 
   // Placement depends only on the marker list and the dial size: computed
-  // once per marker update (the list is rebuilt only when targets move), not
-  // per compass-rate repaint.
+  // once per marker update, not per compass-rate repaint. Compared by value:
+  // the dashboard builds a new (equal) list on every rebuild.
   static List<BearingMarker>? _cacheFor;
   static double _cacheS = -1;
   static List<PlacedMarker> _cache = const [];
 
+  /// Times the placement was computed (tests).
+  static int placements = 0;
+
   List<PlacedMarker> _placed(double s, double ringR, double dotR, double outlineW) {
-    if (!identical(_cacheFor, markers) || _cacheS != s) {
+    if (_cacheS != s || !(identical(_cacheFor, markers) || listEquals(_cacheFor, markers))) {
+      placements++;
       _cacheFor = markers;
       _cacheS = s;
       _cache = placeMarkers(markers, ringR, dotR, outlineW + 1);

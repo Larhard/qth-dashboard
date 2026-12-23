@@ -1,5 +1,8 @@
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart' show MethodChannel, Color;
 import 'package:get_storage/get_storage.dart';
+
+import '../config/tuning.dart' show DisplayTuning;
 
 /// Controls the native floating compass overlay (`OverlayService`/`OverlayView`).
 ///
@@ -33,6 +36,7 @@ class OverlayController {
   }
 
   Future<void> show() async {
+    _last = null; // a new window needs a full frame
     try {
       _shown = await _ch.invokeMethod<bool>('show') ?? false;
     } catch (_) { _shown = false; }
@@ -43,43 +47,126 @@ class OverlayController {
     _shown = false;
   }
 
-  /// Push a fresh frame of data to the overlay (no-op if not shown).
-  void update({
-    required double heading,
-    required bool headingValid,
-    required bool windRose,
-    double? secondaryBearing,
+  // The last frame sent to the native view (null: none since [show]).
+  OverlayFrame? _last;
+
+  /// Frames actually sent / heartbeats sent instead (tests, benchmarks).
+  int framesSent = 0;
+  int pingsSent = 0;
+
+  /// Push a frame to the overlay (no-op if not shown). Only a frame that
+  /// differs from the last one sent ([OverlayFrame.differsFrom]: a heading
+  /// moved ≥ 0.5°, or any other value changed) crosses the channel; an
+  /// unchanged one is dropped, or with [heartbeat] (the 1 Hz tick) replaced by
+  /// a cheap `ping` that keeps the native watchdog from closing the overlay.
+  void update(OverlayFrame frame, {bool heartbeat = false}) {
+    if (!_shown) return;
+    if (!frame.differsFrom(_last)) {
+      if (heartbeat) {
+        pingsSent++;
+        _ch.invokeMethod('ping').catchError((_) {});
+      }
+      return;
+    }
+    _last = frame;
+    framesSent++;
+    _ch.invokeMethod('update', frame.toMap()).catchError((_) {});
+  }
+
+  /// Test hook: pretend the overlay window is up / down.
+  void debugSetShown(bool v) {
+    _shown = v;
+    _last = null;
+  }
+}
+
+/// One frame of the floating overlay. Colours are ARGB ints (the palette stays
+/// the single source of truth, §9).
+class OverlayFrame {
+  final double heading;
+  final bool headingValid;
+  final bool windRose;
+  final double? secondaryBearing;
+  final int primaryColor, secondaryColor, northColor, ringColor, bgColor, textColor;
+  final List<String> lineLabels;
+  final List<String> lineValues;
+  final List<int> lineColors;
+  final List<double> markerBearings;
+  final List<int> markerColors;
+  final List<double> markerScales;
+
+  /// Heading changes below this are not worth a redraw (same gate as the
+  /// dashboard, DisplayTuning.compassRedrawMinDeltaDeg).
+  static const double minHeadingDeltaDeg = DisplayTuning.compassRedrawMinDeltaDeg;
+
+  OverlayFrame({
+    required this.heading,
+    required this.headingValid,
+    required this.windRose,
+    this.secondaryBearing,
     required Color primaryColor,
     required Color secondaryColor,
     required Color northColor,
     required Color ringColor,
     required Color bgColor,
     required Color textColor,
-    List<String> lineLabels = const [],
-    List<String> lineValues = const [],
-    List<int> lineColors = const [],
-    List<double> markerBearings = const [],
-    List<int> markerColors = const [],
-    List<double> markerScales = const [],
-  }) {
-    if (!_shown) return;
-    _ch.invokeMethod('update', {
-      'heading': heading,
-      'headingValid': headingValid,
-      'windRose': windRose,
-      'secondaryBearing': secondaryBearing,
-      'primaryColor': primaryColor.toARGB32(),
-      'secondaryColor': secondaryColor.toARGB32(),
-      'northColor': northColor.toARGB32(),
-      'ringColor': ringColor.toARGB32(),
-      'bgColor': bgColor.toARGB32(),
-      'textColor': textColor.toARGB32(),
-      'lineLabels': lineLabels,
-      'lineValues': lineValues,
-      'lineColors': lineColors,
-      'markerBearings': markerBearings,
-      'markerColors': markerColors,
-      'markerScales': markerScales,
-    }).catchError((_) {});
+    this.lineLabels = const [],
+    this.lineValues = const [],
+    this.lineColors = const [],
+    this.markerBearings = const [],
+    this.markerColors = const [],
+    this.markerScales = const [],
+  })  : primaryColor = primaryColor.toARGB32(),
+        secondaryColor = secondaryColor.toARGB32(),
+        northColor = northColor.toARGB32(),
+        ringColor = ringColor.toARGB32(),
+        bgColor = bgColor.toARGB32(),
+        textColor = textColor.toARGB32();
+
+  static double _delta(double a, double b) {
+    final d = (a - b).abs() % 360;
+    return d > 180 ? 360 - d : d;
   }
+
+  /// True when [prev] is null or anything visible differs.
+  bool differsFrom(OverlayFrame? prev) {
+    if (prev == null) return true;
+    if (_delta(heading, prev.heading) >= minHeadingDeltaDeg) return true;
+    final s = secondaryBearing, ps = prev.secondaryBearing;
+    if ((s == null) != (ps == null)) return true;
+    if (s != null && ps != null && _delta(s, ps) >= minHeadingDeltaDeg) return true;
+    return headingValid != prev.headingValid ||
+        windRose != prev.windRose ||
+        primaryColor != prev.primaryColor ||
+        secondaryColor != prev.secondaryColor ||
+        northColor != prev.northColor ||
+        ringColor != prev.ringColor ||
+        bgColor != prev.bgColor ||
+        textColor != prev.textColor ||
+        !listEquals(lineLabels, prev.lineLabels) ||
+        !listEquals(lineValues, prev.lineValues) ||
+        !listEquals(lineColors, prev.lineColors) ||
+        !listEquals(markerBearings, prev.markerBearings) ||
+        !listEquals(markerColors, prev.markerColors) ||
+        !listEquals(markerScales, prev.markerScales);
+  }
+
+  Map<String, Object?> toMap() => {
+        'heading': heading,
+        'headingValid': headingValid,
+        'windRose': windRose,
+        'secondaryBearing': secondaryBearing,
+        'primaryColor': primaryColor,
+        'secondaryColor': secondaryColor,
+        'northColor': northColor,
+        'ringColor': ringColor,
+        'bgColor': bgColor,
+        'textColor': textColor,
+        'lineLabels': lineLabels,
+        'lineValues': lineValues,
+        'lineColors': lineColors,
+        'markerBearings': markerBearings,
+        'markerColors': markerColors,
+        'markerScales': markerScales,
+      };
 }

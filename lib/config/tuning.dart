@@ -35,6 +35,11 @@ abstract final class GpsTuning {
   /// While anchoring: request a one-shot fix if the stream has stalled this long.
   static const int keepAliveFixAfterStaleSec = 20;
 
+  /// Give up a one-shot fix request (resume, anchor keep-alive, MOB refresh)
+  /// after this long; only one is ever in flight, so with GPS lost they never
+  /// pile up.
+  static const Duration immediateFixTimeLimit = Duration(seconds: 15);
+
   /// Re-check the charger state every N stale-ticks (the timer runs at 1 Hz, so
   /// this is also N seconds) to adapt the navigation power profile mid-session.
   static const int chargerRecheckTicks = 30;
@@ -73,6 +78,10 @@ abstract final class DisplayTuning {
   /// and hold-to-mute on the alarm splash), in milliseconds.  See constitution §5.8.
   static const int holdToClearMs = 3000;
   static const Duration holdToClear = Duration(milliseconds: holdToClearMs);
+
+  /// A MOB dropped from a fix older than this asks for a fresh fix and moves
+  /// the point to it; the MOB card shows the position's age until then (§5.4).
+  static const int mobStaleFixS = 10;
 }
 
 /// Nearby points of interest (cities, ports, amateur-radio references).

@@ -1,0 +1,408 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:get_storage/get_storage.dart';
+import 'package:qth_dashboard/screens/home_screen.dart';
+import 'package:qth_dashboard/services/activation_service.dart';
+import 'package:qth_dashboard/services/city_service.dart';
+import 'package:qth_dashboard/services/overlay_service.dart';
+import 'package:qth_dashboard/services/poi_service.dart';
+import 'package:qth_dashboard/services/waypoint_service.dart';
+import 'package:qth_dashboard/widgets/city_section.dart';
+import 'package:qth_dashboard/widgets/coords_section.dart';
+import 'package:qth_dashboard/widgets/heading_section.dart';
+import 'package:qth_dashboard/widgets/waypoint_sections.dart';
+
+// The dashboard screen itself (HomeScreen) with a fake geolocator and mocked
+// native channels: first-run states and their buttons, the compass → rebuild
+// contract (compass events rebuild the dial / readout / arrows, never the
+// dashboard), the 1 Hz tick, and the background keep-alive policy driven by
+// the lifecycle + the native screen on/off events.
+
+class _FakeGeo extends GeolocatorPlatform {
+  LocationPermission permission = LocationPermission.whileInUse;
+  LocationPermission afterRequest = LocationPermission.whileInUse;
+  bool services = true;
+  int requests = 0, appSettings = 0, locationSettings = 0, currentCalls = 0;
+  int streamListens = 0, streamCancels = 0;
+  final List<LocationSettings?> streamSettings = [];
+  StreamController<Position>? _ctl;
+
+  void emit(Position p) => _ctl?.add(p);
+  bool get streaming => _ctl != null && _ctl!.hasListener;
+
+  @override
+  Future<LocationPermission> checkPermission() async => permission;
+  @override
+  Future<LocationPermission> requestPermission() async {
+    requests++;
+    return permission = afterRequest;
+  }
+
+  @override
+  Future<bool> isLocationServiceEnabled() async => services;
+  @override
+  Future<bool> openAppSettings() async {
+    appSettings++;
+    return true;
+  }
+
+  @override
+  Future<bool> openLocationSettings() async {
+    locationSettings++;
+    return true;
+  }
+
+  @override
+  Future<Position> getCurrentPosition({LocationSettings? locationSettings}) {
+    currentCalls++;
+    return Completer<Position>().future; // never answers (GPS lost)
+  }
+
+  @override
+  Stream<Position> getPositionStream({LocationSettings? locationSettings}) {
+    streamSettings.add(locationSettings);
+    final c = StreamController<Position>.broadcast();
+    c.onListen = () => streamListens++;
+    c.onCancel = () {
+      streamCancels++;
+      if (identical(_ctl, c)) _ctl = null;
+    };
+    _ctl = c;
+    return c.stream;
+  }
+}
+
+Position _fix({double lat = 50.08, double lon = 19.94}) => Position(
+    latitude: lat,
+    longitude: lon,
+    timestamp: DateTime.now(),
+    accuracy: 5,
+    altitude: 250,
+    altitudeAccuracy: 3,
+    heading: 0,
+    headingAccuracy: 0,
+    speed: 0,
+    speedAccuracy: 0);
+
+/// Real Roboto (as in dashboard_glance_test) so text widths match the phone.
+Future<void> _loadRoboto() async {
+  var dir = File(Platform.resolvedExecutable).parent;
+  Directory? fonts;
+  for (var i = 0; i < 4 && fonts == null; i++) {
+    final d = Directory('${dir.path}/material_fonts');
+    if (d.existsSync()) fonts = d;
+    dir = dir.parent;
+  }
+  final root = Platform.environment['FLUTTER_ROOT'];
+  fonts ??= root == null ? null : Directory('$root/bin/cache/artifacts/material_fonts');
+  if (fonts == null || !fonts.existsSync()) fail('Roboto not found next to ${Platform.resolvedExecutable}');
+  final loader = FontLoader('Roboto');
+  for (final f in ['regular', 'medium', 'bold', 'black']) {
+    final bytes = File('${fonts.path}/roboto-$f.ttf').readAsBytesSync();
+    loader.addFont(Future.value(ByteData.view(bytes.buffer)));
+  }
+  await loader.load();
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+  final tmp = Directory.systemTemp.createTempSync('qth_home_test');
+  messenger.setMockMethodCallHandler(const MethodChannel('plugins.flutter.io/path_provider'), (_) async => tmp.path);
+
+  // Native channels (mocks are cleared after each test: installed per test,
+  // inside the test body so the event stream runs in the test's fake zone).
+  var interactive = true;
+  final overlayCalls = <String>[];
+  void mockChannels() {
+    messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/screen'), (c) async {
+      if (c.method == 'isInteractive') return interactive;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/geomagnetic'), (_) async => 0.0);
+    messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/anchor_alarm'), (c) async {
+      if (c.method == 'isCharging') return false;
+      return null;
+    });
+    messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/file_picker'), (_) async => null);
+    messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/overlay'), (c) async {
+      overlayCalls.add(c.method);
+      return c.method == 'show' ? true : null;
+    });
+  }
+
+  // Compass event channel: counts native listen / cancel, pushes headings.
+  var compassListens = 0, compassCancels = 0;
+  MockStreamHandlerEventSink? compassSink;
+  void mockCompass() => messenger.setMockStreamHandler(
+      const EventChannel('qth_helper/compass'),
+      MockStreamHandler.inline(onListen: (_, sink) {
+        compassListens++;
+        compassSink = sink;
+      }, onCancel: (_) {
+        compassCancels++;
+        compassSink = null;
+      }));
+  bool compassOn() => compassSink != null;
+
+  Future<void> screenEvent(bool on) async {
+    interactive = on;
+    await messenger.handlePlatformMessage(
+        'qth_helper/screen', const StandardMethodCodec().encodeMethodCall(MethodCall('screen', {'on': on})), (_) {});
+  }
+
+  late _FakeGeo geo;
+
+  setUpAll(() async {
+    await _loadRoboto();
+    await GetStorage.init();
+    WaypointService.instance.load();
+    await CityService.instance.load(); // the bundled large-city list (nearest POI)
+    PoiService.instance.init();
+    ActivationService.instance.init();
+  });
+
+  setUp(() {
+    compassSink = null;
+    geo = _FakeGeo();
+    GeolocatorPlatform.instance = geo;
+    interactive = true;
+    overlayCalls.clear();
+    GetStorage().write('overlay_enabled', false);
+    GetStorage().write('gps_on_lock', false);
+    GetStorage().write('heading_source_mode', 0); // MAG primary
+    WaypointService.instance
+      ..clearEmergency()
+      ..deactivate();
+  });
+
+  Future<void> pumpHome(WidgetTester t) async {
+    mockChannels();
+    mockCompass();
+    t.view.physicalSize = const Size(360, 728);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.reset);
+    await t.pumpWidget(const MaterialApp(home: HomeScreen()));
+    await t.pump();
+    await t.pump();
+  }
+
+  Future<void> disposeHome(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await t.pump(const Duration(seconds: 2));
+  }
+
+  group('first run: no dead end', () {
+    testWidgets('permission denied: says so, Open app settings + Retry, top icons stay', (t) async {
+      geo.permission = LocationPermission.denied;
+      geo.afterRequest = LocationPermission.denied;
+      await pumpHome(t);
+      expect(geo.requests, 1, reason: 'asked once at start');
+      expect(find.text('Location permission required'), findsOneWidget);
+      expect(find.byKey(const ValueKey('topWaypoints')), findsOneWidget);
+      expect(find.byKey(const ValueKey('topDayNight')), findsOneWidget);
+      // The Menu (waypoints, Map / Nearby / Bandplan): labelled, ≥ 48 dp.
+      expect(find.bySemanticsLabel('Menu'), findsOneWidget);
+      expect(t.getSize(find.byKey(const ValueKey('topWaypoints'))), const Size(48, 48));
+
+      await t.tap(find.byKey(const ValueKey('gpsOpenSettings')));
+      await t.pump();
+      expect(geo.appSettings, 1);
+
+      // Retry asks again; granted → waiting for a fix.
+      geo.afterRequest = LocationPermission.whileInUse;
+      await t.tap(find.byKey(const ValueKey('gpsRetry')));
+      await t.pump();
+      await t.pump();
+      expect(geo.requests, 2);
+      expect(find.text('Acquiring GPS…'), findsOneWidget);
+      expect(geo.streaming, isTrue);
+
+      // A tap on the hold-only day/night icon explains itself.
+      await t.tap(find.byKey(const ValueKey('topDayNight')));
+      await t.pump();
+      expect(find.textContaining('Hold to switch'), findsOneWidget);
+      await disposeHome(t);
+    });
+
+    testWidgets('a resume re-checks without asking again (no permission-dialog loop)', (t) async {
+      geo.permission = LocationPermission.denied;
+      geo.afterRequest = LocationPermission.denied;
+      await pumpHome(t);
+      expect(geo.requests, 1);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await t.pump();
+      expect(geo.requests, 1);
+      // Granted in the system settings meanwhile → the next resume picks it up.
+      geo.permission = LocationPermission.whileInUse;
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await t.pump();
+      expect(find.text('Acquiring GPS…'), findsOneWidget);
+      await disposeHome(t);
+    });
+
+    testWidgets('location services off: "Location is off" with Turn on', (t) async {
+      geo.services = false;
+      await pumpHome(t);
+      expect(find.text('Location is off'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('gpsTurnOn')));
+      await t.pump();
+      expect(geo.locationSettings, 1);
+      geo.services = true;
+      await t.tap(find.byKey(const ValueKey('gpsRetry')));
+      await t.pump();
+      await t.pump();
+      expect(find.text('Acquiring GPS…'), findsOneWidget);
+      await disposeHome(t);
+    });
+  });
+
+  group('compass and tick rebuild only what shows them', () {
+    testWidgets('compass events rebuild the dial / readout / arrows, never the dashboard', (t) async {
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      WaypointService.instance.addEmergency(50.07, 19.93);
+      await t.pump();
+      expect(find.byType(HeadingSection), findsOneWidget);
+      expect(compassOn(), isTrue);
+
+      final rebuilt = <Type>[];
+      debugOnRebuildDirtyWidget = (e, _) => rebuilt.add(e.widget.runtimeType);
+      addTearDown(() => debugOnRebuildDirtyWidget = null);
+
+      for (final h in [10.0, 40.0, 90.0]) {
+        compassSink!.success([h, 15.0, 0.0]);
+        await t.pump(const Duration(milliseconds: 150)); // past the 100 ms throttle
+      }
+      final shown = t.widget<Text>(find.byKey(const ValueKey('dashHeading'))).data;
+      expect(shown, '90°', reason: 'MAG primary readout follows the compass');
+      expect(find.byType(CitySection), findsOneWidget, reason: 'nearest city shown');
+      for (final type in [HomeScreen, HeadingSection, CoordsSection, MobSection, CitySection]) {
+        expect(rebuilt, isNot(contains(type)), reason: '$type must not rebuild on a compass event');
+      }
+      expect(rebuilt, contains(ValueListenableBuilder<double>));
+
+      // Sub-threshold jitter: nothing at all.
+      rebuilt.clear();
+      compassSink!.success([90.2, 15.0, 0.0]);
+      await t.pump(const Duration(milliseconds: 150));
+      expect(rebuilt, isEmpty);
+      await disposeHome(t);
+    });
+
+    testWidgets('the 1 Hz tick rebuilds the clock / stale rows, not the dashboard', (t) async {
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      final rebuilt = <Type>[];
+      debugOnRebuildDirtyWidget = (e, _) => rebuilt.add(e.widget.runtimeType);
+      addTearDown(() => debugOnRebuildDirtyWidget = null);
+      await t.pump(const Duration(seconds: 3));
+      expect(rebuilt, isNot(contains(HomeScreen)));
+      expect(rebuilt, isNot(contains(CoordsSection)));
+      expect(rebuilt, isNotEmpty, reason: 'the clock row did tick');
+      await disposeHome(t);
+    });
+  });
+
+  group('dashboard POI sheet', () {
+    testWidgets('ⓘ opens the details with "Navigate here", which sets the nav target', (t) async {
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      await t.pump();
+      expect(find.byType(CitySection), findsOneWidget);
+      final target = t.getRect(find.byKey(const ValueKey('poiInfoTarget')));
+      await t.tapAt(Offset(target.left + 3, target.top + 3));
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('dashNavigateHere')), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('dashNavigateHere')));
+      await t.pumpAndSettle();
+      final nav = WaypointService.instance.active;
+      expect(nav, isNotNull);
+      expect(find.byType(NavWaypointCard), findsOneWidget, reason: 'the dashboard shows the new target');
+      expect(find.textContaining('Navigating to'), findsOneWidget);
+      await disposeHome(t);
+    });
+  });
+
+  group('background keep-alive (§5.5 / §9)', () {
+    testWidgets('no consumer: compass, GPS and tick stop when paused', (t) async {
+      await pumpHome(t);
+      expect(compassOn(), isTrue);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      await t.pump();
+      expect(compassOn(), isFalse);
+      expect(geo.streaming, isFalse);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      expect(compassOn(), isTrue);
+      expect(geo.streaming, isTrue);
+      await disposeHome(t);
+    });
+
+    testWidgets('overlay only: runs while another app is in front, stops with the screen off', (t) async {
+      GetStorage().write('overlay_enabled', true);
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      await t.pump();
+      expect(OverlayController.instance.isShown, isTrue);
+      expect(compassOn(), isTrue, reason: 'overlay visible over another app');
+      expect(geo.streaming, isTrue);
+
+      final listensBefore = compassListens;
+      await screenEvent(false);
+      await t.pump();
+      expect(compassOn(), isFalse, reason: 'screen off: nothing visible');
+      expect(geo.streaming, isFalse);
+      final sentOff = overlayCalls.length;
+      await t.pump(const Duration(seconds: 3));
+      expect(overlayCalls.length, sentOff, reason: 'no overlay frames / pings with the screen off');
+
+      await screenEvent(true);
+      await t.pump();
+      expect(compassOn(), isTrue, reason: 'screen on again over the other app');
+      expect(compassListens, listensBefore + 1);
+      expect(geo.streaming, isTrue);
+
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await disposeHome(t);
+      expect(compassCancels, greaterThan(0));
+    });
+
+    testWidgets('GPS-on-lock: background GPS survives the screen off, compass does not run', (t) async {
+      GetStorage().write('gps_on_lock', true);
+      await pumpHome(t);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await screenEvent(false);
+      await t.pump();
+      expect(geo.streaming, isTrue);
+      expect(compassOn(), isFalse);
+      final last = geo.streamSettings.last as AndroidSettings;
+      expect(last.foregroundNotificationConfig, isNotNull);
+      expect(last.foregroundNotificationConfig!.enableWakeLock, isFalse,
+          reason: 'no untimed PARTIAL_WAKE_LOCK for background GPS');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await disposeHome(t);
+    });
+  });
+}
