@@ -206,6 +206,69 @@ class PlannerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// The shown categories (enum order).
+  Set<PoiCategory> get enabledSet => {for (final c in PoiCategory.values) if (_enabled.contains(c)) c};
+
+  /// Shows exactly [want] (of the available categories): one save, one
+  /// notification.
+  void setEnabledSet(Iterable<PoiCategory> want) {
+    final w = want.toSet().intersection(categories.toSet());
+    var changed = false;
+    for (final c in categories) {
+      final on = w.contains(c);
+      if (on == _enabled.contains(c)) continue;
+      changed = true;
+      if (on) {
+        _enable(c);
+      } else {
+        _enabled.remove(c);
+        _sources.remove(c);
+        data.unload(c);
+        if (_selectedPoi?.category == c) _selectedPoi = null;
+      }
+    }
+    if (!changed) return;
+    _store.write(enabledKey, [for (final e in PoiCategory.values) if (_enabled.contains(e)) e.id]);
+    notifyListeners();
+  }
+
+  // "Show only" (T + letter, Shift+digit) and "all programs" (0) remember
+  // the set from before, in memory only.
+  PoiCategory? _solo;
+  Set<PoiCategory>? _beforeSolo, _beforeAll;
+
+  /// Shows only [c]; the same again (still showing only [c]) brings back
+  /// the set from before the first "show only".
+  void solo(PoiCategory c) {
+    final cur = enabledSet;
+    final inSolo = _solo != null && cur.length == 1 && cur.first == _solo;
+    if (inSolo && _solo == c && _beforeSolo != null) {
+      final back = _beforeSolo!;
+      _solo = null;
+      _beforeSolo = null;
+      setEnabledSet(back);
+      return;
+    }
+    if (!inSolo) _beforeSolo = cur;
+    _solo = c;
+    setEnabledSet({c});
+  }
+
+  /// Every award program on (places and playgrounds as they are); again
+  /// (all still on): back to the set from before.
+  void toggleAllPrograms() {
+    final refs = {for (final c in categories) if (c.isReference) c};
+    final cur = enabledSet;
+    if (cur.containsAll(refs)) {
+      final back = _beforeAll;
+      _beforeAll = null;
+      if (back != null) setEnabledSet(back);
+      return;
+    }
+    _beforeAll = cur;
+    setEnabledSet({...cur, ...refs});
+  }
+
   void _enable(PoiCategory c) {
     _enabled.add(c);
     if (_sources.containsKey(c) || _loading.contains(c)) return;

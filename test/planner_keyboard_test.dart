@@ -142,14 +142,25 @@ void main() {
     final cmds = plannerCommands(FakeHost(layers: controller.categories));
     var keys = 0;
     for (final c in cmds) {
+      if (!c.inHelp) continue;
       for (final (i, k) in c.keys.indexed) {
         final f = find.byKey(ValueKey('help_${c.id}_$i'));
         expect(f, findsOneWidget, reason: '${c.id} $k');
         expect(find.descendant(of: f, matching: find.text(k.label)), findsOneWidget);
         keys++;
       }
+      for (final (i, q) in c.sequences.indexed) {
+        final f = find.byKey(ValueKey('help_${c.id}_s$i'));
+        expect(f, findsOneWidget, reason: '${c.id} $q');
+        expect(find.descendant(of: f, matching: find.text(q.map((k) => k.char).join(' '))), findsOneWidget);
+        keys++;
+      }
     }
-    expect(keys, greaterThan(25));
+    expect(keys, greaterThan(80));
+    // The screens' and dialogs' own keys are listed too.
+    expect(find.byKey(const ValueKey('help_bandplan_region_0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('help_picker_none_0')), findsOneWidget);
+    expect(find.byKey(const ValueKey('help_layer_sota_s0')), findsOneWidget);
     await press(tester, LogicalKeyboardKey.escape);
     await settle(tester);
     expect(find.byKey(const ValueKey('planner_help')), findsNothing);
@@ -322,40 +333,26 @@ void main() {
     expect(controller.isEnabled(PoiCategory.gma), isFalse);
   });
 
-  testWidgets('p picker: filter, Space toggles and stays, Enter toggles and closes, a / x all on / off, Esc',
+  testWidgets('p picker: list mode j k / Space / o / a / n, digits; / filters (Space, ↓, Enter back); letters shown; Esc',
       (tester) async {
     await open(tester);
     await type(tester, 'p');
     await settle(tester);
     final picker = find.byKey(const ValueKey('planner_program_picker'));
     expect(picker, findsOneWidget);
-    expect(find.descendant(of: picker, matching: find.text('${controller.categories.indexOf(PoiCategory.gma) + 1}')),
-        findsOneWidget);
+    final gma = controller.categories.indexOf(PoiCategory.gma);
+    // Each row shows its map keys: digit and t letter.
+    expect(tester.widget<Text>(find.byKey(const ValueKey('picker_keys_gma'))).data, '${gma + 1} g');
+    expect(tester.widget<Text>(find.byKey(const ValueKey('picker_keys_city_large'))).data, '1 um');
 
-    await tester.enterText(find.byKey(const ValueKey('picker_field')), 'gma');
-    await tester.pump();
-    await type(tester, ' ');
+    // List mode: letters are commands, not text.
+    await type(tester, 'n');
     await settle(tester);
-    expect(controller.isEnabled(PoiCategory.gma), isTrue);
-    expect(picker, findsOneWidget, reason: 'Space keeps it open');
-    // a / x are typed while filtering.
-    await type(tester, 'x');
-    await settle(tester);
-    expect(controller.isEnabled(PoiCategory.sota), isTrue);
-    await press(tester, LogicalKeyboardKey.enter);
-    await settle(tester);
-    expect(controller.isEnabled(PoiCategory.gma), isFalse);
-    expect(picker, findsNothing, reason: 'Enter closes');
-
-    await type(tester, 'p');
-    await settle(tester);
-    await type(tester, 'x');
-    await settle(tester);
-    expect(controller.categories.where(controller.isEnabled), isEmpty);
+    expect(controller.categories.where(controller.isEnabled), isEmpty, reason: 'n: all off');
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('picker_field'))).controller!.text, isEmpty);
     await type(tester, 'a');
     await settle(tester);
-    expect(controller.categories.every(controller.isEnabled), isTrue);
-    // j / k move (empty filter), Space toggles the selected one.
+    expect(controller.categories.every(controller.isEnabled), isTrue, reason: 'a: all on');
     await type(tester, 'j');
     await type(tester, ' ');
     await settle(tester);
@@ -364,10 +361,54 @@ void main() {
     await type(tester, ' ');
     await settle(tester);
     expect(controller.isEnabled(controller.categories[0]), isFalse);
+    await type(tester, 'G');
+    await type(tester, 'o');
+    await settle(tester);
+    expect(controller.categories.where(controller.isEnabled), [controller.categories.last], reason: 'o: only this');
+    await type(tester, '1');
+    await settle(tester);
+    expect(controller.isEnabled(controller.categories[0]), isTrue, reason: 'digits toggle like on the map');
+
+    // / → filter mode: typing filters, Space toggles the match, Enter back to the list.
+    await type(tester, '/');
+    await settle(tester);
+    final field = find.byKey(const ValueKey('picker_field'));
+    final editable = find.descendant(of: field, matching: find.byType(EditableText));
+    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
+    await tester.enterText(field, 'gma');
+    await tester.pump();
+    final before = controller.isEnabled(PoiCategory.gma);
+    await type(tester, ' ');
+    await settle(tester);
+    expect(controller.isEnabled(PoiCategory.gma), !before);
+    await type(tester, 'n'); // typed into the field, not "all off"
+    await settle(tester);
+    expect(controller.categories.where(controller.isEnabled), isNotEmpty);
+    await tester.enterText(field, 'gma');
+    await tester.pump();
+    await press(tester, LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isFalse, reason: 'Enter: back to the list');
+    expect(picker, findsOneWidget);
+    await type(tester, 'n');
+    await settle(tester);
+    expect(controller.isEnabled(PoiCategory.gma), isFalse, reason: 'n: the listed (filtered) ones off');
+    expect(controller.isEnabled(controller.categories[0]), isTrue, reason: 'unlisted ones untouched');
 
     controller.toggleDayMode();
     await settle(tester);
     expectPureRed(tester, picker);
+    // Enter closes from the list.
+    await press(tester, LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(picker, findsNothing);
+    await type(tester, 'p');
+    await settle(tester);
+    await type(tester, 'q');
+    await settle(tester);
+    expect(picker, findsNothing, reason: 'q closes');
+    await type(tester, 'p');
+    await settle(tester);
     await press(tester, LogicalKeyboardKey.escape);
     await settle(tester);
     expect(picker, findsNothing);

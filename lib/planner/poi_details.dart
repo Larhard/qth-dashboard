@@ -13,6 +13,7 @@ import '../settings/display_settings.dart';
 import '../theme/palette.dart';
 import '../utils/formatting.dart' show loadSpeedUnit;
 import '../widgets/city_detail_sheet.dart';
+import '../widgets/keyboard_nav.dart';
 import '../widgets/ref_detail_sheet.dart';
 
 /// Shows [hit] in a bottom sheet (max [maxWidth] wide on a desktop window).
@@ -107,7 +108,12 @@ class PlannerPoiDetails extends StatelessWidget {
             coordFormat: loadCoordFormat(),
             locatorType: loadLocatorType(),
             bottomInset: RefDetailSheet.floatingActionInset);
-    return Stack(
+    // Keyboard: a adds it as a waypoint; j k / Tab reach the sheet's buttons
+    // (the app shell); Esc / q close.
+    return DialogKeys(
+      autofocus: true,
+      keys: {const KeyChord.char('a'): onAddWaypoint},
+      child: Stack(
       children: [
         sheet,
         Positioned(
@@ -122,10 +128,11 @@ class PlannerPoiDetails extends StatelessWidget {
             ),
             onPressed: onAddWaypoint,
             icon: const Icon(Icons.add_location_alt_outlined, size: 18),
-            label: const Text('Add as waypoint'),
+            label: keyLabel('a', 'Add as waypoint', dayMode: dayMode),
           ),
         ),
       ],
+      ),
     );
   }
 }

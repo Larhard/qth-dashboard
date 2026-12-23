@@ -8,6 +8,8 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollCacheExtent;
+import 'package:flutter/services.dart' show KeyEvent, KeyRepeatEvent;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/poi_category.dart';
@@ -15,7 +17,23 @@ import '../refdata/program_guides.dart';
 import '../services/activation_service.dart';
 import '../services/program_guide_service.dart';
 import '../theme/palette.dart';
+import 'keyboard_nav.dart';
 import 'poi_widgets.dart' show PoiTag;
+
+/// The program list's keys (listed in the web planner's `?` help).
+const guideListKeyBindings = [
+  KeyBinding('move', 'Next / previous program', [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
+  KeyBinding('open', 'Open its guide', [KeyChord.enter, KeyChord.char('l'), KeyChord.right]),
+];
+
+/// A program guide's keys. h / l switch program only without a reference.
+const guideKeyBindings = [
+  KeyBinding('program', 'Previous / next program\'s guide', [KeyChord.char('h'), KeyChord.char('l'), KeyChord.left, KeyChord.right]),
+  KeyBinding('scroll', 'Scroll the guide', [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
+  KeyBinding('page', 'Half a page down / up', [KeyChord.ctrl('d'), KeyChord.ctrl('u'), KeyChord.pageDown, KeyChord.pageUp]),
+  KeyBinding('ends', 'Top / bottom', [KeyChord.home, KeyChord.end, KeyChord.char('G')]),
+  KeyBinding('role', 'Activator / chaser checklist', [KeyChord.char('a'), KeyChord.char('c')]),
+];
 
 /// Opens [category]'s guide; with [ref], its items can be ticked for it.
 Future<void> openProgramGuide(BuildContext context,
@@ -56,6 +74,10 @@ class ProgramGuideScreen extends StatefulWidget {
   /// Last logged activation of [ref] (default: [ActivationService]).
   final DateTime? Function()? lastActivation;
 
+  /// h / l: shows another program's guide (the web planner routes it);
+  /// default: replaces this screen. Not offered with a [ref].
+  final ValueChanged<PoiCategory>? onOpenProgram;
+
   const ProgramGuideScreen({
     super.key,
     required this.category,
@@ -63,6 +85,7 @@ class ProgramGuideScreen extends StatefulWidget {
     required this.dayMode,
     this.service,
     this.lastActivation,
+    this.onOpenProgram,
   });
 
   @override
@@ -75,6 +98,48 @@ class _ProgramGuideScreenState extends State<ProgramGuideScreen> {
   late Future<ProgramGuides> _future;
   GuideRole _role = GuideRole.activator;
   GuideTicks _ticks = GuideTicks.empty;
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    if (!isKeyPress(e) || textInputFocused()) return KeyEventResult.ignored;
+    final k = chordOf(e);
+    final b = bindingOf(guideKeyBindings, k);
+    if (b == null) return KeyEventResult.ignored;
+    if (e is KeyRepeatEvent && b.id != 'scroll' && b.id != 'page') return KeyEventResult.handled;
+    switch (b.id) {
+      case 'program':
+        if (_ref != null) return KeyEventResult.ignored;
+        _switchProgram(k == const KeyChord.char('h') || k == KeyChord.left ? -1 : 1);
+      case 'role':
+        setState(() => _role = k == const KeyChord.char('a') ? GuideRole.activator : GuideRole.chaser);
+      default:
+        scrollForKey(_scroll.hasClients ? _scroll.position : null, k, g: false);
+    }
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _switchProgram(int d) async {
+    final guides = await _future;
+    if (!mounted) return;
+    final list = [for (final g in guides.ordered) if (g.category case final c?) c];
+    final i = list.indexOf(widget.category);
+    if (list.isEmpty) return;
+    final next = list[((i < 0 ? 0 : i + d) % list.length + list.length) % list.length];
+    if (next == widget.category) return;
+    final open = widget.onOpenProgram;
+    if (open != null) {
+      open(next);
+    } else {
+      Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
+          builder: (_) => ProgramGuideScreen(category: next, dayMode: widget.dayMode, service: widget.service)));
+    }
+  }
 
   String? get _ref => widget.ref;
   bool get _tickable => _ref != null;
@@ -173,7 +238,11 @@ class _ProgramGuideScreenState extends State<ProgramGuideScreen> {
   Widget build(BuildContext context) {
     final p = _p;
     final c = widget.category;
-    return Scaffold(
+    return Focus(
+      autofocus: true,
+      skipTraversal: true,
+      onKeyEvent: _onKey,
+      child: Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
@@ -196,6 +265,7 @@ class _ProgramGuideScreenState extends State<ProgramGuideScreen> {
           return _body(g);
         },
       ),
+      ),
     );
   }
 
@@ -210,8 +280,12 @@ class _ProgramGuideScreenState extends State<ProgramGuideScreen> {
     final last = _tickable ? _lastActivation() : null;
     return ListView(
       key: const ValueKey('guideList'),
+      controller: _scroll,
       padding: EdgeInsets.fromLTRB(16, 4, 16, 32 + MediaQuery.paddingOf(context).bottom),
       children: [
+        KeyHintsBar(
+            '${_ref == null ? 'h l / ← → program · ' : ''}j k scroll · a / c activator / chaser · Tab controls · q close',
+            dayMode: widget.dayMode),
         Row(children: [
           PoiTag(c, dayMode: widget.dayMode, fontSize: 12),
           const SizedBox(width: 10),
@@ -466,10 +540,55 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
   ProgramGuideService get _svc => widget.service ?? ProgramGuideService.instance;
   late final Future<ProgramGuides> _future = _svc.load();
 
+  // Keyboard ([guideListKeyBindings]): one focus node per program row.
+  final _nodes = <PoiCategory, FocusNode>{};
+  List<PoiCategory> _shown = const [];
+
+  FocusNode _node(PoiCategory c) => _nodes.putIfAbsent(c, () => FocusNode(debugLabel: 'guide ${c.id}'));
+
+  @override
+  void dispose() {
+    for (final n in _nodes.values) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  void _openCategory(PoiCategory c) => widget.onOpen != null
+      ? widget.onOpen!(c)
+      : Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => ProgramGuideScreen(category: c, dayMode: widget.dayMode, service: widget.service)));
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    if (!isKeyPress(e) || textInputFocused() || _shown.isEmpty) return KeyEventResult.ignored;
+    final k = chordOf(e);
+    final b = bindingOf(guideListKeyBindings, k);
+    if (b == null) return KeyEventResult.ignored;
+    final at = _shown.indexWhere((c) => _nodes[c]?.hasPrimaryFocus ?? false);
+    if (b.id == 'move') {
+      final d = listMoveOf(k);
+      final i = at < 0 ? (d > 0 ? 0 : _shown.length - 1) : (at + d).clamp(0, _shown.length - 1);
+      final n = _node(_shown[i]);
+      n.requestFocus();
+      final ctx = n.context;
+      if (ctx != null) Scrollable.ensureVisible(ctx, alignment: 0.5);
+      return KeyEventResult.handled;
+    }
+    // open: Enter on a focused row activates it (Flutter's own key).
+    if (at < 0 || e is KeyRepeatEvent) return k == KeyChord.enter ? KeyEventResult.ignored : KeyEventResult.handled;
+    if (k == KeyChord.enter) return KeyEventResult.ignored;
+    _openCategory(_shown[at]);
+    return KeyEventResult.handled;
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(widget.dayMode);
-    return Scaffold(
+    return Focus(
+      autofocus: true,
+      skipTraversal: true,
+      onKeyEvent: _onKey,
+      child: Scaffold(
       backgroundColor: Colors.black,
       appBar: AppBar(
         backgroundColor: Colors.black,
@@ -487,9 +606,16 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
           final guides = snap.data;
           if (guides == null) return Center(child: CircularProgressIndicator(color: p.textDim));
           final list = guides.ordered;
+          _shown = [for (final g in list) if (g.category case final c?) c];
           return ListView(
+            // Every row built (about 20), so the keys can reach each one.
+            scrollCacheExtent: const ScrollCacheExtent.pixels(4000),
             padding: EdgeInsets.only(bottom: 24 + MediaQuery.paddingOf(context).bottom),
             children: [
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                child: KeyHintsBar('j k move · Enter / l open · q close', dayMode: widget.dayMode),
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
                 child: Text(
@@ -502,6 +628,7 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
                 if (g.category case final c?)
                   ListTile(
                     key: ValueKey('programGuide_${c.id}'),
+                    focusNode: _node(c),
                     leading: PoiTag(c, dayMode: widget.dayMode, fontSize: 11),
                     title: Text(c.label, style: TextStyle(color: p.textPrimary)),
                     subtitle: Text(g.summary,
@@ -509,15 +636,12 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(fontSize: 12, color: p.textDim, height: 1.3)),
                     trailing: Icon(Icons.chevron_right, color: p.textDim),
-                    onTap: () => widget.onOpen != null
-                        ? widget.onOpen!(c)
-                        : Navigator.of(context).push(MaterialPageRoute<void>(
-                            builder: (_) =>
-                                ProgramGuideScreen(category: c, dayMode: widget.dayMode, service: widget.service))),
+                    onTap: () => _openCategory(c),
                   ),
             ],
           );
         },
+      ),
       ),
     );
   }

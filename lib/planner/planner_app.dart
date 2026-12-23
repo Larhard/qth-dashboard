@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../map/basemap_layer.dart';
+import '../map/qth_map.dart' show QthMap;
 import '../map/tile_cache/tile_cache_backend.dart' show TileCacheAdmin;
 import '../models/poi_category.dart';
 import '../services/activation_zone_service.dart' show ActivationZoneService;
@@ -16,6 +17,7 @@ import '../services/pinned_zones_service.dart' show PinnedZones;
 import '../theme/material_theme.dart';
 import '../theme/palette.dart';
 import '../widgets/bandplan_screen.dart' show BandplanScreen;
+import '../widgets/keyboard_nav.dart';
 import '../widgets/program_guide_screen.dart' show ProgramGuideScreen, ProgramListScreen;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
@@ -120,7 +122,14 @@ class _PlannerAppState extends State<PlannerApp> {
                 dayMode: c.dayMode, onOpen: (cat) => _router.go(GuidesLocation(program: cat.id))),
           ),
           if (cat != null)
-            (key: ValueKey('planner_guide_${cat.id}'), child: ProgramGuideScreen(category: cat, dayMode: c.dayMode)),
+            (
+              key: ValueKey('planner_guide_${cat.id}'),
+              child: ProgramGuideScreen(
+                  category: cat,
+                  dayMode: c.dayMode,
+                  // h / l: the neighbour's guide in place of this one.
+                  onOpenProgram: (next) => _router.replace(GuidesLocation(program: next.id))),
+            ),
         ];
       case MapLocation() || PoiLocation() || SearchLocation() || UnknownLocation():
         return const [];
@@ -145,39 +154,95 @@ class _PlannerAppState extends State<PlannerApp> {
         routeInformationParser: const PlannerRouteParser(),
         // Above the Router (so every page's keys pass here), below the app's
         // default shortcuts (so Esc still dismisses dialogs).
-        builder: (context, child) => Focus(
-          canRequestFocus: false,
-          skipTraversal: true,
-          onKeyEvent: _onKey,
-          child: child ?? const SizedBox.shrink(),
+        builder: (context, child) => FocusRing(
+          color: Palette.of(c.dayMode).day ? Palette.of(c.dayMode).focus : Palette.of(c.dayMode).textPrimary,
+          child: Focus(
+            canRequestFocus: false,
+            skipTraversal: true,
+            onKeyEvent: _onKey,
+            child: child ?? const SizedBox.shrink(),
+          ),
         ),
       ),
     );
   }
 
-  /// The planner's shortcuts (planner_shortcuts.dart): only with a page in
-  /// front (dialogs, sheets, menus and the palette handle their own keys —
-  /// Esc closes them) and no text field focused (there Esc leaves the field).
+  /// The planner's keys, in layers (the deepest widget sees a key first:
+  /// screens, dialogs, the picker and the palette handle their own keys):
+  ///
+  /// - a dialog / sheet / menu in front: the generic keys (j k / arrows
+  ///   move between controls, Ctrl+D / PgDn scroll, q closes; Esc, Enter
+  ///   and Space are Flutter's own);
+  /// - a text field focused: only Esc (leaves the field);
+  /// - a page pushed over the router (licences, bandplan settings, a guide
+  ///   opened from POI details): Esc / q go back, the general commands
+  ///   (? : d b g) work, then the generic keys;
+  /// - the map page with a control focused (Tab): arrows / h j k l move
+  ///   between controls, Esc gives the keyboard back to the map, Enter /
+  ///   Space press the control; other keys are commands;
+  /// - else the command registry (planner_shortcuts.dart).
   KeyEventResult _onKey(FocusNode _, KeyEvent e) {
     final d = _keys.dispatcher;
     if (d == null || e is KeyUpEvent) return KeyEventResult.ignored;
+    final nav = _router.navigatorKey.currentState;
     Route<dynamic>? top;
-    _router.navigatorKey.currentState?.popUntil((r) {
+    nav?.popUntil((r) {
       top = r; // the topmost route (nothing is popped)
       return true;
     });
-    if (top is PopupRoute) return KeyEventResult.ignored;
+    final chord = chordOf(e);
+    final repeat = e is KeyRepeatEvent;
     final focus = FocusManager.instance.primaryFocus;
-    if (focus?.context?.findAncestorStateOfType<EditableTextState>() != null) {
+    void back() {
+      if (!repeat) nav?.maybePop();
+    }
+
+    if (top is PopupRoute) {
+      if (textInputFocused()) return KeyEventResult.ignored;
+      return genericNavKey(chord, within: focus?.context, close: back);
+    }
+    if (textInputFocused()) {
       if (e is KeyDownEvent && e.logicalKey == LogicalKeyboardKey.escape) {
-        focus!.unfocus();
+        focus!.unfocus(disposition: UnfocusDisposition.previouslyFocusedChild);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
+    if (top != null && top!.settings is! Page) {
+      if (chord == KeyChord.esc || chord == const KeyChord.char('q')) {
+        back();
+        return KeyEventResult.handled;
+      }
+      final r = d.handle(chord, KeyContext.screen, repeat: repeat);
+      if (r == KeyEventResult.handled) return r;
+      return genericNavKey(chord, within: focus?.context, close: back);
+    }
     final l = _router.location;
     final where = l is BandplanLocation || l is GuidesLocation ? KeyContext.screen : KeyContext.map;
-    return d.handle(chordOf(e), where, repeat: e is KeyRepeatEvent);
+    if (where == KeyContext.map && _onControl(focus) && chord != null) {
+      if (chord == KeyChord.esc) {
+        _keys.mapFocus?.requestFocus();
+        return KeyEventResult.handled;
+      }
+      if (chord == KeyChord.enter || chord == KeyChord.space) return KeyEventResult.ignored;
+      final v = chord.ctrl ? 0 : listMoveOf(chord);
+      if (v != 0) {
+        moveFocus(v);
+        return KeyEventResult.handled;
+      }
+      if (chord == KeyChord.left || chord == const KeyChord.char('h') || chord == KeyChord.right ||
+          chord == const KeyChord.char('l')) {
+        moveFocus(chord == KeyChord.left || chord == const KeyChord.char('h') ? -1 : 1, horizontal: true);
+        return KeyEventResult.handled;
+      }
+    }
+    return d.handle(chord, where, repeat: repeat);
+  }
+
+  /// A control of the map page has the keyboard (not the map, not a scope).
+  bool _onControl(FocusNode? f) {
+    if (f == null || f is FocusScopeNode || f.skipTraversal || identical(f, _keys.mapFocus)) return false;
+    return f.context?.findAncestorWidgetOfExactType<QthMap>() == null;
   }
 }
 

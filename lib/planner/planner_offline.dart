@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import '../config/tuning.dart';
 import '../models/web_offline_manifest.dart';
 import '../services/offline_bridge.dart';
+import '../widgets/keyboard_nav.dart';
 import '../theme/palette.dart';
 
 /// Planner storage key of the last chosen groups (re-ticked next time).
@@ -249,8 +250,9 @@ Future<void> showOfflineDialog(BuildContext context, {required OfflineController
       actions: {
         DismissIntent: CallbackAction<DismissIntent>(onInvoke: (_) => Navigator.of(ctx).maybePop()),
       },
-      // Focus inside the Actions, so Esc finds them (the route's own scope is above).
-      child: Focus(autofocus: true, child: OfflineDialog(controller: controller, dayMode: dayMode)),
+      // The dialog's keys (autofocused) sit inside the Actions, so Esc finds
+      // them (the route's own scope is above).
+      child: OfflineDialog(controller: controller, dayMode: dayMode),
     ),
   );
 }
@@ -355,13 +357,13 @@ class OfflineDialog extends StatelessWidget {
             TextButton(
               key: const ValueKey('offline_remove'),
               onPressed: () => _confirmRemove(context, p),
-              child: const Text('Remove offline data'),
+              child: keyLabel('x', 'Remove offline data', dayMode: dayMode),
             ),
           if (c.status.updateReady && !c.running)
             TextButton(
               key: const ValueKey('offline_reload'),
               onPressed: c.applyUpdate,
-              child: const Text('Reload'),
+              child: keyLabel('r', 'Reload', dayMode: dayMode),
             ),
           if (c.running)
             TextButton(key: const ValueKey('offline_cancel'), onPressed: c.cancel, child: const Text('Cancel'))
@@ -374,15 +376,27 @@ class OfflineDialog extends StatelessWidget {
             TextButton(
               key: const ValueKey('offline_start'),
               onPressed: c.canStart && !c.upToDate ? c.start : null,
-              child: Text(c.status.active ? 'Update offline data' : 'Download'),
+              child: keyLabel('d', c.status.active ? 'Update offline data' : 'Download', dayMode: dayMode),
             ),
         ];
+        final canStart = why == null && c.manifest != null && !c.running && c.canStart && !c.upToDate;
 
-        return AlertDialog(
-          scrollable: true,
-          title: const Text('Make available offline'),
-          content: SizedBox(width: 460, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: body)),
-          actions: actions,
+        // Keyboard: d download / update, x remove, r reload; j k / Tab move
+        // (check boxes: Space), Esc closes.
+        return DialogKeys(
+          autofocus: true,
+          keys: {
+            const KeyChord.char('d'): canStart ? c.start : null,
+            const KeyChord.char('x'):
+                why == null && (c.status.active || c.status.pending) && !c.running ? () => _confirmRemove(context, p) : null,
+            const KeyChord.char('r'): c.status.updateReady && !c.running ? c.applyUpdate : null,
+          },
+          child: AlertDialog(
+            scrollable: true,
+            title: const Text('Make available offline'),
+            content: SizedBox(width: 460, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: body)),
+            actions: actions,
+          ),
         );
       },
     );
@@ -395,7 +409,7 @@ class OfflineDialog extends StatelessWidget {
         title: const Text('Remove offline data?'),
         content: const Text('The planner will need a network again. Waypoints, activations and settings stay.'),
         actions: [
-          TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Keep')),
+          TextButton(autofocus: true, onPressed: () => Navigator.of(ctx).pop(false), child: const Text('Keep')),
           TextButton(
               key: const ValueKey('offline_remove_confirm'),
               onPressed: () => Navigator.of(ctx).pop(true),

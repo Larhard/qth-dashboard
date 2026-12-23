@@ -270,22 +270,37 @@ browser on Windows or Linux. It is a static site (see
 Press **`?`** (or the keyboard button in the toolbar) for the full list. Keys
 work when no text field has focus; **Esc** leaves a field. Obvious keys and
 vim keys both work. One registry (`lib/planner/planner_shortcuts.dart`)
-drives the keys, the `?` help, the palette and the tooltips.
+drives the keys, the `?` help (grouped, it lists the screens' and dialogs'
+keys too), the palette and the tooltips; a test checks that no key is bound
+twice. Everything works without a mouse: with a keyboard in use, the focused
+control has a ring and buttons show their key (`[d] Download`); on touch
+nothing changes.
 
 | Keys | Action |
 |---|---|
-| `?` | Keyboard shortcuts (help) |
-| `:` or `Ctrl+K` | Command palette: fuzzy search over every action, each program by name or id, `go to 49.5 20.1`, `zoom 12`; vim aliases `:q`, `:bandplan`, `:guides`, `:night`, `:sota`. Recently used commands come first. Inside: `↑ ↓` / `Ctrl+N Ctrl+P` / `Ctrl+J Ctrl+K` move, `Enter` runs, `Esc` closes |
-| `Esc` | Closes the topmost thing: dialog, sheet, menu, help, palette, POI details, screen (back through the address). On the plain map: cancels Add mode, else clears the search |
+| `?` | Keyboard shortcuts (help). Inside: `j k` / `↓ ↑` scroll, `Ctrl+D Ctrl+U` / `PgDn PgUp` half a page, `g G` / `Home End` top / bottom, `Esc` / `q` close |
+| `:` or `Ctrl+K` | Command palette: fuzzy search over every action, each program by name or id, `go to 49.5 20.1`, `zoom 12`; vim aliases `:q`, `:w` (save GPX), `:e` (open GPX), `:bandplan`, `:guides`, `:night`, `:sota` (toggle SOTA), `:only sota`. Recently used commands come first. Inside: `↑ ↓` / `Ctrl+N Ctrl+P` / `Ctrl+J Ctrl+K` move (the list scrolls with the selection), `Enter` runs, `Esc` closes |
+| `Esc` | Closes the topmost thing: dialog, sheet, menu, help, palette, POI details, screen (back through the address). On the plain map: cancels Add mode, else clears the search. A focused control: back to the map |
+| `q` | Closes a screen, dialog, sheet or menu (never on the plain map) |
 | `d` | Day / night (pure red) |
 | `b` / `g` | Bandplan / Program guides (again: close). Each gets its own address, so Back works |
 | `←↓↑→` or `h j k l` | Pan the map (smooth; hold to keep moving). With `Shift` (`H J K L`): a bigger step |
 | `+` `=` `i` / `-` `o` | Zoom in / out |
 | count + key | Repeat a move or zoom: `3j`, `2+` (the pending count shows in the corner) |
 | `1`–`9` | Toggle the first nine layers, in chip order (each chip shows its digit). A digit followed within 0.4 s by a move or zoom key is a count instead |
-| `p` | Program picker: type to filter, `j k` / `↑ ↓` move, `Space` toggles (stays open), `Enter` toggles and closes, `a` all on, `x` all off (`a` / `x` / `j` / `k` only while the filter is empty) |
-| `/` | Search box. After a search: `n` / `Shift+N` next / previous result (centred), `Enter` opens its details |
+| `t` + letter | Toggle any program by its letter: `t s` SOTA, `t p` POTA, `t w` WWFF, `t g` GMA, `t h` HEMA, `t i` IOTA, `t z` ZLOTA, `t l` LLOTA, `t b` BOTA, `t t` TOTA, `t c` WCA, `t m` MOTA, `t a` ARLHS, `t f` WLOTA, `t x` SBW, `t o` SIOTA, `t e` GIA, `t r` ports, `t k` playgrounds; places take two letters: `t u m` / `t u c` / `t u t` large / regional / local. The picker, the Programs sheet and the chip tooltips show each program's letters; the pending keys show in the corner (0.4 s) |
+| `T` + letter or `Shift+1`–`9` | Show only that program; the same again brings the previous set back (hopping between "only" keeps the set from before) |
+| `0` | All award programs on; again: back to your usual set |
+| `p` | Program picker. List mode: `j k` / `↓ ↑` move (the list scrolls), `g G` top / bottom, `Space` toggles, `o` only this, `a` / `n` all listed on / off, digits toggle, `Enter` / `Esc` / `q` close. `/` filters (type a name, `↓ ↑` / `Ctrl+N Ctrl+P` move, `Space` toggles, `Enter` / `Esc` back to the list) |
+| `/` | Search box (`↓ ↑` / `Ctrl+N Ctrl+P` pick a result in the list, `Enter` opens it). After a search: `n` / `Shift+N` next / previous result (centred), `Enter` opens its details |
+| `a` | Add mode: a cross marks the map centre, `Enter` places the waypoint there (or click the map); `a` again cancels |
+| `w` / `W` | Waypoint panel / its list with the keyboard: `j k` move, `Enter` fly to, `f` target, `r` rename, `e` coordinates, `x` / `Del` delete (asks), `J K` reorder, `Esc` back to the map |
+| `M` | The ⋮ menu (`j k` move, `Enter` picks) |
 | `m` | Go to my location (when "Use my location" is on; otherwise a hint). Turn it on / off from the ⋮ menu or the palette (`:gps`) |
+| `Tab` / `Shift+Tab` | Reach the toolbar, chips and panels; then arrows / `h j k l` move between controls, `Enter` / `Space` press, `Esc` back to the map |
+| Bandplan | `h l` / `← →` previous / next band (opens it), `Enter` / `Space` open / close, `j k` scroll, `Ctrl+D Ctrl+U` half a page, `Home` / `G` / `End` top / bottom, `r` next IARU region, `a` all bands, `/` or `f` the frequency field, `s` settings |
+| Program guides | List: `j k` move, `Enter` / `l` open. Guide: `h l` / `← →` previous / next program, `j k` scroll, `a` / `c` activator / chaser |
+| Dialogs and sheets | Open with the first sensible control focused; `j k` / arrows / `Tab` move, `Enter` / `Space` press, `Esc` / `q` close and the focus returns. Offline: `d` download, `x` remove, `r` reload. Map cache: `c` clear (asks; Cancel focused). POI details: `a` add as waypoint. Program chooser for a shared link: `1`–`9` |
 
 Browser and system keys (`Ctrl+L`, `Ctrl+T`, `Ctrl+W`, `Ctrl+R`, `F5`, Alt and
 Meta combinations) are never taken.

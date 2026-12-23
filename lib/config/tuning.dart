@@ -239,15 +239,6 @@ abstract final class PlannerTuning {
   /// guides / shortcuts buttons of S30).
   static const double showLabelMinWidth = 1240;
 
-  /// Search: at most this many results are listed.
-  static const int searchMaxResults = 30;
-
-  /// Zoom used when flying to a POI / coordinates found by search or picked
-  /// from the waypoint list.
-  static const double flyToZoom = 13;
-
-  /// A press that moves less than this (px) and lifts within [clickMaxMs] is a
-  /// click (add waypoint in "Add" mode / right-click), not a drag.
   /// Below this window width (px) the planner uses its phone layout: a short
   /// toolbar (GPX, bandplan, guides in the ⋮ menu), a "Programs (N on)" button
   /// instead of the category chips, a full-width search box and the
@@ -264,6 +255,15 @@ abstract final class PlannerTuning {
   /// height under the map.
   static const double compactPanelHeightFraction = 0.42;
 
+  /// Search: at most this many results are listed.
+  static const int searchMaxResults = 30;
+
+  /// Zoom used when flying to a POI / coordinates found by search or picked
+  /// from the waypoint list.
+  static const double flyToZoom = 13;
+
+  /// A press that moves less than this (px) and lifts within [clickMaxMs] is a
+  /// click (add waypoint in "Add" mode / right-click), not a drag.
   static const double clickSlopPx = 6;
   static const int clickMaxMs = 600;
 

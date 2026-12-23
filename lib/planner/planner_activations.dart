@@ -124,11 +124,13 @@ Future<void> importActivations(
       ),
       actions: [
         TextButton(
+            autofocus: r.isEmpty,
             onPressed: () => Navigator.pop(d, false),
             child: Text(r.isEmpty ? 'Close' : 'Cancel', style: TextStyle(color: p.textDim))),
         if (!r.isEmpty)
           TextButton(
               key: const ValueKey('planner_activation_import'),
+              autofocus: true, // the additive merge the user asked for
               onPressed: () => Navigator.pop(d, true),
               child: Text('Import', style: TextStyle(color: p.textPrimary))),
       ],

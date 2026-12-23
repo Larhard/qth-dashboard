@@ -12,6 +12,7 @@ import 'package:flutter/material.dart';
 
 import '../../config/tuning.dart';
 import '../../theme/palette.dart';
+import '../../widgets/keyboard_nav.dart';
 import 'platform_tile_cache.dart';
 import 'tile_cache_backend.dart';
 
@@ -123,6 +124,7 @@ class _TileCacheDialogState extends State<_TileCacheDialog> {
           content: Text(body, style: TextStyle(color: _pal.textSecondary)),
           actions: [
             TextButton(
+                autofocus: true,
                 onPressed: () => Navigator.pop(d, false), child: Text('Cancel', style: TextStyle(color: _pal.textDim))),
             TextButton(
                 onPressed: () => Navigator.pop(d, true), child: Text(action, style: TextStyle(color: _pal.textPrimary))),
@@ -172,7 +174,12 @@ class _TileCacheDialogState extends State<_TileCacheDialog> {
     final s = _s;
     final capMb = s == null ? null : s.capBytes ~/ (1000 * 1000);
     final small = TextStyle(fontSize: 12, color: _pal.textDim, height: 1.35);
-    return AlertDialog(
+    // Keyboard (hardware keyboard / web planner): j k / Tab move between the
+    // sizes, Enter / Space pick, c clears, Esc closes.
+    return DialogKeys(
+      autofocus: true,
+      keys: {const KeyChord.char('c'): _busy || s == null || s.totalBytes == 0 ? null : _clear},
+      child: AlertDialog(
       backgroundColor: _pal.sheetBg,
       scrollable: true,
       title: Text('Online map cache', style: TextStyle(color: _pal.textPrimary)),
@@ -218,13 +225,14 @@ class _TileCacheDialogState extends State<_TileCacheDialog> {
         TextButton(
           key: const ValueKey('tileCacheClear'),
           onPressed: _busy || s == null || s.totalBytes == 0 ? null : _clear,
-          child: Text('Clear cache', style: TextStyle(color: _pal.textSecondary)),
+          child: keyLabel('c', 'Clear cache', dayMode: widget.dayMode, style: TextStyle(color: _pal.textSecondary)),
         ),
         TextButton(
           onPressed: () => Navigator.pop(context, _s),
           child: Text('Close', style: TextStyle(color: _pal.textPrimary)),
         ),
       ],
+      ),
     );
   }
 }

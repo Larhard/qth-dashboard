@@ -3,13 +3,17 @@
 library;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show KeyDownEvent, KeyEvent, KeyRepeatEvent;
 
 import '../models/poi_category.dart';
 import '../models/waypoint.dart';
 import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart' show formatLat, formatLon, maidenhead;
+import '../widgets/keyboard_nav.dart';
 import 'planner_controller.dart';
+import 'planner_keys_ui.dart' show ProgramListKeys, programKeysText, revealRow;
 import 'planner_search.dart';
+import 'planner_shortcuts.dart' show programKeyLetters, waypointKeyBindings;
 
 // ── Category chips (multi-select) ───────────────────────────────────────────
 
@@ -30,7 +34,8 @@ class CategoryChips extends StatelessWidget {
           for (final (i, cat) in c.categories.indexed)
             Tooltip(
               message: '${c.isEmpty(cat) ? '${cat.label} — no data in this build' : cat.label}'
-                  '${i < 9 ? ' (${i + 1})' : ''}',
+                  '${i < 9 ? ' (${i + 1})' : ''}'
+                  '${programKeyLetters[cat] == null ? '' : ' · t ${programKeyLetters[cat]} toggles, T ${programKeyLetters[cat]} only'}',
               child: FilterChip(
                 key: ValueKey('chip_${cat.id}'),
                 selected: c.isEnabled(cat),
@@ -133,10 +138,52 @@ class ProgramsSheet extends StatefulWidget {
 class _ProgramsSheetState extends State<ProgramsSheet> {
   final _filter = TextEditingController();
 
+  // Keyboard (the `p` picker's keys, ProgramListKeys): nothing changes for
+  // touch — the selection and the letters show once a key is used.
+  final _scroll = ScrollController();
+  late final _list = FocusNode(debugLabel: 'programs sheet', skipTraversal: true, onKeyEvent: _onListKey);
+  late final _field = FocusNode(debugLabel: 'programs filter', onKeyEvent: _onFieldKey);
+  final _rowKeys = <PoiCategory, GlobalKey>{};
+  late final _keys = ProgramListKeys(
+    controller: widget.controller,
+    scroll: _scroll,
+    rowExtent: 52,
+    changed: () => setState(() {}),
+    close: () => Navigator.maybePop(context),
+    focusFilter: () {
+      if (widget.controller.categories.length > 8) _field.requestFocus();
+    },
+    focusList: _list.requestFocus,
+    reveal: _reveal,
+  );
+
   @override
   void dispose() {
     _filter.dispose();
+    _scroll.dispose();
+    _list.dispose();
+    _field.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _onListKey(FocusNode _, KeyEvent e) => _keys.onListKey(e, _shown(widget.controller));
+  KeyEventResult _onFieldKey(FocusNode _, KeyEvent e) => _keys.onFieldKey(e, _shown(widget.controller));
+
+  /// Rows differ in height (two-line labels): ensureVisible when built,
+  /// else an estimated jump first.
+  void _reveal(int i) {
+    final shown = _shown(widget.controller);
+    if (i >= shown.length) return;
+    void go() {
+      final ctx = _rowKeys[shown[i]]?.currentContext;
+      if (ctx != null) Scrollable.ensureVisible(ctx, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+      if (ctx != null) Scrollable.ensureVisible(ctx, alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtStart);
+    }
+
+    if (_rowKeys[shown[i]]?.currentContext == null) revealRow(_scroll, i, 52);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) go();
+    });
   }
 
   List<PoiCategory> _shown(PlannerController c) {
@@ -163,7 +210,10 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
         final p = Palette.of(c.dayMode);
         final shown = _shown(c);
         final inset = MediaQuery.viewInsetsOf(context).bottom; // on-screen keyboard
-        return Padding(
+        return Focus(
+          focusNode: _list,
+          autofocus: true,
+          child: Padding(
           padding: EdgeInsets.only(bottom: inset),
           child: Column(key: const ValueKey('planner_programs_sheet'), mainAxisSize: MainAxisSize.min, children: [
             Padding(
@@ -201,33 +251,43 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
                 child: TextField(
                   key: const ValueKey('programs_filter'),
                   controller: _filter,
+                  focusNode: _field,
                   style: TextStyle(color: p.textPrimary, fontSize: 14),
                   decoration: InputDecoration(
                     hintText: 'Filter — SOTA, parks, islands…',
                     prefixIcon: Icon(Icons.search, color: p.textDim, size: 20),
                   ),
-                  onChanged: (_) => setState(() {}),
+                  onChanged: (_) => setState(() => _keys.sel = 0),
                 ),
               ),
+            KeyHintsBar('j k move · Space toggle · o only · a all · n none · / filter · Enter / Esc close',
+                dayMode: c.dayMode),
             Divider(height: 1, color: p.divider),
             Flexible(
               child: ListView.builder(
+                controller: _scroll,
                 shrinkWrap: true,
                 itemCount: shown.length,
-                itemBuilder: (_, i) => _row(c, p, shown[i]),
+                itemBuilder: (_, i) =>
+                    _row(c, p, shown[i], selected: _keys.used && i == _keys.sel.clamp(0, shown.length - 1)),
               ),
             ),
           ]),
+          ),
         );
       },
     );
   }
 
-  Widget _row(PlannerController c, Palette p, PoiCategory cat) {
+  Widget _row(PlannerController c, Palette p, PoiCategory cat, {bool selected = false}) {
     final on = c.isEnabled(cat);
     final empty = c.isEmpty(cat);
-    return InkWell(
+    return Material(
+      key: _rowKeys.putIfAbsent(cat, GlobalKey.new),
+      color: selected ? p.rippleMuted.withValues(alpha: 0.22) : Colors.transparent,
+      child: InkWell(
       key: ValueKey('programs_row_${cat.id}'),
+      canRequestFocus: false, // the sheet's keys move the selection
       onTap: () => c.setEnabled(cat, !on),
       child: ConstrainedBox(
         constraints: const BoxConstraints(minHeight: 48),
@@ -256,9 +316,11 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
                   style: TextStyle(color: on ? p.textPrimary : p.textSecondary, fontSize: 13)),
             ),
             const SizedBox(width: 8),
+            KeyHint(programKeysText(c.categories, cat), dayMode: c.dayMode),
             Icon(on ? Icons.check_box : Icons.check_box_outline_blank, size: 22, color: on ? p.poi(cat) : p.textDim),
           ]),
         ),
+      ),
       ),
     );
   }
@@ -415,8 +477,31 @@ class PlannerSearchBox extends StatefulWidget {
 
 class PlannerSearchBoxState extends State<PlannerSearchBox> {
   final _text = TextEditingController();
-  final _focus = FocusNode(debugLabel: 'planner search');
+  late final _focus = FocusNode(debugLabel: 'planner search', onKeyEvent: _onFieldKey);
   final _scroll = ScrollController();
+
+  /// A result was selected with ↓ / ↑ in the box since the last edit: Enter
+  /// opens it instead of searching again.
+  bool _arrowSel = false;
+
+  /// ↓ / ↑ (Ctrl+N / Ctrl+P, Ctrl+J / Ctrl+K) in the box move through the
+  /// results; Enter then opens the selected one.
+  KeyEventResult _onFieldKey(FocusNode _, KeyEvent e) {
+    if (!isKeyPress(e)) return KeyEventResult.ignored;
+    final k = chordOf(e);
+    final d = listMoveOf(k, vim: false);
+    if (d != 0 && hasResults) {
+      step(d);
+      _arrowSel = true;
+      return KeyEventResult.handled;
+    }
+    if (k == KeyChord.enter && _arrowSel && hasSelection && e is KeyDownEvent) {
+      openSelected();
+      widget.onSubmitted?.call();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
   static const _rowHeight = 48.0;
 
   /// Shortest interval between two progress refreshes while searching.
@@ -618,7 +703,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                       ),
               ),
               textInputAction: TextInputAction.search,
-              onChanged: (_) => setState(() {}),
+              onChanged: (_) => setState(() => _arrowSel = false),
               onSubmitted: _submit,
             ),
           ),
@@ -717,6 +802,12 @@ class AddModeBanner extends StatelessWidget {
             child: Text(compact ? 'Tap the map to place a waypoint' : 'Click the map to place a waypoint',
                 style: TextStyle(color: p.textPrimary, fontSize: 13)),
           ),
+          if (!compact)
+            Padding(
+              padding: const EdgeInsets.only(left: 6),
+              child: Text('· Enter: at the centre (+)',
+                  key: const ValueKey('add_mode_enter_hint'), style: TextStyle(color: p.textDim, fontSize: 12)),
+            ),
           TextButton(
               style: compact ? TextButton.styleFrom(minimumSize: const Size(48, 48)) : null,
               onPressed: onCancel,
@@ -729,10 +820,52 @@ class AddModeBanner extends StatelessWidget {
 
 // ── Waypoint panel ───────────────────────────────────────────────────────────
 
-class WaypointPanel extends StatelessWidget {
+class WaypointPanel extends StatefulWidget {
   final PlannerController controller;
   final ValueChanged<Waypoint> onFlyTo;
   const WaypointPanel({super.key, required this.controller, required this.onFlyTo});
+
+  @override
+  State<WaypointPanel> createState() => WaypointPanelState();
+}
+
+class WaypointPanelState extends State<WaypointPanel> {
+  PlannerController get controller => widget.controller;
+  ValueChanged<Waypoint> get onFlyTo => widget.onFlyTo;
+
+  /// One focus node per waypoint (by id), so j / k and J / K keep the focus.
+  final _nodes = <String, FocusNode>{};
+
+  FocusNode _node(String id) => _nodes.putIfAbsent(id, () => FocusNode(debugLabel: 'waypoint $id'));
+
+  @override
+  void dispose() {
+    for (final n in _nodes.values) {
+      n.dispose();
+    }
+    super.dispose();
+  }
+
+  /// `W`: the keyboard to the selected waypoint (else the first); false
+  /// when the list is empty.
+  bool focusList() {
+    final wps = controller.waypoints;
+    if (wps.isEmpty) return false;
+    final id = controller.selectedWaypointId;
+    _focusAt(wps.indexWhere((w) => w.id == id).clamp(0, wps.length - 1));
+    return true;
+  }
+
+  void _focusAt(int i) {
+    final wps = controller.waypoints;
+    if (wps.isEmpty) return;
+    final n = _node(wps[i.clamp(0, wps.length - 1)].id);
+    n.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final ctx = n.context;
+      if (ctx != null && ctx.mounted) Scrollable.ensureVisible(ctx, alignment: 0.5);
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -786,6 +919,8 @@ class WaypointPanel extends StatelessWidget {
                   w: wps[i],
                   controller: c,
                   onFlyTo: onFlyTo,
+                  focusNode: _node(wps[i].id),
+                  onMoveFocus: (d) => _focusAt(i + d),
                 ),
               ),
       ),
@@ -808,8 +943,44 @@ class _WaypointTile extends StatelessWidget {
   final Waypoint w;
   final PlannerController controller;
   final ValueChanged<Waypoint> onFlyTo;
+  final FocusNode focusNode;
+  final ValueChanged<int> onMoveFocus;
   const _WaypointTile(
-      {super.key, required this.index, required this.w, required this.controller, required this.onFlyTo});
+      {super.key,
+      required this.index,
+      required this.w,
+      required this.controller,
+      required this.onFlyTo,
+      required this.focusNode,
+      required this.onMoveFocus});
+
+  /// [waypointKeyBindings] while this waypoint (or its buttons) has focus.
+  KeyEventResult _onKey(BuildContext context, KeyEvent e) {
+    if (!isKeyPress(e) || textInputFocused()) return KeyEventResult.ignored;
+    final k = chordOf(e);
+    final b = bindingOf(waypointKeyBindings, k);
+    if (b == null || b.id == 'fly' || b.id == 'leave') return KeyEventResult.ignored; // Flutter / the app shell
+    if (b.id == 'move') {
+      onMoveFocus(listMoveOf(k));
+      return KeyEventResult.handled;
+    }
+    if (e is KeyRepeatEvent) return KeyEventResult.handled;
+    final c = controller;
+    switch (b.id) {
+      case 'target':
+        c.toggleActive(w.id);
+      case 'rename':
+        _rename(context);
+      case 'coords':
+        _editCoords(context);
+      case 'delete':
+        _delete(context);
+      case 'down':
+        final to = index + (k == const KeyChord.char('J') ? 1 : -1);
+        if (to >= 0 && to < c.waypoints.length) c.reorder(index, to);
+    }
+    return KeyEventResult.handled;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -818,9 +989,15 @@ class _WaypointTile extends StatelessWidget {
     final selected = c.selectedWaypointId == w.id;
     final active = c.activeId == w.id;
     final nameColor = w.isEmergency ? p.emergency : (active ? p.nav : p.textPrimary);
-    return Material(
+    return Focus(
+      canRequestFocus: false,
+      skipTraversal: true,
+      onKeyEvent: (_, e) => _onKey(context, e),
+      child: Material(
       color: selected ? p.rippleMuted.withValues(alpha: 0.18) : Colors.transparent,
       child: InkWell(
+        key: ValueKey('wpt_tile_${w.id}'),
+        focusNode: focusNode,
         onTap: () {
           c.selectWaypoint(w.id);
           onFlyTo(w);
@@ -873,6 +1050,7 @@ class _WaypointTile extends StatelessWidget {
           ]),
         ),
       ),
+      ),
     );
   }
 
@@ -903,7 +1081,7 @@ class _WaypointTile extends StatelessWidget {
         title: const Text('Delete waypoint?'),
         content: Text('Remove "${w.name}"?'),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(autofocus: true, onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           TextButton(
             style: TextButton.styleFrom(foregroundColor: p.emergency),
             onPressed: () => Navigator.pop(ctx, true),

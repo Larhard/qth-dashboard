@@ -10,118 +10,125 @@
 ///   prefix ("3j", "2+"), `:` commands with vim aliases (`:q`, `:sota`).
 /// - Browser / OS combinations are never bound (Ctrl+L / T / W / R, F5,
 ///   anything with Alt or Meta); Ctrl+K only while the planner has focus.
+/// - Multi-key sequences (vim style): `t` + a program's letter toggles it,
+///   `T` + the letter shows only it ([programKeyLetters]).
+/// - Screens and dialogs document their own keys here too (doc-only entries
+///   from their [KeyBinding] tables), so `?` lists everything and the
+///   conflict test sees every key.
 library;
 
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart' show KeyEventResult;
+import 'package:flutter/widgets.dart' show FocusNode, KeyEventResult;
 
 import '../config/tuning.dart';
 import '../models/poi_category.dart';
 import '../refdata/poi_search.dart' show parseLatLon;
+import '../widgets/bandplan_screen.dart' show bandplanKeyBindings;
+import '../widgets/keyboard_nav.dart';
+import '../widgets/program_guide_screen.dart' show guideKeyBindings, guideListKeyBindings;
 
-// ── Keys ─────────────────────────────────────────────────────────────────────
+export '../widgets/keyboard_nav.dart' show KeyChord, KeyBinding, chordOf;
 
-/// One key (with modifiers) as the planner matches it.
-///
-/// Printable keys match by the character typed ([char]: "h", "H" = Shift+h,
-/// "?", "+"), so they work on any keyboard layout; the others by key
-/// ([key]: Esc, Enter, arrows, optionally with Shift). [ctrl]: Ctrl + a letter.
-@immutable
-class KeyChord {
-  final String? char;
-  final LogicalKeyboardKey? key;
-  final bool ctrl, shift;
-  const KeyChord.char(String this.char)
-      : key = null,
-        ctrl = false,
-        shift = false;
-  const KeyChord.ctrl(String letter)
-      : char = letter,
-        key = null,
-        ctrl = true,
-        shift = false;
-  const KeyChord.key(LogicalKeyboardKey this.key, {this.shift = false})
-      : char = null,
-        ctrl = false;
+// ── Program letters ──────────────────────────────────────────────────────────
 
-  static const esc = KeyChord.key(LogicalKeyboardKey.escape);
-  static const enter = KeyChord.key(LogicalKeyboardKey.enter);
-
-  /// A digit 1–9 / 0 typed (count prefix or layer toggle).
-  bool get isDigit => !ctrl && char != null && RegExp(r'^[0-9]$').hasMatch(char!);
-
-  /// As shown in help, the palette and tooltips: "h", "Shift+H", "?",
-  /// "Ctrl+K", "Esc", "←", "Shift+←".
-  String get label {
-    if (ctrl) return 'Ctrl+${char!.toUpperCase()}';
-    final c = char;
-    if (c != null) {
-      if (c == ' ') return 'Space';
-      if (RegExp(r'^[A-Z]$').hasMatch(c)) return 'Shift+$c';
-      return c;
-    }
-    final k = switch (key) {
-      LogicalKeyboardKey.escape => 'Esc',
-      LogicalKeyboardKey.enter => 'Enter',
-      LogicalKeyboardKey.arrowLeft => '←',
-      LogicalKeyboardKey.arrowRight => '→',
-      LogicalKeyboardKey.arrowUp => '↑',
-      LogicalKeyboardKey.arrowDown => '↓',
-      _ => key?.keyLabel ?? '?',
-    };
-    return shift ? 'Shift+$k' : k;
-  }
-
-  @override
-  bool operator ==(Object other) =>
-      other is KeyChord && other.char == char && other.key == key && other.ctrl == ctrl && other.shift == shift;
-  @override
-  int get hashCode => Object.hash(char, key, ctrl, shift);
-
-  @override
-  String toString() => label;
-}
-
-/// Keys matched by [KeyChord.key] (no character).
-final _namedKeys = {
-  LogicalKeyboardKey.escape,
-  LogicalKeyboardKey.enter,
-  LogicalKeyboardKey.numpadEnter,
-  LogicalKeyboardKey.arrowLeft,
-  LogicalKeyboardKey.arrowRight,
-  LogicalKeyboardKey.arrowUp,
-  LogicalKeyboardKey.arrowDown,
+/// The mnemonic letters after `t` (toggle) and `T` (show only): prefix-free,
+/// stable (never derived from the list order). Places share a `u` ("urban")
+/// prefix; everything else is one letter.
+const programKeyLetters = <PoiCategory, String>{
+  PoiCategory.sota: 's',
+  PoiCategory.pota: 'p',
+  PoiCategory.wwff: 'w',
+  PoiCategory.gma: 'g',
+  PoiCategory.hema: 'h',
+  PoiCategory.iota: 'i',
+  PoiCategory.zlota: 'z',
+  PoiCategory.llota: 'l', // lakes
+  PoiCategory.bota: 'b',
+  PoiCategory.tota: 't', // towers
+  PoiCategory.wca: 'c', // castles
+  PoiCategory.mota: 'm', // mills
+  PoiCategory.arlhs: 'a',
+  PoiCategory.wlota: 'f', // faro (lighthouse)
+  PoiCategory.sbw: 'x', // saXony
+  PoiCategory.siota: 'o', // silos
+  PoiCategory.gia: 'e', // gErman islands
+  PoiCategory.port: 'r', // harbouR
+  PoiCategory.playground: 'k', // kids
+  PoiCategory.cityLarge: 'um',
+  PoiCategory.cityRegional: 'uc',
+  PoiCategory.cityLocal: 'ut',
 };
 
-/// The chord of a key event; null for keys the planner never binds (Alt /
-/// Meta combinations, Ctrl + non-letters, function keys…). Modifiers default
-/// to the hardware keyboard's state.
-KeyChord? chordOf(KeyEvent e, {bool? ctrl, bool? alt, bool? meta, bool? shift}) {
-  final hk = HardwareKeyboard.instance;
-  ctrl ??= hk.isControlPressed;
-  alt ??= hk.isAltPressed;
-  meta ??= hk.isMetaPressed;
-  shift ??= hk.isShiftPressed;
-  if (alt || meta) return null; // browser / OS (and AltGr characters: text only)
-  final k = e.logicalKey;
-  if (ctrl) {
-    final l = k.keyLabel.toLowerCase();
-    return RegExp(r'^[a-z]$').hasMatch(l) ? KeyChord.ctrl(l) : null;
-  }
-  if (_namedKeys.contains(k)) {
-    return KeyChord.key(k == LogicalKeyboardKey.numpadEnter ? LogicalKeyboardKey.enter : k, shift: shift);
-  }
-  final ch = e.character;
-  if (ch == null || ch.runes.length != 1) return null;
-  final code = ch.runes.first;
-  if (code < 0x20 || code == 0x7f) return null;
-  // Some platforms report the unshifted letter with Shift held.
-  final c = shift && RegExp(r'^[a-z]$').hasMatch(ch) ? ch.toUpperCase() : ch;
-  return KeyChord.char(c);
+/// [c]'s letters as chords after [prefix] (`t` / `T`); empty when it has none.
+List<KeyChord> programSequence(String prefix, PoiCategory c) {
+  final l = programKeyLetters[c];
+  if (l == null) return const [];
+  return [KeyChord.char(prefix), for (final ch in l.split('')) KeyChord.char(ch)];
 }
+
+/// The programs matching [query] (fuzzy over tag, label, id and letters),
+/// best first; all of [cats] in their order for an empty query.
+List<PoiCategory> filterPrograms(List<PoiCategory> cats, String query) {
+  final q = query.trim().toLowerCase();
+  if (q.isEmpty) return cats;
+  final scored = <(PoiCategory, int)>[];
+  for (final cat in cats) {
+    int? best;
+    for (final t in [cat.label.toLowerCase(), cat.tag.toLowerCase(), cat.id]) {
+      final s = fuzzyScore(q, t);
+      if (s != null && (best == null || s > best)) best = s;
+    }
+    if (best != null) scored.add((cat, best));
+  }
+  scored.sort((a, b) => b.$2.compareTo(a.$2));
+  return [for (final s in scored) s.$1];
+}
+
+// ── Keys of the planner's dialogs (handled there, listed in help) ───────────
+
+/// The `?` help dialog (scrolls like every long view).
+const helpKeyBindings = [
+  ...scrollKeyBindings,
+  KeyBinding('close', 'Close the help', [KeyChord.esc, KeyChord.char('q')]),
+];
+
+/// The `:` palette.
+const paletteKeyBindings = [
+  KeyBinding('move', 'Move the selection (the list follows)',
+      [KeyChord.down, KeyChord.up, KeyChord.ctrl('n'), KeyChord.ctrl('p'), KeyChord.ctrl('j'), KeyChord.ctrl('k')]),
+  KeyBinding('run', 'Run the selected command', [KeyChord.enter]),
+  KeyBinding('close', 'Close the palette', [KeyChord.esc]),
+];
+
+/// The `p` program picker (and the phone's Programs sheet), list mode.
+/// `/` starts the filter: then letters are typed, ↑ ↓ / Ctrl+N Ctrl+P still
+/// move, Space still toggles, Enter / Esc go back to the list.
+const pickerKeyBindings = [
+  KeyBinding('move', 'Move', [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
+  KeyBinding('top', 'First / last program', [KeyChord.char('g'), KeyChord.char('G'), KeyChord.home, KeyChord.end]),
+  KeyBinding('toggle', 'Toggle the selected program', [KeyChord.space]),
+  KeyBinding('solo', 'Only the selected program', [KeyChord.char('o')]),
+  KeyBinding('all', 'All on (the listed ones)', [KeyChord.char('a')]),
+  KeyBinding('none', 'All off (the listed ones)', [KeyChord.char('n')]),
+  KeyBinding('filter', 'Filter: type a name (↑ ↓ move, Space toggles, Enter / Esc back to the list)',
+      [KeyChord.char('/')]),
+  KeyBinding('close', 'Close', [KeyChord.enter, KeyChord.esc, KeyChord.char('q')]),
+];
+
+/// A focused waypoint in the side panel.
+const waypointKeyBindings = [
+  KeyBinding('move', 'Next / previous waypoint', [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
+  KeyBinding('fly', 'Centre the map on it', [KeyChord.enter, KeyChord.space]),
+  KeyBinding('target', 'Navigation target on / off', [KeyChord.char('f')]),
+  KeyBinding('rename', 'Rename', [KeyChord.char('r')]),
+  KeyBinding('coords', 'Edit coordinates', [KeyChord.char('e')]),
+  KeyBinding('delete', 'Delete (asks first)', [KeyChord.char('x'), KeyChord.key(LogicalKeyboardKey.delete)]),
+  KeyBinding('down', 'Move it down / up the list', [KeyChord.char('J'), KeyChord.char('K')]),
+  KeyBinding('leave', 'Back to the map', [KeyChord.esc]),
+];
 
 // ── Registry ─────────────────────────────────────────────────────────────────
 
@@ -129,9 +136,11 @@ KeyChord? chordOf(KeyEvent e, {bool? ctrl, bool? alt, bool? meta, bool? shift}) 
 enum ShortcutGroup {
   general('General'),
   map('Map'),
-  screens('Screens'),
   programs('Programs'),
-  search('Search');
+  search('Search'),
+  waypoints('Waypoints'),
+  screens('Bandplan and program guides'),
+  lists('Help, palette, picker, dialogs');
 
   final String title;
   const ShortcutGroup(this.title);
@@ -145,10 +154,20 @@ enum ShortcutScope {
   /// The map page only.
   map,
 
-  /// Inside the command palette / the program picker (listed in help; the
-  /// dialogs handle these keys themselves).
+  /// The screens above the map only (bandplan, program guides).
+  screen,
+
+  /// Keys a screen / dialog handles itself (listed in help; doc-only
+  /// entries). [bandplan], [guides], [guideList] shadow the planner's
+  /// screen keys, so they must not reuse them (conflict test).
   palette,
   picker,
+  help,
+  dialog,
+  waypoint,
+  bandplan,
+  guides,
+  guideList,
 }
 
 /// What is in front when a key arrives (planner_app.dart decides).
@@ -165,8 +184,15 @@ class PlannerCommand {
   final ShortcutScope scope;
   final List<KeyChord> keys;
 
+  /// Multi-key bindings ("t s"): every chord in turn.
+  final List<List<KeyChord>> sequences;
+
   /// Help text for keys handled elsewhere (count prefix, picker keys).
   final String? keysNote;
+
+  /// Listed in the `?` help (false: palette / keys only, e.g. the 22 "show
+  /// only" commands, documented by one row).
+  final bool inHelp;
 
   /// Extra palette words (vim ex-style: "q", "sota", "night").
   final List<String> aliases;
@@ -189,7 +215,9 @@ class PlannerCommand {
     required this.group,
     this.scope = ShortcutScope.anywhere,
     this.keys = const [],
+    this.sequences = const [],
     this.keysNote,
+    this.inHelp = true,
     this.aliases = const [],
     this.countable = false,
     this.repeatable = false,
@@ -202,10 +230,18 @@ class PlannerCommand {
 
   /// Works in [c] (map: map + anywhere commands; screens: anywhere ones).
   bool worksIn(KeyContext c) =>
-      scope == ShortcutScope.anywhere || (scope == ShortcutScope.map && c == KeyContext.map);
+      scope == ShortcutScope.anywhere ||
+      (scope == ShortcutScope.map && c == KeyContext.map) ||
+      (scope == ShortcutScope.screen && c == KeyContext.screen);
 
-  /// "b" / "← / h" / [keysNote].
-  String get keysLabel => keys.isEmpty ? (keysNote ?? '') : keys.map((k) => k.label).join(' / ');
+  /// "b" / "← / h" / "2 / t s" / [keysNote].
+  String get keysLabel {
+    final all = [
+      for (final k in keys) k.label,
+      for (final s in sequences) s.map((k) => k.label).join(' '),
+    ];
+    return all.isEmpty ? (keysNote ?? '') : all.join(' / ');
+  }
 
   /// A tooltip / menu text with the first key: "Bandplan (b)".
   String tip([String? text]) => keys.isEmpty ? (text ?? label) : '${text ?? label} (${keys.first.label})';
@@ -256,18 +292,42 @@ abstract interface class PlannerCommandHost {
   bool get canLocate;
   void toggleMyLocation();
   void goToMyLocation();
+
+  /// `T` + letter / Shift+digit: shows only [c]; the same again restores the
+  /// set from before.
+  void soloLayer(PoiCategory c);
+
+  /// `0`: all award programs on, or back to the set from before.
+  void toggleAllPrograms();
+
+  /// Add mode (`a`); Enter then places a waypoint at the map centre.
+  bool get addMode;
+  void toggleAddMode();
+  void addAtCentre();
+
+  /// The ⋮ menu (`M`).
+  void openMenu();
+
+  /// The waypoint list gets the keyboard (`W`; opens the panel).
+  void focusWaypoints();
+
+  void openGpx();
+  void saveGpx();
+  void importActivationLog();
+  void exportActivationLog();
 }
 
-const _left = KeyChord.key(LogicalKeyboardKey.arrowLeft);
-const _right = KeyChord.key(LogicalKeyboardKey.arrowRight);
-const _up = KeyChord.key(LogicalKeyboardKey.arrowUp);
-const _down = KeyChord.key(LogicalKeyboardKey.arrowDown);
+const _left = KeyChord.left;
+const _right = KeyChord.right;
+const _up = KeyChord.up;
+const _down = KeyChord.down;
 
 /// Ids of the fixed commands (tooltips and tests look them up).
 abstract final class Cmd {
   static const help = 'help',
       palette = 'palette',
       close = 'close',
+      closeScreen = 'close_screen',
       night = 'night',
       bandplan = 'bandplan',
       guides = 'guides',
@@ -276,15 +336,30 @@ abstract final class Cmd {
       prev = 'search_prev',
       openResult = 'search_open',
       picker = 'programs',
+      allPrograms = 'all_programs',
       offline = 'offline',
       tileCache = 'tile_cache',
       waypoints = 'waypoints',
+      focusWaypoints = 'focus_waypoints',
+      addMode = 'add_mode',
+      menu = 'menu',
+      openGpx = 'open_gpx',
+      saveGpx = 'save_gpx',
+      importActivations = 'import_activations',
+      exportActivations = 'export_activations',
       licences = 'licences',
       myLocation = 'my_location',
       goToMyLocation = 'go_my_location';
 
   static String layer(PoiCategory c) => 'layer_${c.id}';
+  static String solo(PoiCategory c) => 'solo_${c.id}';
 }
+
+/// Doc-only help rows for a screen's / dialog's own key table.
+Iterable<PlannerCommand> _documented(
+        String prefix, List<KeyBinding> table, ShortcutGroup group, ShortcutScope scope) =>
+    table.map((b) => PlannerCommand(
+        id: '${prefix}_${b.id}', label: b.label, group: group, scope: scope, keys: b.keys, inPalette: false));
 
 /// Every command of the planner, in help order within each group.
 List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
@@ -324,12 +399,28 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         aliases: const ['q', 'quit', 'close', 'back'],
         run: (_, c) => h.escape(c)),
     PlannerCommand(
+        id: Cmd.closeScreen,
+        label: 'Close the bandplan / guide (back)',
+        group: ShortcutGroup.general,
+        scope: ShortcutScope.screen,
+        keys: const [KeyChord.char('q')],
+        inPalette: false,
+        run: (_, c) => h.escape(c)),
+    PlannerCommand(
         id: Cmd.night,
         label: 'Day / night mode',
         group: ShortcutGroup.general,
         keys: const [KeyChord.char('d')],
         aliases: const ['night', 'day', 'dark', 'red'],
         run: (_, __) => h.toggleNight()),
+    PlannerCommand(
+        id: Cmd.menu,
+        label: 'Menu (⋮)',
+        group: ShortcutGroup.general,
+        scope: ShortcutScope.map,
+        keys: const [KeyChord.char('M')],
+        aliases: const ['menu', 'more'],
+        run: (_, __) => h.openMenu()),
     PlannerCommand(
         id: Cmd.offline,
         label: 'Make available offline…',
@@ -345,18 +436,25 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         available: () => h.canTileCache,
         run: (_, __) => h.openTileCache()),
     PlannerCommand(
+        id: Cmd.importActivations,
+        label: 'Import activations (ADIF / backup)…',
+        group: ShortcutGroup.general,
+        scope: ShortcutScope.map,
+        aliases: const ['import', 'adif'],
+        run: (_, __) => h.importActivationLog()),
+    PlannerCommand(
+        id: Cmd.exportActivations,
+        label: 'Export activations…',
+        group: ShortcutGroup.general,
+        scope: ShortcutScope.map,
+        aliases: const ['export', 'backup'],
+        run: (_, __) => h.exportActivationLog()),
+    PlannerCommand(
         id: Cmd.licences,
         label: 'Licences & data credits',
         group: ShortcutGroup.general,
         aliases: const ['licences', 'licenses', 'credits'],
         run: (_, __) => h.showLicences()),
-    const PlannerCommand(
-        id: 'palette_keys',
-        label: 'In the palette: move, run, close',
-        group: ShortcutGroup.general,
-        scope: ShortcutScope.palette,
-        keysNote: '↑ ↓ / Ctrl+N Ctrl+P / Ctrl+J Ctrl+K · Enter · Esc',
-        inPalette: false),
     // Map
     pan('pan_left', 'Pan left', -s, 0, const [_left, KeyChord.char('h')]),
     pan('pan_down', 'Pan down', 0, s, const [_down, KeyChord.char('j')]),
@@ -397,13 +495,13 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         scope: ShortcutScope.map,
         keysNote: 'count + key',
         inPalette: false),
-    PlannerCommand(
-        id: Cmd.waypoints,
-        label: 'Show / hide the waypoint panel',
+    const PlannerCommand(
+        id: 'controls',
+        label: 'Reach the buttons, chips and lists (then arrows / h j k l move between them, Esc back to the map)',
         group: ShortcutGroup.map,
         scope: ShortcutScope.map,
-        aliases: const ['waypoints', 'panel'],
-        run: (_, __) => h.toggleWaypoints()),
+        keysNote: 'Tab · Shift+Tab',
+        inPalette: false),
     PlannerCommand(
         id: Cmd.goToMyLocation,
         label: 'Go to my location',
@@ -421,21 +519,6 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         aliases: const ['location', 'gps', 'geolocation'],
         available: () => h.canLocate,
         run: (_, __) => h.toggleMyLocation()),
-    // Screens
-    PlannerCommand(
-        id: Cmd.bandplan,
-        label: 'Bandplan',
-        group: ShortcutGroup.screens,
-        keys: const [KeyChord.char('b')],
-        aliases: const ['bandplan', 'bp', 'bands'],
-        run: (_, __) => h.toggleBandplan()),
-    PlannerCommand(
-        id: Cmd.guides,
-        label: 'Program guides',
-        group: ShortcutGroup.screens,
-        keys: const [KeyChord.char('g')],
-        aliases: const ['guides', 'guide', 'rules'],
-        run: (_, __) => h.toggleGuides()),
     // Programs
     PlannerCommand(
         id: Cmd.picker,
@@ -452,15 +535,36 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
           group: ShortcutGroup.programs,
           scope: ShortcutScope.map,
           keys: i < 9 ? [KeyChord.char('${i + 1}')] : const [],
+          sequences: [if (programSequence('t', cat) case final s when s.isNotEmpty) s],
           aliases: [cat.id, cat.tag.toLowerCase()],
           run: (_, __) => h.setLayer(cat, !h.isLayerOn(cat))),
     const PlannerCommand(
-        id: 'picker_keys',
-        label: 'In the picker: toggle (stay) · toggle and close · all on · all off · move',
+        id: 'solo_keys',
+        label: 'Show only that program (the same again: back to the set from before)',
         group: ShortcutGroup.programs,
-        scope: ShortcutScope.picker,
-        keysNote: 'Space · Enter · a · x · j k / ↑ ↓',
+        scope: ShortcutScope.map,
+        keysNote: 'Shift+1–9 · T + letter',
         inPalette: false),
+    for (final (i, cat) in layers.indexed)
+      PlannerCommand(
+          id: Cmd.solo(cat),
+          label: 'Show only ${cat.tag} (again: back)',
+          group: ShortcutGroup.programs,
+          scope: ShortcutScope.map,
+          keys: i < 9 ? [KeyChord.shiftDigit(i + 1)] : const [],
+          sequences: [if (programSequence('T', cat) case final s when s.isNotEmpty) s],
+          aliases: ['only ${cat.id}', 'only ${cat.tag.toLowerCase()}', 'solo ${cat.tag.toLowerCase()}'],
+          inHelp: false,
+          run: (_, __) => h.soloLayer(cat)),
+    PlannerCommand(
+        id: Cmd.allPrograms,
+        label: 'All award programs on / back to your set',
+        group: ShortcutGroup.programs,
+        scope: ShortcutScope.map,
+        keys: const [KeyChord.char('0')],
+        aliases: const ['all', 'allprograms'],
+        run: (_, __) => h.toggleAllPrograms()),
+    ..._documented('picker', pickerKeyBindings, ShortcutGroup.programs, ShortcutScope.picker),
     // Search
     PlannerCommand(
         id: Cmd.search,
@@ -472,7 +576,7 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         run: (_, __) => h.focusSearch()),
     PlannerCommand(
         id: Cmd.next,
-        label: 'Next result (centre it)',
+        label: 'Next result (centre it); ↓ / ↑ in the search box too',
         group: ShortcutGroup.search,
         scope: ShortcutScope.map,
         keys: const [KeyChord.char('n')],
@@ -492,20 +596,83 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         run: (n, _) => h.searchStep(-n)),
     PlannerCommand(
         id: Cmd.openResult,
-        label: 'Open the result\'s details',
+        label: 'Open the result\'s details (in Add mode: place a waypoint at the map centre)',
         group: ShortcutGroup.search,
         scope: ShortcutScope.map,
         keys: const [KeyChord.enter],
         inPalette: false,
-        available: () => h.hasSearchSelection,
-        run: (_, __) => h.openSearchSelection()),
+        available: () => h.addMode || h.hasSearchSelection,
+        run: (_, __) => h.addMode ? h.addAtCentre() : h.openSearchSelection()),
+    // Waypoints
+    PlannerCommand(
+        id: Cmd.waypoints,
+        label: 'Show / hide the waypoint panel',
+        group: ShortcutGroup.waypoints,
+        scope: ShortcutScope.map,
+        keys: const [KeyChord.char('w')],
+        aliases: const ['waypoints', 'panel'],
+        run: (_, __) => h.toggleWaypoints()),
+    PlannerCommand(
+        id: Cmd.focusWaypoints,
+        label: 'Go to the waypoint list',
+        group: ShortcutGroup.waypoints,
+        scope: ShortcutScope.map,
+        keys: const [KeyChord.char('W')],
+        aliases: const ['list'],
+        run: (_, __) => h.focusWaypoints()),
+    PlannerCommand(
+        id: Cmd.addMode,
+        label: 'Add mode on / off (Enter places a waypoint at the map centre)',
+        group: ShortcutGroup.waypoints,
+        scope: ShortcutScope.map,
+        keys: const [KeyChord.char('a')],
+        aliases: const ['add', 'addwaypoint'],
+        run: (_, __) => h.toggleAddMode()),
+    PlannerCommand(
+        id: Cmd.openGpx,
+        label: 'Open GPX (adds its waypoints)…',
+        group: ShortcutGroup.waypoints,
+        scope: ShortcutScope.map,
+        aliases: const ['gpx', 'open', 'e', 'edit'],
+        run: (_, __) => h.openGpx()),
+    PlannerCommand(
+        id: Cmd.saveGpx,
+        label: 'Save GPX (download)',
+        group: ShortcutGroup.waypoints,
+        scope: ShortcutScope.map,
+        aliases: const ['w', 'write', 'save'],
+        run: (_, __) => h.saveGpx()),
+    ..._documented('waypoint', waypointKeyBindings, ShortcutGroup.waypoints, ShortcutScope.waypoint),
+    // Screens
+    PlannerCommand(
+        id: Cmd.bandplan,
+        label: 'Bandplan',
+        group: ShortcutGroup.screens,
+        keys: const [KeyChord.char('b')],
+        aliases: const ['bandplan', 'bp', 'bands'],
+        run: (_, __) => h.toggleBandplan()),
+    PlannerCommand(
+        id: Cmd.guides,
+        label: 'Program guides',
+        group: ShortcutGroup.screens,
+        keys: const [KeyChord.char('g')],
+        aliases: const ['guides', 'guide', 'rules'],
+        run: (_, __) => h.toggleGuides()),
+    ..._documented('bandplan', bandplanKeyBindings, ShortcutGroup.screens, ShortcutScope.bandplan),
+    ..._documented('guidelist', guideListKeyBindings, ShortcutGroup.screens, ShortcutScope.guideList),
+    ..._documented('guide', guideKeyBindings, ShortcutGroup.screens, ShortcutScope.guides),
+    // Help, palette, dialogs
+    ..._documented('helpkeys', helpKeyBindings, ShortcutGroup.lists, ShortcutScope.help),
+    ..._documented('palettekeys', paletteKeyBindings, ShortcutGroup.lists, ShortcutScope.palette),
+    ..._documented('dialog', genericNavKeyBindings, ShortcutGroup.lists, ShortcutScope.dialog),
   ];
 }
 
 // ── Dispatcher ───────────────────────────────────────────────────────────────
 
 /// Turns keys into commands: the count prefix ("3j"), digit layer toggles,
-/// key repeat. One one-shot timer for a pending count (no periodic timer).
+/// multi-key sequences ("t s"), key repeat. One one-shot timer for a pending
+/// count or sequence (no periodic timer).
 class PlannerKeyDispatcher {
   PlannerKeyDispatcher(
       {required this.commands,
@@ -515,11 +682,36 @@ class PlannerKeyDispatcher {
   final List<PlannerCommand> commands;
   final Duration countTimeout, digitDelay;
 
-  /// The pending count ("3", "12") for the corner hint; null when none.
+  /// The pending count ("3", "12") or sequence ("t", "tu") for the corner
+  /// hint; null when none.
   final ValueNotifier<String?> pending = ValueNotifier(null);
 
   String _count = '';
+  List<KeyChord> _seq = const [];
   Timer? _timer;
+
+  static bool _startsWith(List<KeyChord> s, List<KeyChord> prefix) {
+    if (prefix.length > s.length) return false;
+    for (var i = 0; i < prefix.length; i++) {
+      if (s[i] != prefix[i]) return false;
+    }
+    return true;
+  }
+
+  /// The command whose sequence is exactly [s] in [context].
+  PlannerCommand? lookupSequence(List<KeyChord> s, KeyContext context) {
+    for (final c in commands) {
+      if (c.run == null || !c.worksIn(context)) continue;
+      for (final q in c.sequences) {
+        if (q.length == s.length && _startsWith(q, s)) return c;
+      }
+    }
+    return null;
+  }
+
+  /// [s] starts a longer sequence in [context].
+  bool isSequencePrefix(List<KeyChord> s, KeyContext context) => commands.any((c) =>
+      c.run != null && c.worksIn(context) && c.sequences.any((q) => q.length > s.length && _startsWith(q, s)));
 
   /// The command [chord] runs in [context] (available or not).
   PlannerCommand? lookup(KeyChord chord, KeyContext context) {
@@ -532,6 +724,20 @@ class PlannerKeyDispatcher {
   /// A key event in [context]; [repeat]: a key-repeat event.
   KeyEventResult handle(KeyChord? chord, KeyContext context, {bool repeat = false}) {
     if (chord == null) return KeyEventResult.ignored;
+    if (_seq.isNotEmpty) {
+      if (repeat) return KeyEventResult.handled;
+      final s = [..._seq, chord];
+      _clear();
+      if (chord == KeyChord.esc) return KeyEventResult.handled;
+      final cmd = lookupSequence(s, context);
+      if (cmd != null) {
+        if (cmd.isAvailable) cmd.run!(1, context);
+      } else if (isSequencePrefix(s, context)) {
+        _seq = s;
+        _armSequence();
+      }
+      return KeyEventResult.handled; // an unknown sequence is dropped (as in vim)
+    }
     if (context == KeyContext.map && chord.isDigit && (chord.char != '0' || _count.isNotEmpty)) {
       if (repeat) return KeyEventResult.handled;
       if (_count.length < 2) _count += chord.char!;
@@ -543,6 +749,12 @@ class PlannerKeyDispatcher {
       return KeyEventResult.handled;
     }
     final cmd = lookup(chord, context);
+    if (cmd == null && !repeat && isSequencePrefix([chord], context)) {
+      if (_count.isNotEmpty) _flush(); // "2" then "t": layer 2, then the sequence
+      _seq = [chord];
+      _armSequence();
+      return KeyEventResult.handled;
+    }
     if (cmd == null || !cmd.isAvailable) return KeyEventResult.ignored;
     if (repeat && !cmd.repeatable) return KeyEventResult.handled; // held "d" does not flicker
     var n = 1;
@@ -570,6 +782,12 @@ class PlannerKeyDispatcher {
     _timer = Timer(_count.length == 1 ? digitDelay : countTimeout, _flush);
   }
 
+  void _armSequence() {
+    _timer?.cancel();
+    pending.value = _seq.map((k) => k.char ?? k.label).join();
+    _timer = Timer(countTimeout, _clear);
+  }
+
   /// A lone digit toggles its layer; a longer count is dropped.
   void _flush() {
     final c = _count;
@@ -583,6 +801,7 @@ class PlannerKeyDispatcher {
     _timer?.cancel();
     _timer = null;
     _count = '';
+    _seq = const [];
     pending.value = null;
   }
 
@@ -728,4 +947,8 @@ class PaletteRecents {
 /// screen's dispatcher (set while the screen is alive).
 class PlannerKeys {
   PlannerKeyDispatcher? dispatcher;
+
+  /// The map's keyboard focus: while another control of the map page has
+  /// the keyboard (Tab), arrows / h j k l move between controls instead.
+  FocusNode? mapFocus;
 }

@@ -85,6 +85,29 @@ class FakeHost implements PlannerCommandHost {
   void toggleMyLocation() => calls.add('my_location');
   @override
   void goToMyLocation() => calls.add('go_my_location');
+  @override
+  void soloLayer(PoiCategory c) => calls.add('solo ${c.id}');
+  @override
+  void toggleAllPrograms() => calls.add('all');
+  bool adding = false;
+  @override
+  bool get addMode => adding;
+  @override
+  void toggleAddMode() => calls.add('add_mode');
+  @override
+  void addAtCentre() => calls.add('add_here');
+  @override
+  void openMenu() => calls.add('menu');
+  @override
+  void focusWaypoints() => calls.add('focus_waypoints');
+  @override
+  void openGpx() => calls.add('open_gpx');
+  @override
+  void saveGpx() => calls.add('save_gpx');
+  @override
+  void importActivationLog() => calls.add('import');
+  @override
+  void exportActivationLog() => calls.add('export');
 }
 
 KeyChord c(String ch) => KeyChord.char(ch);
@@ -113,6 +136,61 @@ void main() {
           }
         }
       }
+    });
+
+    test('every key table: no key twice within a scope (documented keys included)', () {
+      final byScope = <ShortcutScope, Map<KeyChord, String>>{};
+      for (final cmd in cmds) {
+        if (cmd.run != null) continue; // run commands: the test above
+        final seen = byScope.putIfAbsent(cmd.scope, () => {});
+        for (final k in cmd.keys) {
+          expect(seen[k], isNull, reason: '$k: ${seen[k]} and ${cmd.id} in ${cmd.scope.name}');
+          seen[k] = cmd.id;
+        }
+      }
+      expect(byScope.keys, containsAll([ShortcutScope.bandplan, ShortcutScope.guides, ShortcutScope.picker]));
+    });
+
+    test('screen keys (bandplan, guides) never hide a planner key that works on a screen', () {
+      final global = {
+        for (final cmd in cmds)
+          if (cmd.run != null && cmd.worksIn(KeyContext.screen)) ...cmd.keys,
+      };
+      for (final cmd in cmds) {
+        if (![ShortcutScope.bandplan, ShortcutScope.guides, ShortcutScope.guideList].contains(cmd.scope)) continue;
+        for (final k in cmd.keys) {
+          expect(global, isNot(contains(k)), reason: '${cmd.id}: $k is a planner key on screens');
+        }
+      }
+    });
+
+    test('program letters: unique, prefix-free, every category; t / T start no single-key command', () {
+      expect(programKeyLetters.keys.toSet(), PoiCategory.values.toSet(), reason: 'every category has letters');
+      final codes = programKeyLetters.values.toList();
+      expect(codes.toSet().length, codes.length);
+      for (final a in codes) {
+        for (final b in codes) {
+          if (a != b) expect(b.startsWith(a), isFalse, reason: '$a is a prefix of $b');
+        }
+      }
+      expect(programKeyLetters[PoiCategory.sota], 's');
+      expect(programKeyLetters[PoiCategory.pota], 'p');
+      expect(programKeyLetters[PoiCategory.wwff], 'w');
+      expect(programKeyLetters[PoiCategory.gma], 'g');
+      final all = FakeHost(layers: PoiCategory.values);
+      final every = PlannerKeyDispatcher(commands: plannerCommands(all));
+      addTearDown(every.dispose);
+      for (final first in ['t', 'T']) {
+        expect(every.lookup(c(first), KeyContext.map), isNull);
+      }
+      // Every sequence of the full registry is unique.
+      final seqs = <String>{};
+      for (final cmd in every.commands) {
+        for (final q in cmd.sequences) {
+          expect(seqs.add(q.map((k) => k.char).join()), isTrue, reason: '${cmd.id} $q');
+        }
+      }
+      expect(seqs, hasLength(2 * PoiCategory.values.length));
     });
 
     test('ids unique; every command has a group, a label and keys or a palette entry', () {
@@ -264,10 +342,73 @@ void main() {
       }
     });
 
-    test('digits do nothing on a screen; "0" alone is no count', () {
+    test('digits do nothing on a screen; "0" alone is no count: all programs / back', () {
       expect(d.handle(c('1'), KeyContext.screen), KeyEventResult.ignored);
-      expect(d.handle(c('0'), KeyContext.map), KeyEventResult.ignored);
+      expect(d.handle(c('0'), KeyContext.map), KeyEventResult.handled);
+      expect(host.calls, ['all']);
       expect(d.pending.value, isNull);
+    });
+
+    testWidgets('t + letter toggles, T + letter shows only; "u" waits for a second letter; Esc / timeout drop it',
+        (tester) async {
+      host = FakeHost(layers: [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.pota, PoiCategory.gma]);
+      d.dispose();
+      d = PlannerKeyDispatcher(commands: plannerCommands(host));
+      expect(d.handle(c('t'), KeyContext.map), KeyEventResult.handled);
+      expect(d.pending.value, 't');
+      d.handle(c('s'), KeyContext.map);
+      expect(host.calls, ['layer sota true']);
+      expect(d.pending.value, isNull);
+      d.handle(c('T'), KeyContext.map);
+      d.handle(c('g'), KeyContext.map);
+      expect(host.calls.last, 'solo gma');
+      // Two letters: places.
+      d.handle(c('t'), KeyContext.map);
+      d.handle(c('u'), KeyContext.map);
+      expect(d.pending.value, 'tu');
+      d.handle(c('m'), KeyContext.map);
+      expect(host.calls.last, 'layer city_large true');
+      // Unknown letter: dropped, nothing runs (not even the letter's own command).
+      final n = host.calls.length;
+      d.handle(c('t'), KeyContext.map);
+      d.handle(c('d'), KeyContext.map);
+      expect(host.calls.length, n, reason: '"t d" is no sequence; d does not toggle night');
+      d.handle(c('t'), KeyContext.map);
+      d.handle(KeyChord.esc, KeyContext.map);
+      expect(d.pending.value, isNull);
+      d.handle(c('t'), KeyContext.map);
+      await tester.pump(const Duration(milliseconds: PlannerTuning.keyCountTimeoutMs + 10));
+      expect(d.pending.value, isNull);
+      d.handle(c('s'), KeyContext.map);
+      expect(host.calls.length, n, reason: 'expired: s alone does nothing');
+      // A program without data has no sequence.
+      d.handle(c('t'), KeyContext.map);
+      d.handle(c('w'), KeyContext.map);
+      expect(host.calls.length, n, reason: 'WWFF is not among the layers');
+      // Sequences do not work on a screen.
+      expect(d.handle(c('t'), KeyContext.screen), KeyEventResult.ignored);
+    });
+
+    test('Shift+digit shows only that layer; a, w, W, M; Enter places a waypoint in add mode', () {
+      d.handle(KeyChord.shiftDigit(2), KeyContext.map);
+      expect(host.calls, ['solo sota']);
+      for (final k in ['a', 'w', 'W', 'M']) {
+        d.handle(c(k), KeyContext.map);
+      }
+      expect(host.calls.skip(1), ['add_mode', 'waypoints', 'focus_waypoints', 'menu']);
+      expect(d.handle(KeyChord.enter, KeyContext.map), KeyEventResult.ignored);
+      host.adding = true;
+      d.handle(KeyChord.enter, KeyContext.map);
+      expect(host.calls.last, 'add_here');
+      host.selection = true;
+      d.handle(KeyChord.enter, KeyContext.map);
+      expect(host.calls.last, 'add_here', reason: 'add mode wins');
+    });
+
+    test('q closes a screen; on the map it is no key', () {
+      expect(d.handle(c('q'), KeyContext.screen), KeyEventResult.handled);
+      expect(host.calls, ['esc screen']);
+      expect(d.handle(c('q'), KeyContext.map), KeyEventResult.ignored);
     });
 
     test('Esc passes the context (screen → back)', () {
@@ -298,6 +439,10 @@ void main() {
       expect(ids('night').first, Cmd.night);
       expect(ids('guides').first, Cmd.guides);
       expect(ids('bndpl').first, Cmd.bandplan, reason: 'fuzzy');
+      expect(labels(':sota').first, 'Toggle SOTA — Summits (SOTA)');
+      expect(ids('only sota').first, Cmd.solo(PoiCategory.sota));
+      expect(ids(':w').first, Cmd.saveGpx);
+      expect(ids(':e').first, Cmd.openGpx);
     });
 
     test('recently used first (empty query and among matches)', () {
@@ -330,9 +475,18 @@ void main() {
       expect(ids(''), isNot(contains('pan_left')));
     });
 
-    test('rows show their keys', () {
+    test('rows show their keys (sequences too)', () {
       final e = paletteEntries('bandplan', cmds, host: host, context: KeyContext.map).first;
       expect(e.keysLabel, 'b');
+      final sota = paletteEntries('sota', cmds, host: host, context: KeyContext.map).first;
+      expect(sota.keysLabel, '2 / t s');
+    });
+
+    test('filterPrograms: fuzzy, best first; all in order when empty', () {
+      final cats = [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.pota, PoiCategory.siota];
+      expect(filterPrograms(cats, ''), cats);
+      expect(filterPrograms(cats, 'pota').first, PoiCategory.pota);
+      expect(filterPrograms(cats, 'xyz'), isEmpty);
     });
 
     test('recents: most recent first, deduplicated, capped, written back', () {

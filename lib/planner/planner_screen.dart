@@ -46,6 +46,7 @@ import '../widgets/activation_filter_chip.dart'
     show RatingFilterChip, ratingFilterIcon, ratingFilterMenuItems, ratingFilterTooltip;
 import '../widgets/pinned_zones_ui.dart';
 import '../widgets/bandplan_screen.dart' show openBandplan;
+import '../widgets/keyboard_nav.dart';
 import '../widgets/program_guide_screen.dart' show openProgramList;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
@@ -138,6 +139,10 @@ class _PlannerScreenState extends State<PlannerScreen>
   static const paletteRecentKey = 'planner_palette_recent';
 
   PlannerCommand _cmd(String id) => _commands.firstWhere((c) => c.id == id);
+
+  /// The ⋮ menu (`M` opens it) and the waypoint panel (`W` focuses it).
+  final _menuKey = GlobalKey<PopupMenuButtonState<_More>>();
+  final _panelKey = GlobalKey<WaypointPanelState>();
 
   /// Keyboard pans / zooms: one animation, retargeted by each press.
   /// Created on the first key move.
@@ -283,7 +288,10 @@ class _PlannerScreenState extends State<PlannerScreen>
     _pins.addListener(_onPins);
     _pins.ensureLoaded(); // the planner may look park boundaries up online
     final keys = widget.keys;
-    if (keys != null) keys.dispatcher = _keys;
+    if (keys != null) {
+      keys.dispatcher = _keys;
+      keys.mapFocus = _mapFocus;
+    }
     _myLoc.addListener(_onMyLoc);
     _myLoc.init(); // resumes only if it was on and the browser would not prompt
   }
@@ -300,6 +308,7 @@ class _PlannerScreenState extends State<PlannerScreen>
   @override
   void dispose() {
     if (identical(widget.keys?.dispatcher, _keys)) widget.keys!.dispatcher = null;
+    if (identical(widget.keys?.mapFocus, _mapFocus)) widget.keys!.mapFocus = null;
     _keys.dispose();
     _camAnimC?.dispose();
     _mapFocus.dispose();
@@ -404,19 +413,32 @@ class _PlannerScreenState extends State<PlannerScreen>
   /// The same code in several programs (e.g. GMA and HEMA): which one.
   Future<PoiHit?> _chooseProgram(String ref, List<PoiHit> hits) {
     final p = Palette.of(c.dayMode);
+    // Keyboard: the first one focused, j k / arrows move, Enter picks, or
+    // its digit picks at once.
     return showDialog<PoiHit>(
       context: context,
-      builder: (ctx) => SimpleDialog(
-        key: const ValueKey('poi_program_chooser'),
-        title: Text('$ref is in ${hits.length} programs', style: TextStyle(color: p.textPrimary, fontSize: 18)),
-        children: [
-          for (final h in hits)
-            SimpleDialogOption(
-              key: ValueKey('poi_program_${h.category.id}'),
-              onPressed: () => Navigator.pop(ctx, h),
-              child: Text('${h.category.label} — ${h.label}', style: TextStyle(color: p.textPrimary)),
-            ),
-        ],
+      builder: (ctx) => DialogKeys(
+        keys: {
+          for (final (i, h) in hits.indexed)
+            if (i < 9) KeyChord.char('${i + 1}'): () => Navigator.pop(ctx, h),
+        },
+        child: SimpleDialog(
+          key: const ValueKey('poi_program_chooser'),
+          title: Text('$ref is in ${hits.length} programs', style: TextStyle(color: p.textPrimary, fontSize: 18)),
+          children: [
+            for (final (i, h) in hits.indexed)
+              InkWell(
+                key: ValueKey('poi_program_${h.category.id}'),
+                autofocus: i == 0,
+                onTap: () => Navigator.pop(ctx, h),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 24),
+                  child: keyLabel(i < 9 ? '${i + 1}' : '', '${h.category.label} — ${h.label}',
+                      dayMode: c.dayMode, style: TextStyle(color: p.textPrimary)),
+                ),
+              ),
+          ],
+        ),
       ),
     );
   }
@@ -930,6 +952,50 @@ class _PlannerScreenState extends State<PlannerScreen>
   @override
   void goToMyLocation() => _goToMyLocation();
 
+  @override
+  void soloLayer(PoiCategory cat) => c.solo(cat);
+
+  @override
+  void toggleAllPrograms() => c.toggleAllPrograms();
+
+  @override
+  bool get addMode => c.addMode;
+
+  @override
+  void toggleAddMode() => c.setAddMode(!c.addMode);
+
+  @override
+  void addAtCentre() {
+    final cam = _camera;
+    if (cam != null) _addAt(_camTo ?? cam.center);
+  }
+
+  @override
+  void openMenu() => _menuKey.currentState?.showButtonMenu();
+
+  @override
+  void focusWaypoints() {
+    _openPanel();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      if (!(_panelKey.currentState?.focusList() ?? false)) {
+        _snack('No waypoints yet — press a, then Enter, to add one at the map centre');
+      }
+    });
+  }
+
+  @override
+  void openGpx() => _openGpx();
+
+  @override
+  void saveGpx() => _saveGpx();
+
+  @override
+  void importActivationLog() => _onMore(_More.importActivations);
+
+  @override
+  void exportActivationLog() => _onMore(_More.exportActivations);
+
   // ── Build ─────────────────────────────────────────────────────────────────
 
   @override
@@ -982,7 +1048,7 @@ class _PlannerScreenState extends State<PlannerScreen>
     final short = !compact && size.height < PlannerTuning.shortMaxHeight;
     final panelOpen = _panelOpen ?? width >= PlannerTuning.panelAutoCollapseWidth;
 
-    final panel = WaypointPanel(controller: c, onFlyTo: (w) => _flyTo(w.lat, w.lon));
+    final panel = WaypointPanel(key: _panelKey, controller: c, onFlyTo: (w) => _flyTo(w.lat, w.lon));
     final Widget body;
     if (compact && size.height >= size.width) {
       // Portrait phone: the list under the map.
@@ -1121,6 +1187,7 @@ class _PlannerScreenState extends State<PlannerScreen>
       );
 
   Widget _moreMenu({required bool compact}) => _MoreMenu(
+      menuKey: _menuKey,
       dayMode: c.dayMode,
       onSelected: _onMore,
       offline: _offline != null,
@@ -1131,6 +1198,8 @@ class _PlannerScreenState extends State<PlannerScreen>
             _More.programGuides => _cmd(Cmd.guides).keys.first.label,
             _More.bandplan => _cmd(Cmd.bandplan).keys.first.label,
             _More.shortcuts => _cmd(Cmd.help).keys.first.label,
+            _More.openGpx => ':e',
+            _More.saveGpx => ':w',
             _ => null,
           });
 
@@ -1285,6 +1354,14 @@ class _PlannerScreenState extends State<PlannerScreen>
                     .tip(_myLoc.isOn ? 'Go to my location' : 'Go to my location (turns location on)'),
                 onPressed: () => _goToMyLocation(turnOn: true)),
           ),
+        // Add mode by keyboard: Enter places the waypoint at this cross.
+        if (c.addMode && !compact)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: Center(
+                  child: Icon(Icons.add, key: const ValueKey('planner_add_crosshair'), size: 28, color: p.nav)),
+            ),
+          ),
         if (c.addMode)
           compact
               ? Positioned(
@@ -1400,7 +1477,11 @@ class _MoreMenu extends StatelessWidget {
       this.tileCache = false,
       this.myLocation,
       this.keyOf,
-      this.compact = false});
+      this.compact = false,
+      this.menuKey});
+
+  /// Lets `M` open the menu.
+  final GlobalKey<PopupMenuButtonState<_More>>? menuKey;
 
   bool _offers(_More m) => switch (m) {
         _More.offline => offline,
@@ -1412,8 +1493,10 @@ class _MoreMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(dayMode);
-    return PopupMenuButton<_More>(
+    return KeyedSubtree(
       key: const ValueKey('planner_more_menu'),
+      child: PopupMenuButton<_More>(
+      key: menuKey,
       tooltip: 'Program guides, bandplan, activations import / export, shortcuts, licences',
       icon: Icon(Icons.more_vert, color: p.textSecondary),
       onSelected: onSelected,
@@ -1435,6 +1518,7 @@ class _MoreMenu extends StatelessWidget {
               ]),
             ),
       ],
+      ),
     );
   }
 
