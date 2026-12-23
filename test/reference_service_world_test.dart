@@ -23,14 +23,19 @@ class _FakeStorage implements RefStorage {
   final mergedWith = <List<String>>[];
 
   @override
-  Future<(RefTable, Int32List?)> loadMerged(Uint8List? bundled, List<String> packIds, {bool playground = false}) async {
-    mergedWith.add(packIds);
-    return (RefTable.fromBytes(concatRefFiles([if (bundled != null) bundled])), null);
+  Future<bool> hasBundledCopy(String id, String stamp) async => false;
+
+  @override
+  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds,
+      {bool playground = false}) async {
+    if (packIds.isNotEmpty) mergedWith.add(packIds); // bundled-only loads come here too
+    final bytes = bundled == null ? null : await bundled.bytes();
+    return (RefTable.fromBytes(concatRefFiles([if (bytes != null) bytes])), null);
   }
 
   @override
   Future<List<PlaygroundNearHit>> scanPlaygroundsNear(
-          Uint8List? bundled, List<String> packIds, double lat, double lon, double radiusM) async =>
+          BundledAsset? bundled, List<String> packIds, double lat, double lon, double radiusM) async =>
       const [];
   @override
   Future<void> deletePack(String packId) async => deleted.add(packId);

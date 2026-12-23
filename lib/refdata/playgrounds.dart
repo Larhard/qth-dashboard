@@ -605,7 +605,9 @@ List<PlaygroundNearHit> playgroundHitsNear(RefTable table, double lat, double lo
 /// one streaming pass, no table / grid is built and only the hits are
 /// decoded. For a one-off question in a background isolate (a program POI's
 /// "Playgrounds within X m" when the playground table isn't in memory), so the
-/// 18 MB table is never kept just for a detail sheet. Nearest first; the same
+/// 34 MB world table is never kept just for a detail sheet; the phone hands
+/// it only the cells around the point (`refdata/cell_file.dart`), and any
+/// chunks of whole lines work. Nearest first; the same
 /// rows (including duplicates across files) as [playgroundHitsNear] on the
 /// merged table.
 List<PlaygroundNearHit> scanPlaygroundsNear(List<Uint8List> files, double lat, double lon, double radiusM) {

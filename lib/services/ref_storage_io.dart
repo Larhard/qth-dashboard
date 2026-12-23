@@ -8,11 +8,17 @@ import 'package:flutter/foundation.dart' show compute;
 import 'package:path_provider/path_provider.dart';
 
 import '../models/ham_ref.dart';
+import '../refdata/cell_file.dart';
 import '../refdata/playgrounds.dart';
 import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
+import 'bundled_asset.dart';
 
-/// Directory holding downloaded `<id>.tsv` files.
+export 'bundled_asset.dart';
+
+/// Directory holding downloaded `<id>.tsv` files, POI packs (`packs/`) and
+/// the extracted cell-sorted copies of bundled tables (`bundled/<id>.qcel`,
+/// see `refdata/cell_file.dart`).
 class RefStorage {
   final String _path;
   RefStorage._(this._path);
@@ -51,19 +57,78 @@ class RefStorage {
 
   String _packPath(String packId) => '$_path/packs/${packFileStem(packId)}.tsv';
 
-  /// [bundled] (may be null) merged with the installed packs [packIds] into
-  /// one table, read and indexed in ONE background isolate. Missing pack files
-  /// are skipped. With [playground], the restricted rows are computed in the
-  /// same isolate (see `restrictedPlaygroundRows`).
-  Future<(RefTable, Int32List?)> loadMerged(Uint8List? bundled, List<String> packIds, {bool playground = false}) =>
-      compute(_mergedTable, (bundled, [for (final id in packIds) _packPath(id)], playground));
+  String _copyPath(String id) => '$_path/bundled/$id.qcel';
+  String _packCellPath(String packId) => '$_path/packs/${packFileStem(packId)}.qcel';
 
-  /// Playgrounds within [radiusM] of a point, scanned straight from [bundled]
-  /// and the pack files in a background isolate — nothing is kept in memory
-  /// (see `scanPlaygroundsNear`).
+  /// Whether the extracted copy of bundled table [id] exists and was built
+  /// from [stamp] (reads only its header).
+  Future<bool> hasBundledCopy(String id, String stamp) async {
+    try {
+      final raf = await File(_copyPath(id)).open();
+      try {
+        final total = cellIndexLength(await raf.read(cellHeaderPrefix));
+        final length = await raf.length();
+        if (total == null || total > length) return false;
+        await raf.setPosition(0);
+        final idx = CellIndex.parse(await raf.read(total));
+        return idx != null && idx.stamp == stamp && idx.dataOffset + idx.dataLength == length;
+      } finally {
+        await raf.close();
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// The table of bundled asset [bundled] merged with the installed packs
+  /// [packIds] (either may be absent), read and indexed in ONE background
+  /// isolate. The bundled table comes from its extracted copy when that is
+  /// current — the asset bytes never pass through the UI isolate then; the
+  /// first time (or after an app / data update) the asset is read once and
+  /// the copy written by the worker. Missing pack files are skipped. With
+  /// [playground], the restricted rows are computed in the same isolate (see
+  /// `restrictedPlaygroundRows`).
+  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds, {bool playground = false}) =>
+      _withBundled(
+          bundled,
+          (src) => compute(_mergedTable, (
+                src,
+                [for (final id in packIds) _packPath(id)],
+                playground,
+              )));
+
+  /// Playgrounds within [radiusM] of a point from the bundled table and the
+  /// pack files, in a background isolate — nothing is kept in memory (see
+  /// `scanPlaygroundsNear`). Each file is read through its cell-sorted copy,
+  /// so only the 1° cells around the point are read and parsed; a missing or
+  /// stale copy is built once (bundled: from the asset; packs: from the file).
   Future<List<PlaygroundNearHit>> scanPlaygroundsNear(
-          Uint8List? bundled, List<String> packIds, double lat, double lon, double radiusM) =>
-      compute(_scanNear, (bundled, [for (final id in packIds) _packPath(id)], lat, lon, radiusM));
+          BundledAsset? bundled, List<String> packIds, double lat, double lon, double radiusM) =>
+      _withBundled(
+          bundled,
+          (src) => compute(_scanNear, (
+                src,
+                [for (final id in packIds) (_packPath(id), _packCellPath(id))],
+                lat,
+                lon,
+                radiusM,
+              )));
+
+  /// Runs [run] with the worker's view of [bundled]: its current extracted
+  /// copy (no bytes), else — or when the copy turns out unusable — the asset
+  /// bytes, from which the worker (re)writes the copy.
+  Future<T> _withBundled<T>(BundledAsset? bundled, Future<T> Function(_BundledSrc? src) run) async {
+    if (bundled == null) return run(null);
+    final path = _copyPath(bundled.id);
+    if (await hasBundledCopy(bundled.id, bundled.stamp)) {
+      try {
+        return await run((path: path, stamp: bundled.stamp, bytes: null));
+      } catch (_) {
+        // Copy deleted or damaged since the check: rebuild from the asset.
+      }
+    }
+    return run((path: path, stamp: bundled.stamp, bytes: await bundled.bytes()));
+  }
 
   /// Installs the downloaded (already checksum-verified) pack file at
   /// [sourcePath] — gzip or plain — as pack [packId] of [categoryId]: it is
@@ -97,17 +162,104 @@ class RefStorage {
   }
 
   Future<void> deletePack(String packId) async {
+    for (final p in [_packPath(packId), _packCellPath(packId)]) {
+      try {
+        final f = File(p);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+  }
+}
+
+/// What a worker gets for a bundled table: where its extracted copy lives,
+/// the stamp it must carry, and the asset bytes when it must be (re)built.
+typedef _BundledSrc = ({String path, String stamp, Uint8List? bytes});
+
+/// The header of the QCEL file open in [raf] (whose first bytes are
+/// [prefix]), checked against the file's [length]; null if unusable.
+CellIndex? _readIndex(Uint8List prefix, RandomAccessFile raf, int length) {
+  final total = cellIndexLength(prefix);
+  if (total == null || total > length) return null;
+  raf.setPositionSync(0);
+  final idx = CellIndex.parse(raf.readSync(total));
+  if (idx == null || idx.dataOffset + idx.dataLength != length) return null;
+  return idx;
+}
+
+/// Writes [bytes] to [path] atomically (unique temp file + rename). Errors
+/// (e.g. a full disk) are ignored: the caller still has the data.
+void _writeCopy(String path, Uint8List bytes) {
+  final tmp = File('$path.${DateTime.now().microsecondsSinceEpoch}.part');
+  try {
+    tmp.parent.createSync(recursive: true);
+    tmp.writeAsBytesSync(bytes, flush: true);
+    tmp.renameSync(path);
+  } catch (_) {
     try {
-      final f = File(_packPath(packId));
-      if (await f.exists()) await f.delete();
+      if (tmp.existsSync()) tmp.deleteSync();
     } catch (_) {}
   }
 }
 
-/// Isolate entry: bundled bytes + pack files → one table (+ restricted rows
+/// The data section (a normalized file) of the bundled table [src]: from its
+/// copy, or built from the bytes (and the copy written). Throws when the
+/// copy is unusable and no bytes were given.
+Uint8List _bundledData(_BundledSrc src) {
+  final bytes = src.bytes;
+  if (bytes == null) {
+    final data = cellFileData(File(src.path).readAsBytesSync(), src.stamp);
+    if (data == null) throw StateError('stale copy ${src.path}');
+    return data;
+  }
+  final built = buildCellFile(bytes, src.stamp);
+  _writeCopy(src.path, built);
+  return cellFileData(built, src.stamp)!;
+}
+
+/// Byte chunks (whole lines) of the QCEL copy at [path] that can hold rows
+/// in the box around ([lat], [lon]) of [radiusM]. A missing / stale copy is
+/// built from [source] first (and written); [source] may throw.
+List<Uint8List> _nearChunks(String path, String stamp, Uint8List Function() source, double lat, double lon,
+    double radiusM) {
+  // A slightly larger box than scanPlaygroundsNear's: these chunks only need
+  // to contain every candidate; the scan applies the exact tests.
+  final dLat = radiusM / 110574.0 * 1.000001 + 1e-9;
+  final dLon = boxHalfWidthLonDeg(lat, radiusM) * 1.000001 + 1e-9;
+  final f = File(path);
+  if (f.existsSync()) {
+    RandomAccessFile? raf;
+    try {
+      raf = f.openSync();
+      final idx = _readIndex(raf.readSync(cellHeaderPrefix), raf, raf.lengthSync());
+      if (idx != null && idx.stamp == stamp) {
+        return [
+          for (final (s, e) in idx.rangesForBox(lat - dLat, lat + dLat, lon, dLon))
+            (raf..setPositionSync(idx.dataOffset + s)).readSync(e - s),
+        ];
+      }
+    } catch (_) {
+      // Unreadable copy: rebuilt below.
+    } finally {
+      raf?.closeSync();
+    }
+  }
+  final built = buildCellFile(source(), stamp);
+  _writeCopy(path, built);
+  final idx = CellIndex.parse(built)!;
+  return [
+    for (final (s, e) in idx.rangesForBox(lat - dLat, lat + dLat, lon, dLon))
+      Uint8List.sublistView(built, idx.dataOffset + s, idx.dataOffset + e),
+  ];
+}
+
+/// Stamp of a pack file's cell copy: its size and modification time (a
+/// reinstalled pack is renamed into place, so both change).
+String _packStamp(FileStat st) => 'pack:${st.size}:${st.modified.microsecondsSinceEpoch}';
+
+/// Isolate entry: bundled table + pack files → one table (+ restricted rows
 /// for playgrounds).
-(RefTable, Int32List?) _mergedTable((Uint8List?, List<String>, bool) a) {
-  final bytes = _readMerged(a.$1, a.$2);
+(RefTable, Int32List?) _mergedTable((_BundledSrc?, List<String>, bool) a) {
+  final bytes = _readMerged(a.$1 == null ? null : _bundledData(a.$1!), a.$2);
   if (!a.$3) return (RefTable.fromBytes(bytes), null);
   final d = playgroundTableFromBytes(bytes);
   return (d.table, d.restricted);
@@ -155,14 +307,21 @@ Uint8List _readMerged(Uint8List? bundled, List<String> packPaths) {
   return Uint8List.sublistView(out, 0, at);
 }
 
-/// Isolate entry: playgrounds near a point, straight from the files.
-List<PlaygroundNearHit> _scanNear((Uint8List?, List<String>, double, double, double) a) {
-  final files = <Uint8List>[
-    if (a.$1 != null) a.$1!,
-    for (final p in a.$2)
-      if (File(p).existsSync()) File(p).readAsBytesSync(),
+/// Isolate entry: playgrounds near a point, from the cell copies of the
+/// bundled table and the packs (only the cells around the point are read).
+List<PlaygroundNearHit> _scanNear((_BundledSrc?, List<(String, String)>, double, double, double) a) {
+  final (src, packs, lat, lon, radiusM) = a;
+  final chunks = <Uint8List>[
+    if (src != null)
+      ..._nearChunks(src.path, src.stamp, () => src.bytes ?? (throw StateError('stale copy ${src.path}')), lat, lon,
+          radiusM),
   ];
-  return scanPlaygroundsNear(files, a.$3, a.$4, a.$5);
+  for (final (tsv, cell) in packs) {
+    final f = File(tsv);
+    if (!f.existsSync()) continue;
+    chunks.addAll(_nearChunks(cell, _packStamp(f.statSync()), f.readAsBytesSync, lat, lon, radiusM));
+  }
+  return scanPlaygroundsNear(chunks, lat, lon, radiusM);
 }
 
 /// Isolate entry: decompress + validate + write `<dest>.part`. Returns the

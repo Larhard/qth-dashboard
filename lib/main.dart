@@ -22,7 +22,7 @@ void main() async {
   await PlaygroundOnline.initStorage(); // online playground lookups: own container
   await AppInfo.load(); // version from pubspec via package metadata
   WaypointService.instance.load();
-  await CityService.instance.load();
+  await CityService.instance.load(); // large list only (background isolate); others load lazily
   await ReferenceService.instance.init(); // bundled + downloaded reference lists
   PoiService.instance.init(); // enabled categories, current cycle position
   ActivationService.instance.init(); // activation dates + list / map filter

@@ -209,13 +209,14 @@ class PlaygroundDetailSheet extends StatelessWidget {
 /// line (no playground data, or playgrounds switched off).
 typedef PlaygroundsNearQuery = Future<List<PlaygroundNearHit>?> Function(double lat, double lon, double radiusM);
 
-/// Default [PlaygroundsNearQuery] (P2-1: a program sheet never loads the 18 MB
-/// playground table):
+/// Default [PlaygroundsNearQuery] (P2-1: a program sheet never loads the 34 MB
+/// world playground table):
 ///  * the table is in memory (map layer / dashboard) → a grid query on it;
 ///  * web planner → only that (the table is never fetched for a sheet);
-///  * phone, playgrounds enabled in Settings → a streaming scan of the files
-///    in a background isolate that returns only the hits (nothing is loaded
-///    into, or unloaded from, [ReferenceService]);
+///  * phone, playgrounds enabled in Settings → a background isolate reads
+///    only the 1° cells around the point from the cell-sorted copies of the
+///    files and returns only the hits (nothing is loaded into, or unloaded
+///    from, [ReferenceService]);
 ///  * playgrounds switched off → no line, no work.
 Future<List<PlaygroundNearHit>?> defaultPlaygroundsNear(double lat, double lon, double radiusM) async {
   final rs = ReferenceService.instance;

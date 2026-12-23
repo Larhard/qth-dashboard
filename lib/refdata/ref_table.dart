@@ -369,13 +369,33 @@ class RefTable {
 
   static int _key(int latBin, int lonBin) => (latBin + 90) * 1000 + (lonBin + 180);
 
-  /// Lower bound (km) on the distance from a point in the centre cell to any cell
-  /// of ring [ring]+1 — i.e. [ring] whole cells away in the worst direction.
-  static double _ringBoundKm(double lat, int ring) {
-    if (ring <= 0) return 0;
-    final poleward = math.min(89.9, lat.abs() + (ring + 1) * _cellDeg);
-    final kmPerDegLon = 111.32 * math.cos(poleward * math.pi / 180);
-    return ring * _cellDeg * math.min(110.57, kmPerDegLon);
+  /// Earth radius of [haversineKm] (km) and the factor that keeps the
+  /// lower bounds below strictly on the safe side of float rounding.
+  static const _earthKm = 6371.0;
+  static const _degToRad = math.pi / 180;
+  static const _boundMargin = 1 - 1e-9;
+
+  /// Lower bound (km) on the great-circle distance from ([lat], [lonW]) to any
+  /// row OUTSIDE the box of cells within [ring] of the point's cell
+  /// ([latBin], [lonBin]) — i.e. to every cell not yet visited. Infinity when
+  /// the box already covers every cell. [lonW] is the longitude wrapped to
+  /// [-180, 180) (so `floor(lonW) == lonBin`).
+  ///
+  /// North / south: a row beyond the box edge differs by at least the
+  /// latitude gap, and the distance is ≥ R·|Δφ|. East / west: a row beyond the
+  /// edge differs by at least the longitude gap Δλ, and the distance to the
+  /// meridian at Δλ (any latitude) is asin(cos φ · sin Δλ) — capped at 90°.
+  static double _boxBoundKm(double lat, double lonW, int latBin, int lonBin, int ring) {
+    var deg = double.infinity;
+    if (latBin + ring < 89) deg = math.min(deg, (latBin + ring + 1) * _cellDeg - lat);
+    if (latBin - ring > -90) deg = math.min(deg, lat - (latBin - ring) * _cellDeg);
+    if (2 * ring + 1 < _lonBins) {
+      final dl = math.min(lonW - (lonBin - ring) * _cellDeg, (lonBin + ring + 1) * _cellDeg - lonW);
+      final s = math.cos(lat * _degToRad).abs() * math.sin(math.min(90.0, math.max(0.0, dl)) * _degToRad);
+      deg = math.min(deg, math.asin(math.min(1.0, s)) / _degToRad);
+    }
+    if (deg == double.infinity) return deg;
+    return math.max(0.0, deg) * _degToRad * _earthKm * _boundMargin;
   }
 
   /// Indices of rows inside the box (edges inclusive), found via the grid.
@@ -421,18 +441,34 @@ class RefTable {
     return r.isEmpty ? null : r.first;
   }
 
-  /// The [k] closest references, nearest first.
+  /// The [k] closest references, nearest first; with [skipRows] (row
+  /// indices, ascending — e.g. restricted playgrounds) those rows are never
+  /// returned, so exactly [k] others come back whenever the table has them.
   ///
-  /// Keeps only the best [k] candidates seen so far (a bounded max-heap; a
-  /// running minimum for [nearest]) instead of collecting and sorting every
-  /// row of the visited cells — the dense cells of the 560 k-row playground
-  /// table hold thousands of rows each.
-  List<RefHit> nearestK(double lat, double lon, int k) {
+  /// The answer is exactly a brute-force search's: the [k] smallest
+  /// ([haversineKm], row index) pairs — equal distances are ordered by row.
+  ///
+  /// Keeps only the best [k] candidates seen so far (a bounded max-heap)
+  /// instead of collecting and sorting every row of the visited cells — the
+  /// dense cells of the million-row playground table hold thousands of rows
+  /// each. Rings of cells are visited until no unvisited cell can hold a
+  /// closer row (the bound is the real distance to the visited box's edge,
+  /// so a well-filled centre cell is often enough), and once [k] are held a
+  /// row whose latitude alone puts it farther away is skipped before the
+  /// haversine.
+  List<RefHit> nearestK(double lat, double lon, int k, {Int32List? skipRows}) {
     if (isEmpty || k <= 0) return const [];
     if (k > length) k = length;
+    final skip = skipRows == null || skipRows.isEmpty ? null : skipRows;
     final latBin = _latBin(lat), lonBin = _lonBin(lon);
+    final lonW = ((lon + 180) % 360 + 360) % 360 - 180;
     final best = _BestK(k);
+    // km per degree of latitude difference, slightly low (a lower bound).
+    const kmPerDeg = _earthKm * _degToRad * _boundMargin;
 
+    final la = lats, lo = lons;
+    // Latitude gap (degrees) beyond which a row can't beat the worst kept one.
+    var maxDLat = double.infinity;
     for (var ring = 0; ring <= _maxRing; ring++) {
       for (var dlat = -ring; dlat <= ring; dlat++) {
         final lb = latBin + dlat;
@@ -441,24 +477,52 @@ class RefTable {
           if (ring > 0 && dlat.abs() < ring && dlon.abs() < ring) continue; // inner
           final cell = _grid[_key(lb, _lonBin((lonBin + dlon).toDouble()))];
           if (cell == null) continue;
-          for (final i in cell) {
-            best.offer(i, haversineKm(lat, lon, lats[i], lons[i]));
+          for (var j = 0; j < cell.length; j++) {
+            final i = cell[j];
+            final dLat = la[i] - lat;
+            if (dLat > maxDLat || -dLat > maxDLat) continue;
+            final d = haversineKm(lat, lon, la[i], lo[i]);
+            if (!best.admits(i, d)) continue;
+            if (skip != null && _sortedContains(skip, i)) continue;
+            best.offer(i, d);
+            if (best.isFull) maxDLat = best.worst / kmPerDeg;
           }
         }
       }
-      if (best.isFull && best.worst <= _ringBoundKm(lat, ring)) return best.sorted();
+      if (best.isFull && best.worst < _boxBoundKm(lat, lonW, latBin, lonBin, ring)) return best.sorted();
     }
     // Sparse neighbourhood (or k ≥ what the rings held): exact brute force.
     final all = _BestK(k);
     for (var i = 0; i < length; i++) {
-      all.offer(i, haversineKm(lat, lon, lats[i], lons[i]));
+      final d = haversineKm(lat, lon, lats[i], lons[i]);
+      if (!all.admits(i, d)) continue;
+      if (skip != null && _sortedContains(skip, i)) continue;
+      all.offer(i, d);
     }
     return all.sorted();
   }
+
+  /// Binary search in an ascending list.
+  static bool _sortedContains(Int32List a, int v) {
+    var lo = 0, hi = a.length - 1;
+    while (lo <= hi) {
+      final m = (lo + hi) >> 1;
+      final x = a[m];
+      if (x == v) return true;
+      if (x < v) {
+        lo = m + 1;
+      } else {
+        hi = m - 1;
+      }
+    }
+    return false;
+  }
 }
 
-/// The [k] smallest distances offered so far: a max-heap on distance (the
-/// root is the worst kept one), O(log k) per offer, no per-candidate record.
+/// The [k] smallest (distance, row) pairs offered so far — ordered by
+/// distance, equal distances by row, so the result doesn't depend on the
+/// order rows are offered in: a max-heap (the root is the worst kept one),
+/// O(log k) per offer, no per-candidate record.
 class _BestK {
   _BestK(this.k)
       : _idx = Int32List(k),
@@ -473,12 +537,18 @@ class _BestK {
   /// The largest kept distance (only meaningful when [isFull]).
   double get worst => _dist[0];
 
+  /// (a, ia) after (b, ib) in the result order.
+  static bool _after(double a, int ia, double b, int ib) => a > b || (a == b && ia > ib);
+
+  /// Whether [offer] would keep ([index], [d]).
+  bool admits(int index, double d) => _n < k || _after(_dist[0], _idx[0], d, index);
+
   void offer(int index, double d) {
     if (_n < k) {
       var c = _n++;
       while (c > 0) {
         final p = (c - 1) >> 1;
-        if (_dist[p] >= d) break;
+        if (!_after(d, index, _dist[p], _idx[p])) break;
         _dist[c] = _dist[p];
         _idx[c] = _idx[p];
         c = p;
@@ -487,15 +557,15 @@ class _BestK {
       _idx[c] = index;
       return;
     }
-    if (!(d < _dist[0])) return;
+    if (!_after(_dist[0], _idx[0], d, index)) return;
     // Replace the root and sift down.
     var c = 0;
     while (true) {
       final l = 2 * c + 1;
       if (l >= _n) break;
       final r = l + 1;
-      final m = r < _n && _dist[r] > _dist[l] ? r : l;
-      if (_dist[m] <= d) break;
+      final m = r < _n && _after(_dist[r], _idx[r], _dist[l], _idx[l]) ? r : l;
+      if (!_after(_dist[m], _idx[m], d, index)) break;
       _dist[c] = _dist[m];
       _idx[c] = _idx[m];
       c = m;
@@ -504,10 +574,13 @@ class _BestK {
     _idx[c] = index;
   }
 
-  /// Kept hits, nearest first.
+  /// Kept hits, nearest first (equal distances by row).
   List<RefHit> sorted() {
     final out = <RefHit>[for (var i = 0; i < _n; i++) (index: _idx[i], distKm: _dist[i])];
-    out.sort((a, b) => a.distKm.compareTo(b.distKm));
+    out.sort((a, b) {
+      final c = a.distKm.compareTo(b.distKm);
+      return c != 0 ? c : a.index.compareTo(b.index);
+    });
     return out;
   }
 }

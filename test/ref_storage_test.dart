@@ -3,6 +3,7 @@
 // packs into one table, and the streaming "playgrounds near" scan (T2-3).
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,18 @@ const _warsawPriv =
     Playground(type: OsmType.node, osmId: 2, lat: 52.2009, lon: 21.0, flags: PlaygroundFlags(restricted: true));
 const _ny = Playground(type: OsmType.way, osmId: 3, lat: 40.7, lon: -74.0);
 const _ny2 = Playground(type: OsmType.way, osmId: 4, name: 'Central', lat: 40.7005, lon: -74.0);
+
+/// Asset reads by [_asset] (only the UI isolate can read bundled assets).
+var _assetReads = 0;
+
+BundledAsset _asset(Uint8List bytes, {String stamp = 'v1'}) => (
+      id: 'playground',
+      stamp: stamp,
+      bytes: () async {
+        _assetReads++;
+        return bytes;
+      },
+    );
 
 String _text(List<Playground> rows, {String category = 'playground', PoiPackMeta? meta}) {
   final t = encodePlaygroundFile(DateTime.utc(2026, 12, 20), rows, meta: meta);
@@ -80,12 +93,12 @@ void main() {
     // A pack without a trailing newline still merges cleanly.
     final na = _text([_ny, _ny2]);
     await storage.installPack('playground', 'na', src('na.tsv', utf8.encode(na.substring(0, na.length - 1))).path);
-    final (t, restricted) = await storage.loadMerged(bundled, ['na', 'missing'], playground: true);
+    final (t, restricted) = await storage.loadMerged(_asset(bundled), ['na', 'missing'], playground: true);
     expect(t.length, 4);
     expect(t.header?.count, 2, reason: 'the first file\'s header is the table\'s');
     expect([for (var i = 0; i < t.length; i++) t.row(i).ref], ['n1', 'n2', 'w3', 'w4']);
     expect(restricted, [1]);
-    final (only, none) = await storage.loadMerged(bundled, const []);
+    final (only, none) = await storage.loadMerged(_asset(bundled), const []);
     expect(only.length, 2);
     expect(none, isNull, reason: 'restricted rows only for playground loads');
   });
@@ -93,14 +106,98 @@ void main() {
   test('scanPlaygroundsNear from the files = the same hits as the merged table', () async {
     final bundled = Uint8List.fromList(utf8.encode(_text([_warsaw, _warsawPriv])));
     await storage.installPack('playground', 'na', src('na.tsv', utf8.encode(_text([_ny, _ny2]))).path);
-    final scan = await storage.scanPlaygroundsNear(bundled, ['na'], 52.2, 21.0, 500);
+    final scan = await storage.scanPlaygroundsNear(_asset(bundled), ['na'], 52.2, 21.0, 500);
     expect([for (final h in scan) (h.row.ref, h.restricted)], [('n1', false), ('n2', true)]);
     expect(scan[1].distM, closeTo(100, 1));
-    final ny = await storage.scanPlaygroundsNear(bundled, ['na'], 40.7, -74.0, 500);
+    final ny = await storage.scanPlaygroundsNear(_asset(bundled), ['na'], 40.7, -74.0, 500);
     expect([for (final h in ny) h.row.ref], ['w3', 'w4']);
     expect(ny[1].row.name, 'Central');
-    final (t, _) = await storage.loadMerged(bundled, ['na']);
+    final (t, _) = await storage.loadMerged(_asset(bundled), ['na']);
     final fromTable = playgroundHitsNear(t, 40.7, -74.0, 500);
     expect([for (final h in fromTable) (h.row.ref, h.distM)], [for (final h in ny) (h.row.ref, h.distM)]);
+  });
+
+  group('extracted copies (audit A1/A4)', () {
+    final many = [
+      for (var i = 0; i < 400; i++)
+        Playground(
+            type: OsmType.node,
+            osmId: 100 + i,
+            lat: -60 + (i * 37 % 1200) / 10,
+            lon: -180 + (i * 53 % 3600) / 10,
+            flags: PlaygroundFlags(restricted: i % 7 == 0)),
+      _warsaw,
+      _warsawPriv,
+    ];
+    final bytes = Uint8List.fromList(utf8.encode(_text(many)));
+    File copy() => File('${tmp.path}/refs/bundled/playground.qcel');
+
+    test('the asset is read once: later loads and near queries use the copy (same table rows)', () async {
+      _assetReads = 0;
+      final (t1, r1) = await storage.loadMerged(_asset(bytes), const [], playground: true);
+      expect(_assetReads, 1);
+      expect(copy().existsSync(), isTrue);
+      expect(await storage.hasBundledCopy('playground', 'v1'), isTrue);
+      expect(await storage.hasBundledCopy('playground', 'v2'), isFalse);
+      final (t2, r2) = await storage.loadMerged(_asset(bytes), const [], playground: true);
+      final near = await storage.scanPlaygroundsNear(_asset(bytes), const [], 52.2, 21.0, 500);
+      expect(_assetReads, 1, reason: 'no asset read once the copy exists');
+      expect(t2.length, t1.length);
+      expect(t1.length, many.length);
+      expect([for (var i = 0; i < t2.length; i++) t2.row(i).ref], [for (var i = 0; i < t1.length; i++) t1.row(i).ref]);
+      expect(r2, r1);
+      expect(t2.header?.count, many.length, reason: 'header lines kept');
+      expect([for (final h in near) h.row.ref], ['n1', 'n2']);
+    });
+
+    test('a new stamp (data / app update) or a damaged copy rebuilds it from the asset', () async {
+      _assetReads = 0;
+      await storage.loadMerged(_asset(bytes), const []);
+      await storage.loadMerged(_asset(bytes, stamp: 'v2'), const []);
+      expect(_assetReads, 2);
+      expect(await storage.hasBundledCopy('playground', 'v2'), isTrue);
+      // Truncated copy → rebuilt, same answer.
+      final full = copy().readAsBytesSync();
+      copy().writeAsBytesSync(full.sublist(0, full.length - 10));
+      final near = await storage.scanPlaygroundsNear(_asset(bytes, stamp: 'v2'), const [], 52.2, 21.0, 500);
+      expect([for (final h in near) h.row.ref], ['n1', 'n2']);
+      expect(_assetReads, 3);
+      expect(copy().readAsBytesSync(), full);
+      // Garbage → rebuilt.
+      copy().writeAsBytesSync(utf8.encode('not a copy'));
+      final (t, _) = await storage.loadMerged(_asset(bytes, stamp: 'v2'), const []);
+      expect(t.length, many.length);
+      expect(_assetReads, 4);
+      expect(Directory('${tmp.path}/refs/bundled').listSync().map((f) => f.uri.pathSegments.last), ['playground.qcel'],
+          reason: 'no .part files left');
+    });
+
+    test('near query over copies = streaming scan of the raw files, for many points and radii', () async {
+      await storage.installPack('playground', 'na', src('na.tsv', utf8.encode(_text([_ny, _ny2]))).path);
+      final na = File('${tmp.path}/refs/packs/na.tsv').readAsBytesSync();
+      final rnd = math.Random(7);
+      for (var q = 0; q < 60; q++) {
+        final lat = -89.9 + rnd.nextDouble() * 179.8, lon = -180 + rnd.nextDouble() * 360;
+        final r = [500.0, 20000.0, 300000.0][q % 3];
+        final got = await storage.scanPlaygroundsNear(_asset(bytes), ['na'], lat, lon, r);
+        final want = scanPlaygroundsNear([bytes, na], lat, lon, r);
+        expect({for (final h in got) (h.row.ref, h.distM, h.restricted)},
+            {for (final h in want) (h.row.ref, h.distM, h.restricted)},
+            reason: '($lat, $lon) r=$r');
+        expect(got.length, want.length);
+      }
+      expect(File('${tmp.path}/refs/packs/na.qcel').existsSync(), isTrue, reason: 'pack copy built once');
+    });
+
+    test('a reinstalled pack gets a fresh copy; removing the pack removes its copy', () async {
+      await storage.installPack('playground', 'na', src('a.tsv', utf8.encode(_text([_ny]))).path);
+      expect([for (final h in await storage.scanPlaygroundsNear(null, ['na'], 40.7, -74.0, 500)) h.row.ref], ['w3']);
+      await Future<void>.delayed(const Duration(milliseconds: 20)); // a new modification time
+      await storage.installPack('playground', 'na', src('b.tsv', utf8.encode(_text([_ny, _ny2]))).path);
+      expect([for (final h in await storage.scanPlaygroundsNear(null, ['na'], 40.7, -74.0, 500)) h.row.ref],
+          ['w3', 'w4']);
+      await storage.deletePack('na');
+      expect(packDir(), isEmpty);
+    });
   });
 }

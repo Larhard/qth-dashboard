@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:get_storage/get_storage.dart';
 import '../models/city.dart';
@@ -71,7 +74,7 @@ class CityService {
   List<City> allForMode(CityMode mode) {
     final cached = _flat[mode];
     if (cached != null) return cached;
-    final grid = _gridOf(mode);
+    final grid = _gridFor(mode);
     final all = List<City>.unmodifiable([for (final cell in grid.values) ...cell]);
     if (all.isNotEmpty) _flat[mode] = all;
     return all;
@@ -81,14 +84,61 @@ class CityService {
 
   // ── Loading ────────────────────────────────────────────────────────────────
 
-  /// Phone start-up: the large list (awaited), then the other lists in the
-  /// background — ready before the user first taps.
+  /// Phone start-up: only the large list (awaited, parsed in a background
+  /// isolate). The other lists load when something needs them — the POI
+  /// categories enabled in Settings are preloaded by `PoiService.init`
+  /// ([preload]), any other mode on its first lookup — each parsed in a
+  /// background isolate, so the UI thread never parses the 16 MB of lists.
+  ///
+  /// After this, a mode that hasn't been loaded yet counts as having data
+  /// ([hasModeData]: the lists are bundled with the app) until a load proves
+  /// otherwise; the web planner never calls this and keeps the strict
+  /// "loaded and non-empty" rule of [availableModes].
   Future<void> load() async {
+    _lazy = true;
     if (loaded) return;
-    if (!await loadMode(CityMode.large)) return;
-    loadMode(CityMode.precise);
-    loadMode(CityMode.detailed);
-    loadMode(CityMode.port);
+    await loadMode(CityMode.large);
+  }
+
+  /// Loads [modes] one after another in the background (one list's parse
+  /// and memory peak at a time). Each finished list bumps [revision].
+  /// Phone only (after [load]); a no-op on the web planner.
+  Future<void> preload(Iterable<CityMode> modes) async {
+    if (!_lazy) return;
+    for (final m in modes.toList()) {
+      await ensureMode(m);
+    }
+  }
+
+  /// Phone: completes once [mode]'s list is loaded (or found missing) — for
+  /// callers that can wait, e.g. the Nearby list. A no-op on the web planner
+  /// (it loads modes explicitly with [loadMode]).
+  Future<void> ensureMode(CityMode mode) async {
+    if (_lazy && _gridOf(mode).isEmpty && !_missing.contains(mode)) await loadMode(mode);
+  }
+
+  /// Phone: modes may load lazily (see [load]).
+  bool _lazy = false;
+
+  /// Modes whose list failed to load or was empty (phone, lazy loading).
+  final Set<CityMode> _missing = {};
+
+  /// Bumped each time a mode's list finishes loading — the dashboard / Nearby
+  /// list re-query (PoiService forwards it to ReferenceService.revision).
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  /// True when [mode] has data: loaded and non-empty; on the phone also a
+  /// bundled list not loaded yet (until a load fails or finds it empty).
+  bool hasModeData(CityMode mode) =>
+      _gridOf(mode).isNotEmpty || (_lazy && !_missing.contains(mode));
+
+  /// The grid of [mode]; on the phone a mode not loaded yet starts loading
+  /// (in the background — the caller gets the empty grid / its fallback now,
+  /// and [revision] fires when the list is ready).
+  Map<int, List<City>> _gridFor(CityMode mode) {
+    final g = _gridOf(mode);
+    if (g.isEmpty && _lazy && !_missing.contains(mode)) loadMode(mode);
+    return g;
   }
 
   static String _asset(CityMode m) => switch (m) {
@@ -108,7 +158,7 @@ class CityService {
     if (_gridOf(mode).isNotEmpty) return Future.value(true);
     return _modeLoads[mode] ??= () async {
       try {
-        final grid = _buildGrid(await _parseTsv(_asset(mode)));
+        final grid = await _parse(_asset(mode));
         switch (mode) {
           case CityMode.large:
             _largeGrid = grid;
@@ -120,9 +170,15 @@ class CityService {
           case CityMode.port:
             _portGrid = grid;
         }
+        grid.isEmpty ? _missing.add(mode) : _missing.remove(mode);
+        revision.value++;
         return true;
       } catch (_) {
         _modeLoads.remove(mode); // retry on the next call
+        if (_lazy) {
+          _missing.add(mode);
+          revision.value++;
+        }
         return false;
       }
     }();
@@ -135,66 +191,12 @@ class CityService {
         CityMode.port => _portGrid,
       };
 
-  static Future<List<City>> _parseTsv(String asset) async {
-    // rootBundle.loadString caches the String for the app's lifetime; this
-    // file is parsed once, so skip the cache.
-    final raw = await rootBundle.loadString(asset, cache: false);
-    final lines = raw.split('\n');
-    final cities = <City>[];
-    for (var i = 1; i < lines.length; i++) {
-      final line = lines[i].trim();
-      if (line.isEmpty) continue;
-      final p = line.split('\t');
-      if (p.length < 4) continue;
-      final lat = double.tryParse(p[2]);
-      final lon = double.tryParse(p[3]);
-      if (lat == null || lon == null) continue;
-
-      // Column layout — all files are backward-compatible (missing cols = ''/0):
-      //   4  cols — legacy city  (name, country, lat, lon)
-      //   6  cols — city ext.   (+ population[4], timezone[5])
-      //  11  cols — port basic  (+ type[4], size[5], vhf[6], phone[7],
-      //                            call_sign[8], wpi_index[9], facilities[10])
-      //  24  cols — port ext.   (+ 13 navigation fields at cols 11-23)
-      //
-      // Distinction: col-count >= 8 → port format; < 8 → city format.
-      String g(int idx) => (idx < p.length) ? p[idx].trim() : '';
-      double gd(int idx) => double.tryParse(g(idx)) ?? 0.0;
-      final isPort = p.length >= 8;
-
-      cities.add(City(
-        name:               p[0].trim(),
-        country:            p[1].trim(),
-        lat:                lat,
-        lon:                lon,
-        // City-only fields (cols 4-5 hold port data in port TSVs)
-        population:         isPort ? 0 : (int.tryParse(g(4)) ?? 0),
-        timezone:           isPort ? '' : g(5),
-        // Port basic fields (cols 4-10 in port TSVs)
-        portType:           isPort ? g(4)  : '',
-        harbourSize:        isPort ? g(5)  : '',
-        vhf:                isPort ? g(6)  : '',
-        phone:              isPort ? g(7)  : '',
-        callSign:           isPort ? g(8)  : '',
-        wpiIndex:           isPort ? g(9)  : '',
-        facilities:         isPort ? g(10) : '',
-        // Navigation detail fields (cols 11-23, port extended TSV only)
-        harborType:         g(11),
-        harborUse:          g(12),
-        shelter:            g(13),
-        tidalRangeM:        gd(14),
-        channelDepthM:      gd(15),
-        maxVesselLengthM:   gd(16),
-        chart:              g(17),
-        navarea:            g(18),
-        publication:        g(19),
-        publicationLink:    g(20),
-        pilotage:           g(21),
-        entryRestrictions:  g(22),
-        firstPortEntry:     g(23),
-      ));
-    }
-    return cities;
+  /// [asset] → its grid. The bytes are parsed in a background isolate (on
+  /// web, where there are none, `compute` runs it inline as before); the
+  /// result comes back without a copy (`Isolate.exit`).
+  static Future<Map<int, List<City>>> _parse(String asset) async {
+    final bd = await rootBundle.load(asset);
+    return compute(parseCityBytes, Uint8List.sublistView(bd));
   }
 
   // ── Spatial grid ──────────────────────────────────────────────────────────
@@ -205,7 +207,7 @@ class CityService {
   static int _cellKey(int latBin, int lonBin) =>
       (latBin + 100) * 1000 + (lonBin + 200);
 
-  static Map<int, List<City>> _buildGrid(List<City> cities) {
+  static Map<int, List<City>> buildGrid(List<City> cities) {
     final grid = <int, List<City>>{};
     for (final city in cities) {
       final key = _cellKey(
@@ -236,6 +238,7 @@ class CityService {
   /// Query a specific mode regardless of the current global mode.
   /// Falls back to coarser datasets if the requested one is not yet loaded.
   NearestCity? nearestForMode(double lat, double lon, CityMode mode) {
+    _gridFor(mode); // phone: starts loading a list not loaded yet
     final grid = switch (mode) {
       CityMode.large    => _largeGrid,
       CityMode.precise  => _preciseGrid.isNotEmpty ? _preciseGrid : _largeGrid,
@@ -250,12 +253,7 @@ class CityService {
 
   /// The [k] nearest entries of [mode], nearest first (nearby-POI list).
   List<NearestCity> nearestKForMode(double lat, double lon, CityMode mode, int k) {
-    final grid = switch (mode) {
-      CityMode.large    => _largeGrid,
-      CityMode.precise  => _preciseGrid,
-      CityMode.detailed => _detailedGrid,
-      CityMode.port     => _portGrid,
-    };
+    final grid = _gridFor(mode);
     if (grid.isEmpty || k <= 0) return const [];
     final latBin = (lat / _cellDeg).floor();
     final lonBin = (lon / _cellDeg).floor();
@@ -321,4 +319,74 @@ class CityService {
       bearingDeg: bearing(lat, lon, best.lat, best.lon),
     );
   }
+}
+
+/// Isolate entry: the UTF-8 bytes of a city / port TSV → its grid.
+/// Repeated strings (country codes, time zones, port types, …) are interned:
+/// one String per distinct value instead of one per row.
+Map<int, List<City>> parseCityBytes(Uint8List bytes) =>
+    CityService.buildGrid(parseCityTsv(utf8.decode(bytes, allowMalformed: true)));
+
+/// The rows of a city / port TSV (first line = header). Pure; see
+/// [parseCityBytes].
+List<City> parseCityTsv(String raw) {
+  final pool = <String, String>{};
+  String intern(String s) => s.isEmpty ? '' : (pool[s] ??= s);
+  final lines = raw.split('\n');
+  final cities = <City>[];
+  for (var i = 1; i < lines.length; i++) {
+    final line = lines[i].trim();
+    if (line.isEmpty) continue;
+    final p = line.split('\t');
+    if (p.length < 4) continue;
+    final lat = double.tryParse(p[2]);
+    final lon = double.tryParse(p[3]);
+    if (lat == null || lon == null) continue;
+
+    // Column layout — all files are backward-compatible (missing cols = ''/0):
+    //   4  cols — legacy city  (name, country, lat, lon)
+    //   6  cols — city ext.   (+ population[4], timezone[5])
+    //  11  cols — port basic  (+ type[4], size[5], vhf[6], phone[7],
+    //                            call_sign[8], wpi_index[9], facilities[10])
+    //  24  cols — port ext.   (+ 13 navigation fields at cols 11-23)
+    //
+    // Distinction: col-count >= 8 → port format; < 8 → city format.
+    String g(int idx) => (idx < p.length) ? p[idx].trim() : '';
+    String gi(int idx) => intern(g(idx));
+    double gd(int idx) => double.tryParse(g(idx)) ?? 0.0;
+    final isPort = p.length >= 8;
+
+    cities.add(City(
+      name:               p[0].trim(),
+      country:            intern(p[1].trim()),
+      lat:                lat,
+      lon:                lon,
+      // City-only fields (cols 4-5 hold port data in port TSVs)
+      population:         isPort ? 0 : (int.tryParse(g(4)) ?? 0),
+      timezone:           isPort ? '' : gi(5),
+      // Port basic fields (cols 4-10 in port TSVs)
+      portType:           isPort ? gi(4)  : '',
+      harbourSize:        isPort ? gi(5)  : '',
+      vhf:                isPort ? gi(6)  : '',
+      phone:              isPort ? g(7)   : '',
+      callSign:           isPort ? g(8)   : '',
+      wpiIndex:           isPort ? g(9)   : '',
+      facilities:         isPort ? gi(10) : '',
+      // Navigation detail fields (cols 11-23, port extended TSV only)
+      harborType:         gi(11),
+      harborUse:          gi(12),
+      shelter:            gi(13),
+      tidalRangeM:        gd(14),
+      channelDepthM:      gd(15),
+      maxVesselLengthM:   gd(16),
+      chart:              g(17),
+      navarea:            gi(18),
+      publication:        gi(19),
+      publicationLink:    gi(20),
+      pilotage:           gi(21),
+      entryRestrictions:  gi(22),
+      firstPortEntry:     gi(23),
+    ));
+  }
+  return cities;
 }

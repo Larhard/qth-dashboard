@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show compute;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
@@ -29,14 +30,30 @@ class _FakeStorage implements RefStorage {
   int scans = 0;
 
   @override
-  Future<(RefTable, Int32List?)> loadMerged(Uint8List? bundled, List<String> packIds, {bool playground = false}) =>
-      merged!(bundled, packIds);
+  Future<bool> hasBundledCopy(String id, String stamp) async => false;
+
+  /// Bundled-only loads (no packs) build the table here, like the real
+  /// storage does from its extracted copy.
+  @override
+  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds,
+      {bool playground = false}) async {
+    final bytes = bundled == null ? null : await bundled.bytes();
+    if (packIds.isEmpty && bytes != null) {
+      // In a background isolate, as the real storage does (timing matters
+      // for the in-flight tests).
+      if (!playground) return (await compute(RefTable.fromBytes, bytes), null);
+      final d = await compute(playgroundTableFromBytes, bytes);
+      return (d.table, d.restricted);
+    }
+    return merged!(bytes, packIds);
+  }
 
   @override
   Future<List<PlaygroundNearHit>> scanPlaygroundsNear(
-      Uint8List? bundled, List<String> packIds, double lat, double lon, double radiusM) async {
+      BundledAsset? bundled, List<String> packIds, double lat, double lon, double radiusM) async {
     scans++;
-    return pg.scanPlaygroundsNear(bundled == null ? const [] : [bundled], lat, lon, radiusM);
+    final bytes = bundled == null ? null : await bundled.bytes();
+    return pg.scanPlaygroundsNear(bytes == null ? const [] : [bytes], lat, lon, radiusM);
   }
 
   @override
@@ -80,6 +97,10 @@ void main() {
     rs.debugUseStorage(fake);
     await rs.init();
     PoiService.instance.init();
+    // init() warms up the dashboard's category; let that load finish so it
+    // can't complete in the middle of a test (C2-3 checks which table wins).
+    final cur = PoiService.instance.current;
+    if (cur.hasRefTable) await rs.load(cur);
   });
 
   setUp(() async {

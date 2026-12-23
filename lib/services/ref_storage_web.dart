@@ -8,6 +8,9 @@ import 'dart:typed_data';
 import '../models/ham_ref.dart';
 import '../refdata/playgrounds.dart' show PlaygroundNearHit;
 import '../refdata/ref_table.dart';
+import 'bundled_asset.dart';
+
+export 'bundled_asset.dart';
 
 class RefStorage {
   RefStorage._();
@@ -19,10 +22,11 @@ class RefStorage {
   Future<void> write(String id, String text) => throw UnsupportedError('no downloaded reference lists on web');
   Future<void> delete(String id) async {}
 
-  Future<(RefTable, Int32List?)> loadMerged(Uint8List? bundled, List<String> packIds, {bool playground = false}) =>
+  Future<bool> hasBundledCopy(String id, String stamp) async => false;
+  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds, {bool playground = false}) =>
       throw UnsupportedError('no POI packs on web');
   Future<List<PlaygroundNearHit>> scanPlaygroundsNear(
-          Uint8List? bundled, List<String> packIds, double lat, double lon, double radiusM) =>
+          BundledAsset? bundled, List<String> packIds, double lat, double lon, double radiusM) =>
       throw UnsupportedError('no playground scan on web');
   Future<(RefFileHeader, int)> installPack(String categoryId, String packId, String sourcePath) =>
       throw UnsupportedError('no POI packs on web');

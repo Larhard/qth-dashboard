@@ -8,6 +8,7 @@ import 'package:get_storage/get_storage.dart';
 import '../config/tuning.dart';
 import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
+import '../utils/app_info.dart';
 import '../refdata/playgrounds.dart';
 import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
@@ -79,6 +80,8 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   /// Bundled tables that are also published as a POI pack: pack id + version
   /// (manifest keys `pack` / `version`).
   final Map<PoiCategory, ({String id, int version})> _bundledPack = {};
+  /// Asset size per bundled table (manifest `bytes`), part of its copy stamp.
+  final Map<PoiCategory, int> _bundledSize = {};
   final Map<PoiCategory, RefTable> _tables = {};
   final Map<PoiCategory, Future<RefTable?>> _loading = {};
   RefStorage? _storage;
@@ -113,6 +116,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
         final date = DateTime.tryParse('${e['date']}');
         final count = (e['count'] as num?)?.toInt() ?? 0;
         if (date != null && count > 0) _bundled[c] = RefInfo(RefOrigin.bundled, date, count);
+        _bundledSize[c] = (e['bytes'] as num?)?.toInt() ?? 0;
         final pack = e['pack'];
         if (pack is String && pack.isNotEmpty) {
           _bundledPack[c] = (id: pack, version: (e['version'] as num?)?.toInt() ?? 0);
@@ -222,28 +226,33 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
       // Raw bytes → table in ONE background isolate: no UTF-8 decode of the
       // whole file and no copy of a 14 MB String between isolates. Playground
       // tables get their restricted rows computed in the same isolate (P2-2).
+      // Phone: a bundled table is read in the worker from its extracted copy
+      // (RefStorage.loadMerged) — the compressed asset is inflated on the UI
+      // isolate and copied to the worker only once per data version.
       final playground = c == PoiCategory.playground;
       final RefTable table;
       Int32List? restricted;
       if (usePacks) {
-        final bundled = sources.useBundled ? await _bundledBytes(c) : null;
-        (table, restricted) =
-            await _storage!.loadMerged(bundled, [for (final p in sources.packs) p.id], playground: playground);
+        (table, restricted) = await _storage!.loadMerged(
+            sources.useBundled ? _bundledAsset(c) : null, [for (final p in sources.packs) p.id],
+            playground: playground);
       } else if (which.origin == RefOrigin.downloaded && c.isReference) {
         table = await _storage!.load(c.id);
       } else {
         if (_bundled[c] == null) return null; // only packs, and they were skipped
-        final bytes = await _bundledBytes(c);
         if (kIsWeb || _tableCache != null) {
           // Web has no isolates (compute() would block the page for ~1 s on
           // SOTA): restore the table from the browser's table cache, or parse
           // in short slices on the main thread.
-          table = await _webTable(c, bytes);
+          table = await _webTable(c, await _bundledBytes(c));
+        } else if (_storage != null) {
+          (table, restricted) = await _storage!.loadMerged(_bundledAsset(c), const [], playground: playground);
         } else if (playground) {
+          final bytes = await _bundledBytes(c);
           final d = await compute(playgroundTableFromBytes, bytes);
           (table, restricted) = (d.table, d.restricted);
         } else {
-          table = await compute(RefTable.fromBytes, bytes);
+          table = await compute(RefTable.fromBytes, await _bundledBytes(c));
         }
       }
       if (table.isEmpty) throw const FormatException('empty table');
@@ -301,17 +310,37 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     return t;
   }
 
+  /// Test hook: how many times a bundled asset was read (on the UI isolate).
+  @visibleForTesting
+  int bundledAssetReads = 0;
+
   Future<Uint8List> _bundledBytes(PoiCategory c) async {
+    bundledAssetReads++;
     final bd = await rootBundle.load('assets/refs/${c.id}.tsv');
     return bd.buffer.asUint8List(bd.offsetInBytes, bd.lengthInBytes);
   }
 
+  /// [c]'s bundled table for [RefStorage]: the stamp of its extracted copy
+  /// changes with the data (manifest date, count, size, pack version) and
+  /// with every app build, so a copy never outlives the data it came from.
+  BundledAsset _bundledAsset(PoiCategory c) {
+    final b = _bundled[c];
+    return (
+      id: c.id,
+      stamp: 'refs:${c.id}:${b?.date.toIso8601String()}:${b?.count}:${_bundledSize[c]}:'
+          '${_bundledPack[c]?.version ?? 0}:${AppInfo.short}',
+      bytes: () => _bundledBytes(c),
+    );
+  }
+
   /// Playgrounds within [radiusM] of ([lat], [lon]) for a program POI's
-  /// detail sheet when the playground table is NOT in memory: one streaming
-  /// scan of the bundled file + packs in a background isolate that returns
-  /// only the hits — the 18 MB table is never built or kept for a sheet
-  /// (P2-1), and nothing is loaded or unloaded here (C2-4). Recent answers are
-  /// reused. Null on web or without playground data.
+  /// detail sheet when the playground table is NOT in memory: a background
+  /// isolate reads only the 1° cells around the point from the cell-sorted
+  /// copies of the bundled file and the packs (built once per data version —
+  /// the 34 MB world table is never inflated, built or kept for a sheet)
+  /// and returns only the hits (P2-1); nothing is loaded or unloaded here
+  /// (C2-4). Recent answers are reused. Null on web or without playground
+  /// data.
   Future<List<PlaygroundNearHit>?> playgroundsNearOffline(double lat, double lon, double radiusM) async {
     const c = PoiCategory.playground;
     final storage = _storage;
@@ -322,7 +351,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     if (hit != null) return _nearMemo[key] = hit;
     final sources = packSources(c);
     if (sources.isEmpty) return null;
-    final bundled = sources.useBundled ? await _bundledBytes(c) : null;
+    final bundled = sources.useBundled ? _bundledAsset(c) : null;
     nearScanCount++;
     final out = await storage.scanPlaygroundsNear(bundled, [for (final p in sources.packs) p.id], lat, lon, radiusM);
     if ((_gen[c] ?? 0) == gen) {

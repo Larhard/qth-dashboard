@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:get_storage/get_storage.dart';
 
 import '../models/poi_category.dart';
@@ -5,7 +7,7 @@ import '../models/city.dart';
 import '../models/poi_hit.dart';
 import '../models/ham_ref.dart';
 import '../models/poi_user_data.dart';
-import '../refdata/playgrounds.dart' show isRestrictedExtra;
+import '../refdata/playgrounds.dart' show restrictedPlaygroundRows;
 import '../refdata/ref_table.dart';
 import 'activation_service.dart';
 import 'city_service.dart';
@@ -53,14 +55,28 @@ class PoiService {
         };
     // Warm up the shown category so the dashboard isn't empty on start.
     if (_current.hasRefTable) ReferenceService.instance.load(_current);
+    // Phone: the city / port lists of enabled categories load in the
+    // background (the shown one first); a finished list refreshes the
+    // dashboard and lists like a finished reference table does.
+    final cs = CityService.instance;
+    cs.revision.removeListener(_cityListLoaded);
+    cs.revision.addListener(_cityListLoaded);
+    cs.preload({
+      if (cityModeOf(_current) case final m?) m,
+      for (final c in PoiCategory.values)
+        if (_enabled.contains(c))
+          if (cityModeOf(c) case final m?) m,
+    });
   }
+
+  static void _cityListLoaded() => ReferenceService.instance.revision.value++;
 
   // ── Availability ───────────────────────────────────────────────────────────
 
   /// True when the category has data in this build (or was downloaded).
   bool hasData(PoiCategory c) {
     final mode = cityModeOf(c);
-    if (mode != null) return CityService.instance.availableModes.contains(mode);
+    if (mode != null) return CityService.instance.hasModeData(mode);
     return ReferenceService.instance.hasData(c);
   }
 
@@ -68,6 +84,8 @@ class PoiService {
 
   Future<void> setEnabled(PoiCategory c, bool on) async {
     on ? _enabled.add(c) : _enabled.remove(c);
+    final mode = cityModeOf(c);
+    if (on && mode != null) CityService.instance.preload([mode]);
     await _store.write(_disabledKey, [for (final e in PoiCategory.values) if (!_enabled.contains(e)) e.id]);
     if (!on && c.hasRefTable && c != _current) ReferenceService.instance.unload(c);
     if (!on && c == _current) _current = current; // re-snap via getter
@@ -148,7 +166,8 @@ class PoiService {
     final skipRestricted = c == PoiCategory.playground && !act.showRestricted;
     if (skipRestricted || only != null || hide.isNotEmpty) {
       // Restricted (private) playgrounds stay hidden here too.
-      final r = nearestRefs(c, t, lat, lon, 1, exclude: hide, only: only, skip: skipRestricted ? _restricted : null);
+      final r = nearestRefs(c, t, lat, lon, 1,
+          exclude: hide, only: only, skipRows: skipRestricted ? restrictedPlaygroundRows(t) : null);
       return r.isEmpty ? null : r.first;
     }
     final h = t.nearest(lat, lon);
@@ -180,6 +199,7 @@ class PoiService {
       final skipIds = excludeIds?.call(c) ?? const <String>{};
       final mode = cityModeOf(c);
       if (mode != null) {
+        await CityService.instance.ensureMode(mode); // phone: a list not loaded yet
         if (only != null) {
           out.addAll(nearestOfIds(c, CityService.instance.allForMode(mode), only.difference(skipIds), lat, lon,
               perCategory));
@@ -194,7 +214,7 @@ class PoiService {
       out.addAll(nearestRefs(c, t, lat, lon, perCategory,
           exclude: skipIds.isEmpty ? byDate : (byDate.isEmpty ? skipIds : byDate.union(skipIds)),
           only: only,
-          skip: c == PoiCategory.playground && !showRestricted ? _restricted : null));
+          skipRows: c == PoiCategory.playground && !showRestricted ? restrictedPlaygroundRows(t) : null));
     }
     out.sort((a, b) => a.distKm.compareTo(b.distKm));
     return out.length > maxItems ? out.sublist(0, maxItems) : out;
@@ -205,13 +225,17 @@ class PoiService {
   /// (over-fetches by `exclude.length`, so exactly [k] are returned whenever
   /// the table has that many others). With [only] (normalised ids), just
   /// those references are considered.
-  /// [skip] drops rows by content (restricted playgrounds); the search widens
-  /// until [k] are found or the table is exhausted.
+  /// [skipRows] (row indices, ascending — the restricted playgrounds of
+  /// `restrictedPlaygroundRows`) are left out inside the grid search itself,
+  /// so nothing is decoded or searched twice. [skip] drops rows by content
+  /// instead (decodes every candidate; the search widens until [k] are found
+  /// or the table is exhausted) — for callers without precomputed rows.
   static List<PoiHit> nearestRefs(PoiCategory c, RefTable t, double lat, double lon, int k,
-      {Set<String> exclude = const {}, Set<String>? only, bool Function(HamRef row)? skip}) {
+      {Set<String> exclude = const {}, Set<String>? only, bool Function(HamRef row)? skip, Int32List? skipRows}) {
     final out = <PoiHit>[];
     if (only != null) {
       for (final r in t.rowsWithRefsIgnoreCase(only)) {
+        if (skipRows != null && _sortedHas(skipRows, r)) continue;
         final row = t.row(r);
         if (skip != null && skip(row)) continue;
         if (!exclude.contains(poiRefId(row.ref))) out.add(PoiHit.ref(c, row, lat, lon));
@@ -222,7 +246,7 @@ class PoiService {
     var want = k + exclude.length;
     while (true) {
       out.clear();
-      final near = t.nearestK(lat, lon, want);
+      final near = t.nearestK(lat, lon, want, skipRows: skipRows);
       for (final h in near) {
         final row = t.row(h.index);
         if (exclude.contains(poiRefId(row.ref))) continue;
@@ -236,7 +260,16 @@ class PoiService {
     }
   }
 
-  static bool _restricted(HamRef row) => isRestrictedExtra(row.extra);
+  /// Binary search in ascending [rows].
+  static bool _sortedHas(Int32List rows, int v) {
+    var lo = 0, hi = rows.length - 1;
+    while (lo <= hi) {
+      final m = (lo + hi) >> 1;
+      if (rows[m] == v) return true;
+      rows[m] < v ? lo = m + 1 : hi = m - 1;
+    }
+    return false;
+  }
 
   /// The [k] places of [mode] nearest to ([lat], [lon]) whose [poiPlaceId]
   /// is not in [exclude] (over-fetches by `exclude.length`; the ids of the

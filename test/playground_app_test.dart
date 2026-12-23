@@ -268,6 +268,20 @@ void main() {
           only: {'N2', 'W3'}, skip: (r) => skip(r));
       expect([for (final h in fav) h.ref!.ref], ['w3']);
     });
+
+    test('nearestRefs with skipRows (precomputed restricted rows) = the content-based skip', () {
+      final t = _table();
+      final rows = restrictedPlaygroundRows(t);
+      bool skip(row) => isRestrictedExtra(row.extra as String);
+      for (final k in [1, 2, 10]) {
+        List<String?> refs(List<PoiHit> l) => [for (final h in l) h.ref!.ref];
+        expect(refs(PoiService.nearestRefs(PoiCategory.playground, t, 50, 20, k, skipRows: rows)),
+            refs(PoiService.nearestRefs(PoiCategory.playground, t, 50, 20, k, skip: (r) => skip(r))));
+        expect(
+            refs(PoiService.nearestRefs(PoiCategory.playground, t, 50, 20, k, only: {'N2', 'W3'}, skipRows: rows)),
+            ['w3']);
+      }
+    });
   });
 
   group('POI pack state on the Offline maps screen', () {
