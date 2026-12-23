@@ -83,6 +83,7 @@ class KeyChord {
       LogicalKeyboardKey.home => 'Home',
       LogicalKeyboardKey.end => 'End',
       LogicalKeyboardKey.delete => 'Del',
+      LogicalKeyboardKey.contextMenu => 'Menu',
       _ => key?.keyLabel ?? '?',
     };
     return shift ? 'Shift+$k' : k;
@@ -112,6 +113,8 @@ final _namedKeys = {
   LogicalKeyboardKey.home,
   LogicalKeyboardKey.end,
   LogicalKeyboardKey.delete,
+  LogicalKeyboardKey.f10,
+  LogicalKeyboardKey.contextMenu,
 };
 
 const _digitKeys = [

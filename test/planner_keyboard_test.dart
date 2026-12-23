@@ -305,13 +305,25 @@ void main() {
     expect(controller.settledView.value?.lon, closeTo(camera(tester).center.longitude, 1e-6));
   });
 
-  testWidgets('d toggles night; digits toggle the layers in chip order (shown on the chips)', (tester) async {
+  testWidgets('d night on (not a toggle), Shift+D day; digits toggle the layers in chip order (shown on the chips)',
+      (tester) async {
     await open(tester);
     expect(controller.dayMode, isTrue);
     await type(tester, 'd');
     await settle(tester);
     expect(controller.dayMode, isFalse);
     await type(tester, 'd');
+    await settle(tester);
+    expect(controller.dayMode, isFalse, reason: 'd again keeps night');
+    expect(find.text('Night mode is already on — Shift+D for day'), findsOneWidget);
+    await type(tester, 'D');
+    await settle(tester);
+    expect(controller.dayMode, isTrue);
+    // The toolbar button still toggles.
+    await tester.tap(find.byKey(const ValueKey('planner_night_button')));
+    await settle(tester);
+    expect(controller.dayMode, isFalse);
+    await tester.tap(find.byKey(const ValueKey('planner_night_button')));
     await settle(tester);
     expect(controller.dayMode, isTrue);
 
@@ -333,7 +345,7 @@ void main() {
     expect(controller.isEnabled(PoiCategory.gma), isFalse);
   });
 
-  testWidgets('p picker: list mode j k / Space / o / a / n, digits; / filters (Space, ↓, Enter back); letters shown; Esc',
+  testWidgets('p picker: type to filter at once; ↓ ↑ / Space / Ctrl+O / Ctrl+A / Ctrl+D, digits; letters shown; Esc',
       (tester) async {
     await open(tester);
     await type(tester, 'p');
@@ -344,74 +356,52 @@ void main() {
     // Each row shows its map keys: digit and t letter.
     expect(tester.widget<Text>(find.byKey(const ValueKey('picker_keys_gma'))).data, '${gma + 1} g');
     expect(tester.widget<Text>(find.byKey(const ValueKey('picker_keys_city_large'))).data, '1 um');
-
-    // List mode: letters are commands, not text.
-    await type(tester, 'n');
-    await settle(tester);
-    expect(controller.categories.where(controller.isEnabled), isEmpty, reason: 'n: all off');
-    expect(tester.widget<TextField>(find.byKey(const ValueKey('picker_field'))).controller!.text, isEmpty);
-    await type(tester, 'a');
-    await settle(tester);
-    expect(controller.categories.every(controller.isEnabled), isTrue, reason: 'a: all on');
-    await type(tester, 'j');
-    await type(tester, ' ');
-    await settle(tester);
-    expect(controller.isEnabled(controller.categories[1]), isFalse);
-    await type(tester, 'k');
-    await type(tester, ' ');
-    await settle(tester);
-    expect(controller.isEnabled(controller.categories[0]), isFalse);
-    await type(tester, 'G');
-    await type(tester, 'o');
-    await settle(tester);
-    expect(controller.categories.where(controller.isEnabled), [controller.categories.last], reason: 'o: only this');
-    await type(tester, '1');
-    await settle(tester);
-    expect(controller.isEnabled(controller.categories[0]), isTrue, reason: 'digits toggle like on the map');
-
-    // / → filter mode: typing filters, Space toggles the match, Enter back to the list.
-    await type(tester, '/');
-    await settle(tester);
     final field = find.byKey(const ValueKey('picker_field'));
     final editable = find.descendant(of: field, matching: find.byType(EditableText));
-    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
-    await tester.enterText(field, 'gma');
+    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue, reason: 'typing filters at once');
+
+    Future<void> ctrlKey(LogicalKeyboardKey k) => press(tester, k, mod: LogicalKeyboardKey.controlLeft);
+    await ctrlKey(LogicalKeyboardKey.keyD);
+    expect(controller.categories.where(controller.isEnabled), isEmpty, reason: 'Ctrl+D: all off');
+    await ctrlKey(LogicalKeyboardKey.keyA);
+    expect(controller.categories.every(controller.isEnabled), isTrue, reason: 'Ctrl+A: all on');
+    await press(tester, LogicalKeyboardKey.arrowDown);
+    await type(tester, ' ');
+    expect(controller.isEnabled(controller.categories[1]), isFalse);
+    await press(tester, LogicalKeyboardKey.arrowUp);
+    await type(tester, ' ');
+    expect(controller.isEnabled(controller.categories[0]), isFalse);
+    await press(tester, LogicalKeyboardKey.end);
+    await ctrlKey(LogicalKeyboardKey.keyO);
+    expect(controller.categories.where(controller.isEnabled), [controller.categories.last], reason: 'Ctrl+O: only');
+    await type(tester, '1');
+    expect(controller.isEnabled(controller.categories[0]), isTrue, reason: 'digits toggle like on the map');
+
+    tester.testTextInput.enterText('gma');
     await tester.pump();
     final before = controller.isEnabled(PoiCategory.gma);
     await type(tester, ' ');
-    await settle(tester);
     expect(controller.isEnabled(PoiCategory.gma), !before);
-    await type(tester, 'n'); // typed into the field, not "all off"
-    await settle(tester);
-    expect(controller.categories.where(controller.isEnabled), isNotEmpty);
-    await tester.enterText(field, 'gma');
-    await tester.pump();
-    await press(tester, LogicalKeyboardKey.enter);
-    await settle(tester);
-    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isFalse, reason: 'Enter: back to the list');
-    expect(picker, findsOneWidget);
-    await type(tester, 'n');
-    await settle(tester);
-    expect(controller.isEnabled(PoiCategory.gma), isFalse, reason: 'n: the listed (filtered) ones off');
+    await ctrlKey(LogicalKeyboardKey.keyD);
+    expect(controller.isEnabled(PoiCategory.gma), isFalse, reason: 'Ctrl+D: the listed (filtered) ones off');
     expect(controller.isEnabled(controller.categories[0]), isTrue, reason: 'unlisted ones untouched');
 
     controller.toggleDayMode();
     await settle(tester);
     expectPureRed(tester, picker);
-    // Enter closes from the list.
-    await press(tester, LogicalKeyboardKey.enter);
+    // Esc clears the filter, Esc closes; Enter closes.
+    await press(tester, LogicalKeyboardKey.escape);
     await settle(tester);
-    expect(picker, findsNothing);
-    await type(tester, 'p');
-    await settle(tester);
-    await type(tester, 'q');
-    await settle(tester);
-    expect(picker, findsNothing, reason: 'q closes');
-    await type(tester, 'p');
-    await settle(tester);
+    expect(picker, findsOneWidget);
+    expect(tester.widget<EditableText>(editable).controller.text, isEmpty);
     await press(tester, LogicalKeyboardKey.escape);
     await settle(tester);
     expect(picker, findsNothing);
+    await type(tester, 'p');
+    await settle(tester);
+    await press(tester, LogicalKeyboardKey.enter);
+    await settle(tester);
+    expect(picker, findsNothing, reason: 'Enter closes');
     controller.toggleDayMode();
     await settle(tester);
   });
@@ -460,7 +450,10 @@ void main() {
     await press(tester, LogicalKeyboardKey.escape);
     await settle(tester);
     expect(find.byType(PlannerPoiDetails), findsNothing);
-    // Esc on the plain map clears the search.
+    // Esc on the plain map: the highlight first, then the search.
+    await press(tester, LogicalKeyboardKey.escape);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('search_result_0')), findsOneWidget, reason: 'only the highlight went');
     await press(tester, LogicalKeyboardKey.escape);
     await settle(tester);
     expect(find.byKey(const ValueKey('search_result_0')), findsNothing);

@@ -11,7 +11,7 @@ import '../theme/palette.dart';
 import '../utils/coordinate_utils.dart' show formatLat, formatLon, maidenhead;
 import '../widgets/keyboard_nav.dart';
 import 'planner_controller.dart';
-import 'planner_keys_ui.dart' show ProgramListKeys, programKeysText, revealRow;
+import 'planner_keys_ui.dart' show BarPinButton, ProgramListKeys, programKeysText, programListKeysHint, revealRow;
 import 'planner_search.dart';
 import 'planner_shortcuts.dart' show programKeyLetters, waypointKeyBindings;
 
@@ -31,49 +31,100 @@ class CategoryChips extends StatelessWidget {
         spacing: 4,
         runSpacing: 4,
         children: [
-          for (final (i, cat) in c.categories.indexed)
-            Tooltip(
-              message: '${c.isEmpty(cat) ? '${cat.label} — no data in this build' : cat.label}'
-                  '${i < 9 ? ' (${i + 1})' : ''}'
-                  '${programKeyLetters[cat] == null ? '' : ' · t ${programKeyLetters[cat]} toggles, T ${programKeyLetters[cat]} only'}',
-              child: FilterChip(
-                key: ValueKey('chip_${cat.id}'),
-                selected: c.isEnabled(cat),
-                onSelected: (on) => c.setEnabled(cat, on),
-                showCheckmark: false,
-                visualDensity: VisualDensity.compact,
-                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                padding: const EdgeInsets.symmetric(horizontal: 2),
-                labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-                backgroundColor: Colors.black,
-                selectedColor: p.poi(cat).withValues(alpha: 0.22),
-                side: BorderSide(color: c.isEnabled(cat) ? p.poi(cat) : p.border),
-                avatar: c.isLoading(cat)
-                    ? SizedBox.square(
-                        dimension: 10, child: CircularProgressIndicator(strokeWidth: 1.5, color: p.poi(cat)))
-                    : _Dot(color: p.poi(cat), hollow: !c.isEnabled(cat)),
-                label: Row(mainAxisSize: MainAxisSize.min, children: [
-                  // The key that toggles it (1–9). A RichText, so the chip's
-                  // own text stays exactly the tag.
-                  if (i < 9) ...[
-                    RichText(
-                        key: ValueKey('chip_key_${cat.id}'),
-                        text: TextSpan(
-                            text: '${i + 1}',
-                            style: TextStyle(fontSize: 10, color: p.textFaint, fontFamily: 'monospace'))),
-                    const SizedBox(width: 4),
-                  ],
-                  Text(cat.tag,
-                      style: TextStyle(
-                          fontSize: 12,
-                          color: c.isEnabled(cat) ? p.textPrimary : p.textDim,
-                          decoration: c.isEmpty(cat) ? TextDecoration.lineThrough : null)),
-                ]),
-              ),
-            ),
+          // The bar: the pinned programs (the user's choice and order,
+          // default all) with their digits 1–9; then, after a divider, the
+          // ones on but not pinned (program order, lighter outline, their
+          // t + letter instead of a digit: digits never shift when
+          // programs go on or off).
+          for (final (i, cat) in c.pinnedCategories.indexed) _chip(context, c, cat, i < 9 ? '${i + 1}' : null),
+          if (c.emergedCategories.isNotEmpty)
+            Container(
+                key: const ValueKey('bar_divider'),
+                width: 1,
+                height: 22,
+                margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
+                color: p.border),
+          for (final cat in c.emergedCategories)
+            _chip(context, c, cat, programKeyLetters[cat] == null ? null : 't${programKeyLetters[cat]}'),
         ],
       ),
     );
+  }
+
+  /// One chip; [keyText] is the key shown before the tag (a digit for a
+  /// pinned program, `t` + letters for an emerged one).
+  static Widget _chip(BuildContext context, PlannerController c, PoiCategory cat, String? keyText) {
+    final p = Palette.of(c.dayMode), pinned = c.isPinned(cat), letters = programKeyLetters[cat];
+    return Tooltip(
+      message: '${c.isEmpty(cat) ? '${cat.label} — no data in this build' : cat.label}'
+          '${pinned && keyText != null ? ' ($keyText)' : ''}'
+          '${letters == null ? '' : ' · t $letters toggles, T $letters only'}'
+          '${pinned ? '' : ' · on, not pinned: right-click to pin'}',
+      child: GestureDetector(
+        // Right-click / long-press: pin to / remove from the bar.
+        onSecondaryTapUp: (d) => _barMenu(context, c, cat, d.globalPosition),
+        onLongPressStart: (d) => _barMenu(context, c, cat, d.globalPosition),
+        child: FilterChip(
+          key: ValueKey('chip_${cat.id}'),
+          selected: c.isEnabled(cat),
+          onSelected: (on) => c.setEnabled(cat, on),
+          showCheckmark: false,
+          visualDensity: VisualDensity.compact,
+          materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          padding: const EdgeInsets.symmetric(horizontal: 2),
+          labelPadding: const EdgeInsets.symmetric(horizontal: 4),
+          backgroundColor: Colors.black,
+          selectedColor: p.poi(cat).withValues(alpha: pinned ? 0.22 : 0.10),
+          // Emerged (on, not pinned): a lighter outline.
+          side: BorderSide(
+              color: !c.isEnabled(cat)
+                  ? p.border
+                  : pinned
+                      ? p.poi(cat)
+                      : p.poi(cat).withValues(alpha: 0.45)),
+          avatar: c.isLoading(cat)
+              ? SizedBox.square(dimension: 10, child: CircularProgressIndicator(strokeWidth: 1.5, color: p.poi(cat)))
+              : _Dot(color: p.poi(cat), hollow: !c.isEnabled(cat)),
+          label: Row(mainAxisSize: MainAxisSize.min, children: [
+            // The key that toggles it. A RichText, so the chip's own text
+            // stays exactly the tag.
+            if (keyText != null) ...[
+              RichText(
+                  key: ValueKey('chip_key_${cat.id}'),
+                  text: TextSpan(
+                      text: keyText, style: TextStyle(fontSize: 10, color: p.textFaint, fontFamily: 'monospace'))),
+              const SizedBox(width: 4),
+            ],
+            Text(cat.tag,
+                style: TextStyle(
+                    fontSize: 12,
+                    color: c.isEnabled(cat) ? p.textPrimary : p.textDim,
+                    decoration: c.isEmpty(cat) ? TextDecoration.lineThrough : null)),
+            if (!pinned) ...[
+              const SizedBox(width: 2),
+              Icon(Icons.push_pin_outlined, key: ValueKey('chip_emerged_${cat.id}'), size: 11, color: p.textFaint),
+            ],
+          ]),
+        ),
+      ),
+    );
+  }
+
+  static Future<void> _barMenu(BuildContext context, PlannerController c, PoiCategory cat, Offset at) async {
+    final p = Palette.of(c.dayMode), pinned = c.isPinned(cat);
+    final pin = await showMenu<bool>(
+      context: context,
+      position: RelativeRect.fromLTRB(at.dx, at.dy, at.dx, at.dy),
+      items: [
+        PopupMenuItem(
+          key: ValueKey('chip_menu_pin_${cat.id}'),
+          value: !pinned,
+          child: Text(pinned ? 'Remove ${cat.tag} from the bar' : 'Pin ${cat.tag} to the bar',
+              style: TextStyle(color: p.textPrimary)),
+        ),
+      ],
+    );
+    if (pin != null) c.setPinned(cat, pin);
   }
 }
 
@@ -141,20 +192,21 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
   // Keyboard (the `p` picker's keys, ProgramListKeys): nothing changes for
   // touch — the selection and the letters show once a key is used.
   final _scroll = ScrollController();
-  late final _list = FocusNode(debugLabel: 'programs sheet', skipTraversal: true, onKeyEvent: _onListKey);
-  late final _field = FocusNode(debugLabel: 'programs filter', onKeyEvent: _onFieldKey);
+  late final _list = FocusNode(debugLabel: 'programs sheet', skipTraversal: true, onKeyEvent: _onKey);
+  final _field = FocusNode(debugLabel: 'programs filter');
   final _rowKeys = <PoiCategory, GlobalKey>{};
-  late final _keys = ProgramListKeys(
+  late final ProgramListKeys _keys = ProgramListKeys(
     controller: widget.controller,
     scroll: _scroll,
     rowExtent: 52,
     changed: () => setState(() {}),
     close: () => Navigator.maybePop(context),
-    focusFilter: () {
-      if (widget.controller.categories.length > 8) _field.requestFocus();
-    },
-    focusList: _list.requestFocus,
+    filter: _filter,
+    // A typed letter starts the filter (the field shows with > 8 programs;
+    // never focused by itself, so touch gets no on-screen keyboard).
+    filterField: widget.controller.categories.length > 8 ? _field : null,
     reveal: _reveal,
+    onBarChanged: (cat) => _keys.sel = _shown(widget.controller).indexOf(cat).clamp(0, 1 << 20),
   );
 
   @override
@@ -166,8 +218,7 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
     super.dispose();
   }
 
-  KeyEventResult _onListKey(FocusNode _, KeyEvent e) => _keys.onListKey(e, _shown(widget.controller));
-  KeyEventResult _onFieldKey(FocusNode _, KeyEvent e) => _keys.onFieldKey(e, _shown(widget.controller));
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) => _keys.onKey(e, _shown(widget.controller));
 
   /// Rows differ in height (two-line labels): ensureVisible when built,
   /// else an estimated jump first.
@@ -186,11 +237,14 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
     });
   }
 
+  /// The bar programs first (in bar order), then the rest.
   List<PoiCategory> _shown(PlannerController c) {
     final q = _filter.text.trim().toLowerCase();
-    if (q.isEmpty) return c.categories;
+    final bar = c.barCategories;
+    final all = [...bar, for (final cat in c.categories) if (!bar.contains(cat)) cat];
+    if (q.isEmpty) return all;
     return [
-      for (final cat in c.categories)
+      for (final cat in all)
         if (cat.tag.toLowerCase().contains(q) || cat.label.toLowerCase().contains(q) || cat.id.contains(q)) cat,
     ];
   }
@@ -260,8 +314,7 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
                   onChanged: (_) => setState(() => _keys.sel = 0),
                 ),
               ),
-            KeyHintsBar('j k move · Space toggle · o only · a all · n none · / filter · Enter / Esc close',
-                dayMode: c.dayMode),
+            KeyHintsBar(programListKeysHint, dayMode: c.dayMode),
             Divider(height: 1, color: p.divider),
             Flexible(
               child: ListView.builder(
@@ -316,7 +369,8 @@ class _ProgramsSheetState extends State<ProgramsSheet> {
                   style: TextStyle(color: on ? p.textPrimary : p.textSecondary, fontSize: 13)),
             ),
             const SizedBox(width: 8),
-            KeyHint(programKeysText(c.categories, cat), dayMode: c.dayMode),
+            KeyHint(programKeysText(c.pinnedCategories, cat), dayMode: c.dayMode),
+            BarPinButton(controller: c, category: cat, size: 22),
             Icon(on ? Icons.check_box : Icons.check_box_outline_blank, size: 22, color: on ? p.poi(cat) : p.textDim),
           ]),
         ),
@@ -481,27 +535,75 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
   final _scroll = ScrollController();
 
   /// A result was selected with ↓ / ↑ in the box since the last edit: Enter
-  /// opens it instead of searching again.
+  /// opens it even though the query was edited.
   bool _arrowSel = false;
 
-  /// ↓ / ↑ (Ctrl+N / Ctrl+P, Ctrl+J / Ctrl+K) in the box move through the
-  /// results; Enter then opens the selected one.
+  /// The query of the last search run (or running); Enter on the same text
+  /// opens the highlighted result instead of searching again.
+  String? _query;
+
+  /// Keys that arrived while the search was still running, applied once its
+  /// results are in: ↓ / ↑ steps, and Enter (open the highlighted result,
+  /// else the first).
+  int _pendingSteps = 0;
+  bool _pendingOpen = false;
+
+  /// The field's key handler took this Enter: the text input action the
+  /// browser sends for the same press right after the key event
+  /// (onSubmitted) must not search again.
+  bool _swallowSubmit = false;
+
+  /// In the box (before the text field's own keys):
+  /// - ↓ / ↑, Ctrl+N / Ctrl+P, Ctrl+J / Ctrl+K move the highlight (kept for
+  ///   when the results arrive while a search runs);
+  /// - Enter: opens the highlighted result if the query is the searched one
+  ///   (or the result was picked with the arrows since the last edit);
+  ///   while that search runs, opens the first result once it is in; else
+  ///   searches;
+  /// - Esc: clears the highlight (the app shell then takes Esc to leave the
+  ///   field).
   KeyEventResult _onFieldKey(FocusNode _, KeyEvent e) {
     if (!isKeyPress(e)) return KeyEventResult.ignored;
     final k = chordOf(e);
+    if (e is KeyDownEvent && k != KeyChord.enter) _swallowSubmit = false;
     final d = listMoveOf(k, vim: false);
-    if (d != 0 && hasResults) {
-      step(d);
+    if (d != 0 && (hasResults || _busy)) {
+      move(d);
       _arrowSel = true;
       return KeyEventResult.handled;
     }
-    if (k == KeyChord.enter && _arrowSel && hasSelection && e is KeyDownEvent) {
-      openSelected();
-      widget.onSubmitted?.call();
+    if (k == KeyChord.esc && e is KeyDownEvent && clearSelection()) return KeyEventResult.handled;
+    if (k == KeyChord.enter) {
+      if (e is! KeyDownEvent) return KeyEventResult.handled;
+      if (_text.value.composing.isValid) return KeyEventResult.ignored; // the IME commits
+      _swallowSubmit = true;
+      _enter();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
+
+  /// Enter in the box (from its key or the text input action).
+  void _enter() {
+    final same = _query != null && _text.text == _query;
+    if (hasSelection && (_arrowSel || same)) {
+      widget.onSubmitted?.call(); // the keyboard to the map first, then the details on top
+      openSelected();
+    } else if (_busy && same) {
+      _pendingOpen = true;
+    } else {
+      _submit(_text.text);
+    }
+  }
+
+  void _onSubmitted(String q) {
+    if (_swallowSubmit) {
+      _swallowSubmit = false;
+      return;
+    }
+    _enter();
+  }
+
   static const _rowHeight = 48.0;
 
   /// Shortest interval between two progress refreshes while searching.
@@ -552,6 +654,10 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
   /// A result is selected (Enter opens it).
   bool get hasSelection => _sel != null && hasResults;
 
+  /// A search is running (keys for its results are kept: [move],
+  /// [openWhenReady]).
+  bool get isSearching => _busy;
+
   /// `/`: the keyboard into the box, its text selected.
   void focus() {
     _focus.requestFocus();
@@ -577,6 +683,33 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
     widget.onSelect?.call(r[_sel!]);
   }
 
+  /// ↓ / ↑ (in the box, or on the map while results are listed): moves the
+  /// highlight; while a search runs, the steps apply to its results.
+  void move(int delta) {
+    if (_busy) {
+      _pendingSteps += delta;
+    } else {
+      step(delta);
+    }
+  }
+
+  /// Enter while a search runs: opens the highlighted result (else the
+  /// first) once the results are in.
+  void openWhenReady() {
+    if (_busy) _pendingOpen = true;
+  }
+
+  /// Esc: drops the highlight (and keys kept for a running search); false
+  /// when there was none.
+  bool clearSelection() {
+    if (_sel == null && _pendingSteps == 0 && !_pendingOpen) return false;
+    _pendingSteps = 0;
+    _pendingOpen = false;
+    _arrowSel = false;
+    if (_sel != null) setState(() => _sel = null);
+    return true;
+  }
+
   /// Enter on the map: opens the selected result (the list stays for n / N).
   void openSelected() {
     final r = _results, i = _sel;
@@ -588,6 +721,9 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
   void clear() {
     if (isClear && !_busy) return;
     _gen++;
+    _query = null;
+    _pendingSteps = 0;
+    _pendingOpen = false;
     setState(() {
       _text.clear();
       _results = null;
@@ -615,6 +751,10 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
   /// a spinner would redraw the whole map every frame and slow the search.
   Future<void> _run(String q) async {
     final gen = ++_gen;
+    _query = q;
+    _arrowSel = false;
+    _pendingSteps = 0;
+    _pendingOpen = false;
     bool stale() => !mounted || gen != _gen;
     _sinceProgress
       ..reset()
@@ -645,22 +785,35 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
       if (!stale()) setState(() => _busy = false);
     }
     if (stale()) return;
+    final steps = _pendingSteps, open = _pendingOpen;
+    _pendingSteps = 0;
+    _pendingOpen = false;
     if (r.length == 1) {
+      // One result: opened directly (keys kept for it change nothing).
       widget.onPick(r.first);
       setState(() {
         _results = null;
         _sel = null;
       });
-    } else {
-      setState(() {
-        _results = r;
-        _sel = null;
-      });
+      return;
+    }
+    setState(() {
+      _results = r;
+      _sel = null;
+    });
+    if (r.isEmpty) return;
+    // Keys typed while it ran: ↓ ↓ Enter opens the second result.
+    if (steps != 0) step(steps);
+    if (open) {
+      if (_sel == null) setState(() => _sel = 0);
+      openSelected();
     }
   }
 
   void _pick(SearchResult r) {
     _gen++; // a search still running stops
+    _pendingSteps = 0;
+    _pendingOpen = false;
     widget.onPick(r);
     setState(() {
       _busy = false;
@@ -703,8 +856,14 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                       ),
               ),
               textInputAction: TextInputAction.search,
-              onChanged: (_) => setState(() => _arrowSel = false),
-              onSubmitted: _submit,
+              onChanged: (_) => setState(() {
+                _arrowSel = false;
+                _swallowSubmit = false;
+              }),
+              onSubmitted: _onSubmitted,
+              // Enter keeps the keyboard here (the default would drop it):
+              // [_enter] decides where it goes.
+              onEditingComplete: () {},
             ),
           ),
           if (_busy)

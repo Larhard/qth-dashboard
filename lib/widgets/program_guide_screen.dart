@@ -9,7 +9,7 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
-import 'package:flutter/services.dart' show KeyEvent, KeyRepeatEvent;
+import 'package:flutter/services.dart' show KeyDownEvent, KeyEvent, KeyRepeatEvent;
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/poi_category.dart';
@@ -20,11 +20,41 @@ import '../theme/palette.dart';
 import 'keyboard_nav.dart';
 import 'poi_widgets.dart' show PoiTag;
 
-/// The program list's keys (listed in the web planner's `?` help).
+/// The program list's keys (listed in the web planner's `?` help). Typing
+/// filters at once (tag or name); j k / l only while the filter field does
+/// not have the keyboard.
 const guideListKeyBindings = [
-  KeyBinding('move', 'Next / previous program', [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
-  KeyBinding('open', 'Open its guide', [KeyChord.enter, KeyChord.char('l'), KeyChord.right]),
+  KeyBinding('move', 'Next / previous program (type to filter)', [
+    KeyChord.down,
+    KeyChord.up,
+    KeyChord.ctrl('n'),
+    KeyChord.ctrl('p'),
+    KeyChord.char('j'),
+    KeyChord.char('k'),
+  ]),
+  KeyBinding('open', 'Open its guide (Esc: clears the filter, then closes)',
+      [KeyChord.enter, KeyChord.char('l'), KeyChord.right]),
 ];
+
+/// The programs of [cats] whose tag, name or id contain [query] (case
+/// ignored): tag matches first, then name word starts, then the rest.
+List<PoiCategory> filterGuidePrograms(List<PoiCategory> cats, String query) {
+  final q = query.trim().toLowerCase();
+  if (q.isEmpty) return cats;
+  int? rank(PoiCategory c) {
+    final tag = c.tag.toLowerCase(), label = c.label.toLowerCase();
+    if (tag.startsWith(q) || c.id.startsWith(q)) return 0;
+    if (label.startsWith(q) || label.contains(' $q')) return 1;
+    if (tag.contains(q) || label.contains(q) || c.id.contains(q)) return 2;
+    return null;
+  }
+
+  final hits = [
+    for (final (i, c) in cats.indexed)
+      if (rank(c) case final r?) (c, r, i),
+  ]..sort((a, b) => a.$2 != b.$2 ? a.$2.compareTo(b.$2) : a.$3.compareTo(b.$3));
+  return [for (final h in hits) h.$1];
+}
 
 /// A program guide's keys. h / l switch program only without a reference.
 const guideKeyBindings = [
@@ -540,17 +570,32 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
   ProgramGuideService get _svc => widget.service ?? ProgramGuideService.instance;
   late final Future<ProgramGuides> _future = _svc.load();
 
-  // Keyboard ([guideListKeyBindings]): one focus node per program row.
+  // Keyboard ([guideListKeyBindings]): one focus node per program row; a
+  // filter field (typing filters at once; never focused by itself, so a
+  // phone shows no on-screen keyboard until it is tapped).
   final _nodes = <PoiCategory, FocusNode>{};
-  List<PoiCategory> _shown = const [];
+  final _filter = TextEditingController();
+  final _field = FocusNode(debugLabel: 'guide filter');
+  List<PoiCategory> _all = const [];
+
+  /// The highlighted row (of the shown ones); null: none yet.
+  int? _sel;
+
+  /// ↓ / ↑ typed before the list was loaded.
+  int _pending = 0;
 
   FocusNode _node(PoiCategory c) => _nodes.putIfAbsent(c, () => FocusNode(debugLabel: 'guide ${c.id}'));
+
+  List<PoiCategory> get _shown => filterGuidePrograms(_all, _filter.text);
 
   @override
   void dispose() {
     for (final n in _nodes.values) {
       n.dispose();
     }
+    _filter.dispose();
+    _field.dispose();
+    _listFocus.dispose();
     super.dispose();
   }
 
@@ -559,34 +604,88 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
       : Navigator.of(context).push(MaterialPageRoute<void>(
           builder: (_) => ProgramGuideScreen(category: c, dayMode: widget.dayMode, service: widget.service)));
 
-  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
-    if (!isKeyPress(e) || textInputFocused() || _shown.isEmpty) return KeyEventResult.ignored;
-    final k = chordOf(e);
-    final b = bindingOf(guideListKeyBindings, k);
-    if (b == null) return KeyEventResult.ignored;
-    final at = _shown.indexWhere((c) => _nodes[c]?.hasPrimaryFocus ?? false);
-    if (b.id == 'move') {
-      final d = listMoveOf(k);
-      final i = at < 0 ? (d > 0 ? 0 : _shown.length - 1) : (at + d).clamp(0, _shown.length - 1);
-      final n = _node(_shown[i]);
-      n.requestFocus();
+  /// Highlights row [i]: focused when the list has the keyboard (the field
+  /// keeps it while typing), brought into view.
+  void _highlight(int i) {
+    final shown = _shown;
+    if (shown.isEmpty) return;
+    i = i.clamp(0, shown.length - 1);
+    setState(() => _sel = i);
+    final n = _node(shown[i]);
+    if (!_field.hasFocus) n.requestFocus();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
       final ctx = n.context;
-      if (ctx != null) Scrollable.ensureVisible(ctx, alignment: 0.5);
+      if (mounted && ctx != null && ctx.mounted) Scrollable.ensureVisible(ctx, alignment: 0.5);
+    });
+  }
+
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) {
+    if (!isKeyPress(e)) return KeyEventResult.ignored;
+    final k = chordOf(e);
+    if (k == null) return KeyEventResult.ignored;
+    if (e is KeyDownEvent && k != KeyChord.enter) _swallowSubmit = false;
+    final typing = _field.hasFocus;
+    if (textInputFocused() && !typing) return KeyEventResult.ignored;
+    // Ctrl+J / Ctrl+K stay the planner's (Ctrl+K: the palette).
+    final d = k.ctrl && (k.char == 'j' || k.char == 'k') ? 0 : listMoveOf(k, vim: !typing);
+    if (d != 0) {
+      if (_all.isEmpty) {
+        _pending += d;
+      } else {
+        final at = _sel ?? -1;
+        _highlight(at < 0 ? (d > 0 ? 0 : _shown.length - 1) : at + d);
+      }
       return KeyEventResult.handled;
     }
-    // open: Enter on a focused row activates it (Flutter's own key).
-    if (at < 0 || e is KeyRepeatEvent) return k == KeyChord.enter ? KeyEventResult.ignored : KeyEventResult.handled;
-    if (k == KeyChord.enter) return KeyEventResult.ignored;
-    _openCategory(_shown[at]);
-    return KeyEventResult.handled;
+    if (k == KeyChord.esc && e is KeyDownEvent && _filter.text.isNotEmpty) {
+      setState(() {
+        _filter.clear();
+        _sel = null;
+      });
+      if (typing) FocusScope.of(context).requestFocus(_listFocus);
+      return KeyEventResult.handled;
+    }
+    final open = k == KeyChord.enter || (!typing && (k == const KeyChord.char('l') || k == KeyChord.right));
+    if (open) {
+      if (e is KeyRepeatEvent) return KeyEventResult.handled;
+      final shown = _shown;
+      final i = _sel ?? (_filter.text.isNotEmpty ? 0 : -1);
+      if (i < 0 || i >= shown.length) return KeyEventResult.ignored; // a focused button presses itself
+      // The browser also sends the field's text input action for this press.
+      _swallowSubmit = typing;
+      _openCategory(shown[i]);
+      return KeyEventResult.handled;
+    }
+    // A letter typed in the list: into the filter (the field takes over).
+    if (!typing && !k.ctrl && k.char != null && k.char != ' ' && e is KeyDownEvent && _all.isNotEmpty) {
+      final t = _filter.text + k.char!;
+      _filter.value = TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
+      setState(() => _sel = 0);
+      _field.requestFocus();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  final _listFocus = FocusNode(debugLabel: 'guide list', skipTraversal: true);
+  bool _swallowSubmit = false;
+
+  /// First build with data: keys typed while loading are applied.
+  void _loaded() {
+    if (_pending == 0) return;
+    final d = _pending;
+    _pending = 0;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _highlight(d > 0 ? d - 1 : _shown.length + d);
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final p = Palette.of(widget.dayMode);
     return Focus(
+      focusNode: _listFocus,
       autofocus: true,
-      skipTraversal: true,
       onKeyEvent: _onKey,
       child: Scaffold(
       backgroundColor: Colors.black,
@@ -605,8 +704,13 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
           }
           final guides = snap.data;
           if (guides == null) return Center(child: CircularProgressIndicator(color: p.textDim));
-          final list = guides.ordered;
-          _shown = [for (final g in list) if (g.category case final c?) c];
+          final byCat = {for (final g in guides.ordered) if (g.category case final c?) c: g};
+          if (_all.isEmpty) {
+            _all = byCat.keys.toList();
+            _loaded();
+          }
+          final shown = _shown;
+          final sel = _sel == null || shown.isEmpty ? null : _sel!.clamp(0, shown.length - 1);
           return ListView(
             // Every row built (about 20), so the keys can reach each one.
             scrollCacheExtent: const ScrollCacheExtent.pixels(4000),
@@ -614,7 +718,40 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
             children: [
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: KeyHintsBar('j k move · Enter / l open · q close', dayMode: widget.dayMode),
+                child: KeyHintsBar('type to filter · ↓ ↑ / j k move · Enter / l open · Esc clear / close',
+                    dayMode: widget.dayMode),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                child: TextField(
+                  key: const ValueKey('programGuideFilter'),
+                  controller: _filter,
+                  focusNode: _field,
+                  style: TextStyle(color: p.textPrimary, fontSize: 14),
+                  cursorColor: p.textPrimary,
+                  decoration: InputDecoration(
+                    isDense: true,
+                    hintText: 'Filter — SOTA, parks, lighthouses…',
+                    hintStyle: TextStyle(color: p.textDim),
+                    prefixIcon: Icon(Icons.search, color: p.textDim, size: 20),
+                    enabledBorder: OutlineInputBorder(borderSide: BorderSide(color: p.border)),
+                    focusedBorder: OutlineInputBorder(borderSide: BorderSide(color: p.textDim)),
+                  ),
+                  onChanged: (_) => setState(() {
+                    _swallowSubmit = false;
+                    _sel = _filter.text.isEmpty ? null : 0;
+                  }),
+                  onSubmitted: (_) {
+                    if (_swallowSubmit) {
+                      _swallowSubmit = false;
+                      return;
+                    }
+                    final s = _shown;
+                    if (s.isNotEmpty) _openCategory(s[(_sel ?? 0).clamp(0, s.length - 1)]);
+                  },
+                  // Enter keeps the keyboard here unless a guide opens.
+                  onEditingComplete: () {},
+                ),
               ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
@@ -624,20 +761,26 @@ class _ProgramListScreenState extends State<ProgramListScreen> {
                     'to tick the steps for that reference.',
                     style: TextStyle(fontSize: 12, color: p.textDim, height: 1.35)),
               ),
-              for (final g in list)
-                if (g.category case final c?)
-                  ListTile(
-                    key: ValueKey('programGuide_${c.id}'),
-                    focusNode: _node(c),
-                    leading: PoiTag(c, dayMode: widget.dayMode, fontSize: 11),
-                    title: Text(c.label, style: TextStyle(color: p.textPrimary)),
-                    subtitle: Text(g.summary,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: p.textDim, height: 1.3)),
-                    trailing: Icon(Icons.chevron_right, color: p.textDim),
-                    onTap: () => _openCategory(c),
-                  ),
+              if (shown.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.all(16),
+                  child: Text('No program matches', style: TextStyle(color: p.textDim)),
+                ),
+              for (final (i, c) in shown.indexed)
+                ListTile(
+                  key: ValueKey('programGuide_${c.id}'),
+                  focusNode: _node(c),
+                  selected: i == sel,
+                  selectedTileColor: p.rippleMuted.withValues(alpha: 0.22),
+                  leading: PoiTag(c, dayMode: widget.dayMode, fontSize: 11),
+                  title: Text(c.label, style: TextStyle(color: p.textPrimary)),
+                  subtitle: Text(byCat[c]!.summary,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: p.textDim, height: 1.3)),
+                  trailing: Icon(Icons.chevron_right, color: p.textDim),
+                  onTap: () => _openCategory(c),
+                ),
             ],
           );
         },

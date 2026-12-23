@@ -24,8 +24,13 @@ class FakeHost implements PlannerCommandHost {
   @override
   final List<PoiCategory> layers;
 
+  /// Null: the bar is every layer (the default).
+  List<PoiCategory>? bar;
   @override
-  bool get dayMode => true;
+  List<PoiCategory> get barLayers => bar ?? layers;
+
+  @override
+  bool dayMode = true;
   @override
   void showHelp() => calls.add('help');
   @override
@@ -33,7 +38,13 @@ class FakeHost implements PlannerCommandHost {
   @override
   void escape(KeyContext from) => calls.add('esc ${from.name}');
   @override
-  void toggleNight() => calls.add('night');
+  void toggleNight() {
+    calls.add('night');
+    dayMode = !dayMode;
+  }
+
+  @override
+  void showHint(String text) => calls.add('hint');
   @override
   void toggleBandplan() => calls.add('bandplan');
   @override
@@ -208,6 +219,11 @@ void main() {
       expect(id(const KeyChord.ctrl('k')), Cmd.palette);
       expect(id(KeyChord.esc), Cmd.close);
       expect(id(c('d')), Cmd.night);
+      expect(id(c('D')), Cmd.day);
+      expect(id(c('m')), Cmd.menu);
+      expect(id(const KeyChord.key(LogicalKeyboardKey.f10)), Cmd.menu);
+      expect(id(c('.')), Cmd.goToMyLocation);
+      expect(id(c('M')), isNull);
       expect(id(c('b')), Cmd.bandplan);
       expect(id(c('g')), Cmd.guides);
       expect(id(c('p')), Cmd.picker);
@@ -239,7 +255,25 @@ void main() {
     test('tooltips carry the key: "Bandplan (b)"', () {
       expect(cmds.firstWhere((x) => x.id == Cmd.bandplan).tip(), 'Bandplan (b)');
       expect(cmds.firstWhere((x) => x.id == Cmd.help).tip(), 'Keyboard shortcuts (?)');
-      expect(cmds.firstWhere((x) => x.id == Cmd.night).tip('Day mode'), 'Day mode (d)');
+      expect(cmds.firstWhere((x) => x.id == Cmd.night).tip('Night mode'), 'Night mode (d)');
+      expect(cmds.firstWhere((x) => x.id == Cmd.day).tip('Day mode'), 'Day mode (Shift+D)');
+    });
+
+    test('d turns night on (again: a hint, no change); Shift+D turns it off (again: a hint)', () {
+      final host = FakeHost();
+      final dd = PlannerKeyDispatcher(commands: plannerCommands(host));
+      addTearDown(dd.dispose);
+      dd.handle(c('d'), KeyContext.map);
+      expect(host.dayMode, isFalse);
+      dd.handle(c('d'), KeyContext.map);
+      expect(host.dayMode, isFalse, reason: 'd is not a toggle');
+      dd.handle(c('D'), KeyContext.map);
+      expect(host.dayMode, isTrue);
+      dd.handle(c('D'), KeyContext.map);
+      expect(host.dayMode, isTrue);
+      expect(host.calls, ['night', 'hint', 'night', 'hint']);
+      dd.handle(c('d'), KeyContext.screen);
+      expect(host.dayMode, isFalse, reason: 'on the screens too');
     });
   });
 
@@ -389,10 +423,10 @@ void main() {
       expect(d.handle(c('t'), KeyContext.screen), KeyEventResult.ignored);
     });
 
-    test('Shift+digit shows only that layer; a, w, W, M; Enter places a waypoint in add mode', () {
+    test('Shift+digit shows only that layer; a, w, W, m; Enter places a waypoint in add mode', () {
       d.handle(KeyChord.shiftDigit(2), KeyContext.map);
       expect(host.calls, ['solo sota']);
-      for (final k in ['a', 'w', 'W', 'M']) {
+      for (final k in ['a', 'w', 'W', 'm']) {
         d.handle(c(k), KeyContext.map);
       }
       expect(host.calls.skip(1), ['add_mode', 'waypoints', 'focus_waypoints', 'menu']);

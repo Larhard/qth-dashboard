@@ -103,19 +103,19 @@ const paletteKeyBindings = [
   KeyBinding('close', 'Close the palette', [KeyChord.esc]),
 ];
 
-/// The `p` program picker (and the phone's Programs sheet), list mode.
-/// `/` starts the filter: then letters are typed, ↑ ↓ / Ctrl+N Ctrl+P still
-/// move, Space still toggles, Enter / Esc go back to the list.
+/// The `p` program picker (and the phone's Programs sheet). Letters filter
+/// at once (no `/`), so the list's own keys use Ctrl (handled in
+/// planner_keys_ui.dart; also Home / End first / last, 1–9 toggle).
 const pickerKeyBindings = [
-  KeyBinding('move', 'Move', [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
-  KeyBinding('top', 'First / last program', [KeyChord.char('g'), KeyChord.char('G'), KeyChord.home, KeyChord.end]),
+  KeyBinding('move', 'Move (type to filter)',
+      [KeyChord.down, KeyChord.up, KeyChord.ctrl('n'), KeyChord.ctrl('p'), KeyChord.ctrl('j'), KeyChord.ctrl('k')]),
   KeyBinding('toggle', 'Toggle the selected program', [KeyChord.space]),
-  KeyBinding('solo', 'Only the selected program', [KeyChord.char('o')]),
-  KeyBinding('all', 'All on (the listed ones)', [KeyChord.char('a')]),
-  KeyBinding('none', 'All off (the listed ones)', [KeyChord.char('n')]),
-  KeyBinding('filter', 'Filter: type a name (↑ ↓ move, Space toggles, Enter / Esc back to the list)',
-      [KeyChord.char('/')]),
-  KeyBinding('close', 'Close', [KeyChord.enter, KeyChord.esc, KeyChord.char('q')]),
+  KeyBinding('solo', 'Only the selected program', [KeyChord.ctrl('o')]),
+  KeyBinding('all', 'All listed on', [KeyChord.ctrl('a')]),
+  KeyBinding('none', 'All listed off', [KeyChord.ctrl('d')]),
+  KeyBinding('pin', 'Pin to / unpin from the top bar (digits 1–9 follow the pinned order; Alt+↑ ↓ reorder it)',
+      [KeyChord.ctrl('b')]),
+  KeyBinding('close', 'Close (Esc: clears the filter first)', [KeyChord.enter, KeyChord.esc]),
 ];
 
 /// A focused waypoint in the side panel.
@@ -258,6 +258,9 @@ abstract interface class PlannerCommandHost {
 
   bool get dayMode;
   void toggleNight();
+
+  /// A short note (a snack bar): "already on" and the like.
+  void showHint(String text);
   void toggleBandplan();
   void toggleGuides();
 
@@ -273,8 +276,12 @@ abstract interface class PlannerCommandHost {
   bool get hasSearchSelection;
   void openSearchSelection();
 
-  /// The layers in the order the chips show them.
+  /// Every layer (program), in the planner's order.
   List<PoiCategory> get layers;
+
+  /// The programs pinned to the top bar, in bar order: digits 1–9 (and
+  /// Shift+digit) are the first nine.
+  List<PoiCategory> get barLayers;
   bool isLayerOn(PoiCategory c);
   void setLayer(PoiCategory c, bool on);
   void openProgramPicker();
@@ -329,6 +336,7 @@ abstract final class Cmd {
       close = 'close',
       closeScreen = 'close_screen',
       night = 'night',
+      day = 'day',
       bandplan = 'bandplan',
       guides = 'guides',
       search = 'search',
@@ -375,6 +383,7 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
       run: (n, _) => h.pan(fx, fy, n));
   const s = PlannerTuning.keyPanFraction, b = PlannerTuning.keyPanBigFraction;
   final layers = h.layers;
+  final bar = h.barLayers;
   return [
     // General
     PlannerCommand(
@@ -407,18 +416,32 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         inPalette: false,
         run: (_, c) => h.escape(c)),
     PlannerCommand(
+        // Not a toggle (a stray d must not light the screen up at night):
+        // d turns night on, Shift+D turns it off; the toolbar button toggles.
         id: Cmd.night,
-        label: 'Day / night mode',
+        label: 'Night mode (pure red) on',
         group: ShortcutGroup.general,
         keys: const [KeyChord.char('d')],
-        aliases: const ['night', 'day', 'dark', 'red'],
-        run: (_, __) => h.toggleNight()),
+        aliases: const ['night', 'dark', 'red'],
+        run: (_, __) => h.dayMode ? h.toggleNight() : h.showHint('Night mode is already on — Shift+D for day')),
+    PlannerCommand(
+        id: Cmd.day,
+        label: 'Day mode (night mode off)',
+        group: ShortcutGroup.general,
+        keys: const [KeyChord.char('D')],
+        aliases: const ['day', 'light'],
+        run: (_, __) => h.dayMode ? h.showHint('Day mode is already on') : h.toggleNight()),
     PlannerCommand(
         id: Cmd.menu,
         label: 'Menu (⋮)',
         group: ShortcutGroup.general,
         scope: ShortcutScope.map,
-        keys: const [KeyChord.char('M')],
+        // m for menu; F10 / the Menu key as in desktop apps.
+        keys: const [
+          KeyChord.char('m'),
+          KeyChord.key(LogicalKeyboardKey.f10),
+          KeyChord.key(LogicalKeyboardKey.contextMenu),
+        ],
         aliases: const ['menu', 'more'],
         run: (_, __) => h.openMenu()),
     PlannerCommand(
@@ -507,7 +530,7 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         label: 'Go to my location',
         group: ShortcutGroup.map,
         scope: ShortcutScope.map,
-        keys: const [KeyChord.char('m')],
+        keys: const [KeyChord.char('.')], // "here"
         aliases: const ['me', 'here', 'gps', 'myloc'],
         available: () => h.canLocate,
         run: (_, __) => h.goToMyLocation()),
@@ -528,13 +551,14 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         keys: const [KeyChord.char('p')],
         aliases: const ['programs', 'layers'],
         run: (_, __) => h.openProgramPicker()),
-    for (final (i, cat) in layers.indexed)
+    for (final cat in layers)
+      if (bar.indexOf(cat) case final i)
       PlannerCommand(
           id: Cmd.layer(cat),
           label: 'Toggle ${cat.label} (${cat.tag})',
           group: ShortcutGroup.programs,
           scope: ShortcutScope.map,
-          keys: i < 9 ? [KeyChord.char('${i + 1}')] : const [],
+          keys: i >= 0 && i < 9 ? [KeyChord.char('${i + 1}')] : const [],
           sequences: [if (programSequence('t', cat) case final s when s.isNotEmpty) s],
           aliases: [cat.id, cat.tag.toLowerCase()],
           run: (_, __) => h.setLayer(cat, !h.isLayerOn(cat))),
@@ -545,13 +569,14 @@ List<PlannerCommand> plannerCommands(PlannerCommandHost h) {
         scope: ShortcutScope.map,
         keysNote: 'Shift+1–9 · T + letter',
         inPalette: false),
-    for (final (i, cat) in layers.indexed)
+    for (final cat in layers)
+      if (bar.indexOf(cat) case final i)
       PlannerCommand(
           id: Cmd.solo(cat),
           label: 'Show only ${cat.tag} (again: back)',
           group: ShortcutGroup.programs,
           scope: ShortcutScope.map,
-          keys: i < 9 ? [KeyChord.shiftDigit(i + 1)] : const [],
+          keys: i >= 0 && i < 9 ? [KeyChord.shiftDigit(i + 1)] : const [],
           sequences: [if (programSequence('T', cat) case final s when s.isNotEmpty) s],
           aliases: ['only ${cat.id}', 'only ${cat.tag.toLowerCase()}', 'solo ${cat.tag.toLowerCase()}'],
           inHelp: false,
@@ -679,7 +704,8 @@ class PlannerKeyDispatcher {
       this.countTimeout = const Duration(milliseconds: PlannerTuning.keyCountTimeoutMs),
       this.digitDelay = const Duration(milliseconds: PlannerTuning.keyDigitToggleDelayMs)});
 
-  final List<PlannerCommand> commands;
+  /// Replaced when the bar programs change (the digits follow them).
+  List<PlannerCommand> commands;
   final Duration countTimeout, digitDelay;
 
   /// The pending count ("3", "12") or sequence ("t", "tu") for the corner

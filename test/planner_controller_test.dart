@@ -18,6 +18,7 @@ void main() {
     await GetStorage().remove(PlannerController.enabledKey);
     await GetStorage().remove(PlannerController.tilesKey);
     await GetStorage().remove(PlannerController.viewKey);
+    await GetStorage().remove(PlannerController.barKey);
   });
 
   final sota = fakeTable([('SP/BZ-005', 'Turbacz', 49.54278, 20.11139)]);
@@ -237,6 +238,55 @@ void main() {
       d.viewChanged(0, 0, 99);
       d.flushView();
       expect(PlannerController(data: data()).initialView.zoom, 12.0);
+    });
+  });
+
+  group('bar programs', () {
+    test('default: every program pinned in program order (nothing changes until customised)', () {
+      final c = PlannerController(data: data());
+      expect(c.barCustomised, isFalse);
+      expect(c.barCategories, c.categories);
+      expect(c.pinnedCategories, c.categories);
+    });
+
+    test('pin / unpin / reorder; on-but-unpinned programs emerge after the pinned ones (program order); persisted',
+        () async {
+      final c = PlannerController(data: data());
+      c.setEnabledSet({});
+      for (final cat in [...c.categories]) {
+        c.setPinned(cat, false);
+      }
+      expect(c.barCategories, isEmpty);
+      c.setPinned(PoiCategory.pota, true);
+      c.setPinned(PoiCategory.sota, true);
+      expect(c.barCategories, [PoiCategory.sota, PoiCategory.pota], reason: 'a new pin takes its program-order place');
+      c.movePinned(PoiCategory.sota, 1);
+      expect(c.barCategories, [PoiCategory.pota, PoiCategory.sota]);
+      c.movePinned(PoiCategory.sota, -5);
+      expect(c.barCategories, [PoiCategory.sota, PoiCategory.pota], reason: 'clamped');
+      // On by another route: emerges after the pinned ones; off: gone.
+      c.setEnabled(PoiCategory.gma, true);
+      c.setEnabled(PoiCategory.cityLarge, true);
+      expect(c.pinnedCategories, [PoiCategory.sota, PoiCategory.pota], reason: 'going on never touches the pins');
+      expect(c.emergedCategories, [PoiCategory.cityLarge, PoiCategory.gma], reason: 'emerged in program order');
+      expect(c.barCategories, [PoiCategory.sota, PoiCategory.pota, PoiCategory.cityLarge, PoiCategory.gma]);
+      c.setEnabled(PoiCategory.cityLarge, false);
+      expect(c.emergedCategories, [PoiCategory.gma]);
+      // Pinning an emerged one: its program-order place among the pins
+      // (GMA comes before POTA), permanent (stays when off).
+      c.setPinned(PoiCategory.gma, true);
+      expect(c.pinnedCategories, [PoiCategory.sota, PoiCategory.gma, PoiCategory.pota]);
+      c.setEnabled(PoiCategory.gma, false);
+      expect(c.barCategories, [PoiCategory.sota, PoiCategory.gma, PoiCategory.pota]);
+      c.setPinned(PoiCategory.cityLarge, true);
+      expect(c.pinnedCategories.first, PoiCategory.cityLarge, reason: 'first in program order: goes first');
+      c.setPinned(PoiCategory.cityLarge, false);
+      // A reload reads the bar back.
+      final again = PlannerController(data: data());
+      expect(again.pinnedCategories, [PoiCategory.sota, PoiCategory.gma, PoiCategory.pota]);
+      again.resetBar();
+      expect(again.barCategories, again.categories);
+      expect(GetStorage().read(PlannerController.barKey), isNull);
     });
   });
 }

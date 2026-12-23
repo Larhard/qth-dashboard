@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/planner/planner_search.dart';
@@ -26,7 +27,7 @@ void main() {
   };
 
   Future<GlobalKey<PlannerSearchBoxState>> pump(WidgetTester t, PlannerSearchRunner onSearch,
-      {ValueChanged<SearchResult>? onPick, VoidCallback? onWarmUp}) async {
+      {ValueChanged<SearchResult>? onPick, VoidCallback? onWarmUp, VoidCallback? onSubmitted}) async {
     final key = GlobalKey<PlannerSearchBoxState>();
     await t.pumpWidget(MaterialApp(
       home: Scaffold(
@@ -35,7 +36,12 @@ void main() {
           child: SizedBox(
             width: 360,
             child: PlannerSearchBox(
-                key: key, dayMode: true, onSearch: onSearch, onPick: onPick ?? (_) {}, onWarmUp: onWarmUp),
+                key: key,
+                dayMode: true,
+                onSearch: onSearch,
+                onPick: onPick ?? (_) {},
+                onWarmUp: onWarmUp,
+                onSubmitted: onSubmitted),
           ),
         ),
       ),
@@ -109,5 +115,140 @@ void main() {
     await t.tap(find.byType(TextField));
     await t.pump();
     expect(warm, 1);
+  });
+
+  // ── Keyboard flows (the box alone; the app's map side is in
+  // planner_keyboard_flows_test.dart) ─────────────────────────────────────
+
+  /// A search held until [gate] completes; [runs] counts the searches.
+  ({List<String> runs, List<Completer<List<SearchResult>>> gates}) held() => (runs: <String>[], gates: []);
+
+  Future<void> key(WidgetTester t, LogicalKeyboardKey k, {LogicalKeyboardKey? mod}) async {
+    if (mod != null) await t.sendKeyDownEvent(mod);
+    await t.sendKeyEvent(k);
+    if (mod != null) await t.sendKeyUpEvent(mod);
+    await t.pump();
+  }
+
+  final three = poiSearch('S-1', tables: tables).take(3).toList();
+
+  Future<(GlobalKey<PlannerSearchBoxState>, List<SearchResult>, List<String>, List<Completer<List<SearchResult>>>)>
+      focused(WidgetTester t, {VoidCallback? onSubmitted}) async {
+    final h = held();
+    final picked = <SearchResult>[];
+    final k = await pump(t, (q, {onProgress, cancelled}) {
+      h.runs.add(q);
+      h.gates.add(Completer());
+      return h.gates.last.future;
+    }, onPick: picked.add, onSubmitted: onSubmitted);
+    await t.tap(find.byType(TextField));
+    await t.pump();
+    t.testTextInput.enterText('S-1');
+    await t.pump();
+    return (k, picked, h.runs, h.gates);
+  }
+
+  testWidgets('Enter (key) searches; ↓ Enter typed while it runs open the first result once it is in', (t) async {
+    final (k, picked, runs, gates) = await focused(t);
+    await key(t, LogicalKeyboardKey.enter);
+    // The browser's text input action for the same press: no second search.
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pump();
+    expect(runs, ['S-1']);
+    expect(k.currentState!.isSearching, isTrue);
+    await key(t, LogicalKeyboardKey.arrowDown);
+    await key(t, LogicalKeyboardKey.enter);
+    expect(runs, ['S-1'], reason: 'Enter on the running query does not restart it');
+    expect(picked, isEmpty);
+    gates[0].complete(three);
+    await t.pump();
+    expect(picked, [three[0]]);
+  });
+
+  testWidgets('↓ ↓ Enter while it runs: the second result; Enter Enter: the first; Esc drops kept keys', (t) async {
+    var (k, picked, runs, gates) = await focused(t);
+    await key(t, LogicalKeyboardKey.enter);
+    await key(t, LogicalKeyboardKey.arrowDown);
+    await key(t, LogicalKeyboardKey.arrowDown);
+    await key(t, LogicalKeyboardKey.enter);
+    gates[0].complete(three);
+    await t.pump();
+    expect(picked, [three[1]]);
+
+    (k, picked, runs, gates) = await focused(t);
+    await key(t, LogicalKeyboardKey.enter);
+    await key(t, LogicalKeyboardKey.enter);
+    gates[0].complete(three);
+    await t.pump();
+    expect(picked, [three[0]], reason: 'Enter on a running search opens the first result');
+
+    (k, picked, runs, gates) = await focused(t);
+    await key(t, LogicalKeyboardKey.enter);
+    await key(t, LogicalKeyboardKey.arrowDown);
+    await key(t, LogicalKeyboardKey.enter);
+    await key(t, LogicalKeyboardKey.escape);
+    gates[0].complete(three);
+    await t.pump();
+    expect(picked, isEmpty, reason: 'Esc dropped the kept ↓ Enter');
+    expect(k.currentState!.hasResults, isTrue);
+    expect(k.currentState!.hasSelection, isFalse);
+  });
+
+  testWidgets('after the results: ↓ / Ctrl+N / Ctrl+J and ↑ / Ctrl+P / Ctrl+K move; Enter opens; Esc clears the '
+      'highlight; an edited query searches again', (t) async {
+    final (k, picked, runs, gates) = await focused(t);
+    await key(t, LogicalKeyboardKey.enter);
+    gates[0].complete(three);
+    await t.pump();
+    final box = k.currentState!;
+    expect(box.hasSelection, isFalse, reason: 'nothing highlighted before a key');
+    await key(t, LogicalKeyboardKey.arrowDown);
+    await key(t, LogicalKeyboardKey.keyN, mod: LogicalKeyboardKey.controlLeft);
+    await key(t, LogicalKeyboardKey.keyJ, mod: LogicalKeyboardKey.controlLeft);
+    await key(t, LogicalKeyboardKey.keyK, mod: LogicalKeyboardKey.controlLeft);
+    await key(t, LogicalKeyboardKey.keyP, mod: LogicalKeyboardKey.controlLeft);
+    await key(t, LogicalKeyboardKey.arrowDown);
+    // From none: ↓ 0, Ctrl+N 1, Ctrl+J 2, Ctrl+K 1, Ctrl+P 0, ↓ 1.
+    await key(t, LogicalKeyboardKey.enter);
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pump();
+    expect(picked, [three[1]]);
+    expect(runs, ['S-1'], reason: 'opening is not searching');
+    // Esc: the highlight goes, the results stay, the field keeps the keyboard.
+    await key(t, LogicalKeyboardKey.escape);
+    expect(box.hasSelection, isFalse);
+    expect(box.hasResults, isTrue);
+    expect(find.byKey(const ValueKey('search_result_0')), findsOneWidget);
+    // Enter with nothing highlighted on the same query: searches again.
+    await key(t, LogicalKeyboardKey.enter);
+    expect(runs, ['S-1', 'S-1']);
+    gates[1].complete(three);
+    await t.pump();
+    // Highlight, then edit the query: Enter searches the new text.
+    await key(t, LogicalKeyboardKey.arrowDown);
+    t.testTextInput.enterText('S-2');
+    await t.pump();
+    await key(t, LogicalKeyboardKey.enter);
+    expect(runs.last, 'S-2');
+    expect(picked, [three[1]]);
+  });
+
+  testWidgets('one result: Enter opens it directly', (t) async {
+    final (k, picked, runs, gates) = await focused(t);
+    await key(t, LogicalKeyboardKey.enter);
+    gates[0].complete(three.take(1).toList());
+    await t.pump();
+    expect(picked, [three[0]]);
+    expect(k.currentState!.hasResults, isFalse);
+  });
+
+  testWidgets('a text input action without a key (touch keyboard) searches once', (t) async {
+    final (k, picked, runs, gates) = await focused(t);
+    await t.testTextInput.receiveAction(TextInputAction.search);
+    await t.pump();
+    expect(runs, ['S-1']);
+    gates[0].complete(three);
+    await t.pump();
+    expect(k.currentState!.hasResults, isTrue);
   });
 }

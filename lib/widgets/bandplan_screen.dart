@@ -18,6 +18,8 @@
 /// data only.
 library;
 
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -27,11 +29,17 @@ import '../theme/palette.dart';
 import 'keyboard_nav.dart';
 
 /// The bandplan's keys (any hardware keyboard; listed in the web planner's
-/// `?` help). Ignored while the frequency field has focus.
+/// `?` help). Ignored while the frequency field has focus. The bands are a
+/// list: one is highlighted from the start (the first, or the one asked
+/// for), ↓ ↑ / j k move the highlight; in an open band they scroll its
+/// detail first and go on to the next / previous band at its end (that one
+/// opens: reading on).
 const bandplanKeyBindings = [
-  KeyBinding('band', 'Previous / next band (opens it)', [KeyChord.char('h'), KeyChord.char('l'), KeyChord.left, KeyChord.right]),
-  KeyBinding('open', 'Open / close the selected band', [KeyChord.enter, KeyChord.space]),
-  KeyBinding('scroll', 'Scroll', [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
+  KeyBinding('move', 'Next / previous band (in an open band: scroll it, then on)',
+      [KeyChord.char('j'), KeyChord.char('k'), KeyChord.down, KeyChord.up]),
+  KeyBinding('open', 'Open / close the highlighted band', [KeyChord.enter, KeyChord.space]),
+  KeyBinding('expand', 'Open the highlighted band', [KeyChord.char('l'), KeyChord.right]),
+  KeyBinding('collapse', 'Close it (Esc too, when open)', [KeyChord.char('h'), KeyChord.left]),
   KeyBinding('page', 'Half a page down / up', [KeyChord.ctrl('d'), KeyChord.ctrl('u'), KeyChord.pageDown, KeyChord.pageUp]),
   KeyBinding('ends', 'Top / bottom', [KeyChord.home, KeyChord.end, KeyChord.char('G')]),
   KeyBinding('region', 'Next ITU region (this view only)', [KeyChord.char('r')]),
@@ -168,6 +176,8 @@ class _BandplanScreenState extends State<BandplanScreen> {
   final _keysFocus = FocusNode(debugLabel: 'bandplan keys', skipTraversal: true);
   final _lookupFocus = FocusNode(debugLabel: 'bandplan lookup');
   final _rowNodes = <String, FocusNode>{};
+  final _detailKeys = <String, GlobalKey>{};
+  final _listKey = GlobalKey();
   List<String> _order = const [];
   String? _cursor;
   int? _keyRegion;
@@ -191,6 +201,24 @@ class _BandplanScreenState extends State<BandplanScreen> {
   void _applyInitialBand(ResolvedBandplan r) {
     if (_initialDone) return;
     _initialDone = true;
+    // The list has the keyboard from the start: the first band highlighted
+    // (focused), keys typed while loading applied.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _order.isEmpty) return;
+      final first = _cursor ?? _order.first;
+      final moves = _pendingMove;
+      _pendingMove = 0;
+      final i = (_order.indexOf(first) + moves).clamp(0, _order.length - 1);
+      setState(() => _cursor = _order[i]);
+      if (!_keysFocus.hasPrimaryFocus) return;
+      // Keys typed while loading: scrolled to; else the header stays in view
+      // (focus alone does not scroll).
+      if (moves != 0 || widget.initialBand != null) {
+        _reveal(_order[i], 3);
+      } else {
+        _rowNodes[_order[i]]?.requestFocus();
+      }
+    });
     final id = widget.initialBand;
     final b = id == null ? null : r.plan.bandById(id);
     if (b == null) return;
@@ -227,23 +255,52 @@ class _BandplanScreenState extends State<BandplanScreen> {
 
   FocusNode _rowNode(String id) => _rowNodes.putIfAbsent(id, () => FocusNode(debugLabel: 'band $id'));
 
+  /// ↓ / ↑ typed before the bands were loaded (applied once they are).
+  int _pendingMove = 0;
+
   KeyEventResult _onKey(FocusNode _, KeyEvent e) {
     if (!isKeyPress(e) || textInputFocused()) return KeyEventResult.ignored;
     final k = chordOf(e);
+    final cur = _cursor;
+    // Esc closes an open band first (then the screen closes as before).
+    if (k == KeyChord.esc && e is KeyDownEvent && cur != null && _open.contains(cur)) {
+      setState(() => _open.remove(cur));
+      _reveal(cur, 1);
+      return KeyEventResult.handled;
+    }
     final b = bindingOf(bandplanKeyBindings, k);
     if (b == null) return KeyEventResult.ignored;
-    final repeatable = b.id == 'scroll' || b.id == 'page' || b.id == 'band';
+    final repeatable = b.id == 'move' || b.id == 'page';
     if (e is KeyRepeatEvent && !repeatable) return KeyEventResult.handled;
     switch (b.id) {
-      case 'band':
-        _switchBand(k == const KeyChord.char('h') || k == KeyChord.left ? -1 : 1);
+      case 'move':
+        _moveKey(k == const KeyChord.char('j') || k == KeyChord.down ? 1 : -1);
       case 'open':
-        // A focused button / row activates itself (Flutter's Enter / Space).
-        final cur = _cursor;
-        if (!_keysFocus.hasPrimaryFocus || cur == null) return KeyEventResult.ignored;
-        setState(() => _open.contains(cur) ? _open.remove(cur) : _open.add(cur));
-      case 'scroll' || 'page' || 'ends':
+        if (cur != null) setState(() => _open.contains(cur) ? _open.remove(cur) : _open.add(cur));
+      case 'expand':
+        if (cur != null && !_open.contains(cur)) setState(() => _open.add(cur));
+      case 'collapse':
+        if (cur != null && _open.contains(cur)) {
+          setState(() => _open.remove(cur));
+          _reveal(cur, 1);
+        }
+      case 'page':
         scrollForKey(_scroll.hasClients ? _scroll.position : null, k, g: false);
+      case 'ends':
+        if (_order.isEmpty) break;
+        if (k != KeyChord.home) {
+          _select(_order.last);
+          break;
+        }
+        // Home: the very top (header and frequency field in view), the
+        // first band highlighted.
+        final id = _order.first;
+        setState(() => _cursor = id);
+        if (_scroll.hasClients) _scroll.jumpTo(_scroll.position.minScrollExtent);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && _cursor == id) _rowNodes[id]?.requestFocus();
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
       case 'region':
         _future.then((r) {
           if (!mounted) return;
@@ -262,17 +319,74 @@ class _BandplanScreenState extends State<BandplanScreen> {
     return KeyEventResult.handled;
   }
 
-  /// h / l: selects the previous / next band row, opens only it and brings
-  /// it (and the keyboard focus) into view.
+  /// ↓ / ↑: in an open band taller than the view, scroll its detail until
+  /// its end is in view; then (or for a closed band) the next / previous
+  /// band. From an open band the next one opens (reading on).
+  void _moveKey(int d) {
+    if (_order.isEmpty) {
+      _pendingMove += d;
+      return;
+    }
+    final cur = _cursor;
+    if (cur != null && _open.contains(cur) && _scrollWithin(cur, d)) return;
+    _switchBand(d);
+  }
+
+  /// Scrolls one step inside band [id]'s row + detail if its far edge in
+  /// direction [d] is outside the view; false when it is already in view.
+  bool _scrollWithin(String id, int d) {
+    if (!_scroll.hasClients) return false;
+    final pos = _scroll.position;
+    final edge = (d > 0 ? _detailKeys[id] : null)?.currentContext ?? _rowNodes[id]?.context;
+    final box = edge?.findRenderObject() as RenderBox?;
+    final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.attached || list == null) return false;
+    final top = box.localToGlobal(Offset.zero, ancestor: list).dy;
+    final bottom = top + box.size.height;
+    final line = (pos.viewportDimension * 0.12).clamp(40.0, 120.0);
+    if (d > 0 && bottom > pos.viewportDimension + 1 && pos.pixels < pos.maxScrollExtent) {
+      pos.jumpTo(math.min(pos.pixels + math.min(line, bottom - pos.viewportDimension), pos.maxScrollExtent));
+      return true;
+    }
+    if (d < 0 && top < -1 && pos.pixels > pos.minScrollExtent) {
+      pos.jumpTo(math.max(pos.pixels - math.min(line, -top), pos.minScrollExtent));
+      return true;
+    }
+    return false;
+  }
+
+  /// Enter in the frequency field: the keyboard back to the list, with the
+  /// band of the typed frequency selected and open (h / l then step from
+  /// it, j / k scroll); a band hidden by the licence filter is not jumped to.
+  void _submitLookup() {
+    _keysFocus.requestFocus();
+    final text = _query.text;
+    if (text.trim().isEmpty) return;
+    _future.then((r) {
+      if (!mounted || _query.text != text) return;
+      final band = r.view.lookup(text).band;
+      if (band != null && _order.contains(band.id)) _select(band.id, open: true);
+    });
+  }
+
+  /// ↓ / ↑: highlights the next / previous band (from an open band the
+  /// next one opens instead of it) and brings it (and the keyboard focus)
+  /// into view.
   void _switchBand(int d) {
     if (_order.isEmpty) return;
     final at = _cursor == null ? -1 : _order.indexOf(_cursor!);
     final i = at < 0 ? (d > 0 ? 0 : _order.length - 1) : (at + d).clamp(0, _order.length - 1);
-    final id = _order[i];
+    if (_order[i] == _cursor) return;
+    _select(_order[i], keepOpen: _cursor != null && _open.contains(_cursor));
+  }
+
+  /// Highlights band [id] and brings it into view (focused); [open]: opens
+  /// only it; [keepOpen]: opens it if the band it leaves was open.
+  void _select(String id, {bool open = false, bool keepOpen = false}) {
     setState(() {
-      _open
-        ..clear()
-        ..add(id);
+      final reading = keepOpen && _cursor != null && _open.remove(_cursor);
+      if (open) _open.clear();
+      if (open || reading) _open.add(id);
       _cursor = id;
     });
     _reveal(id, 3);
@@ -339,12 +453,12 @@ class _BandplanScreenState extends State<BandplanScreen> {
     final avail = v.availableBands;
     final others = [for (final b in r.plan.bands) if (!v.available(b)) b];
     _order = [for (final b in avail) b.id, if (_showAll) for (final b in others) b.id];
-    return ListView(
+    return KeyedSubtree(key: _listKey, child: ListView(
       key: const ValueKey('bandplanList'),
       controller: _scroll,
       padding: EdgeInsets.fromLTRB(12, 4, 12, 32 + MediaQuery.paddingOf(context).bottom),
       children: [
-        KeyHintsBar('h l / ← → band · j k scroll · Enter open · r region · a all bands · / frequency · s settings · q close',
+        KeyHintsBar('↓ ↑ / j k band · Enter open · l h open / close · r region · a all bands · / frequency · s settings · Esc close',
             dayMode: widget.dayMode),
         InkWell(
           key: const ValueKey('bandplanHeader'),
@@ -402,7 +516,7 @@ class _BandplanScreenState extends State<BandplanScreen> {
         Text('${r.plan.source}\n${r.plan.attribution}',
             style: TextStyle(fontSize: 11, color: p.textDim, height: 1.35)),
       ],
-    );
+    ));
   }
 
   static String _modes(Set<BandMode> m) =>
@@ -416,7 +530,7 @@ class _BandplanScreenState extends State<BandplanScreen> {
         key: const ValueKey('bandplanLookup'),
         controller: _query,
         focusNode: _lookupFocus,
-        onSubmitted: (_) => _keysFocus.requestFocus(),
+        onSubmitted: (_) => _submitLookup(),
         keyboardType: const TextInputType.numberWithOptions(decimal: true),
         inputFormatters: [FilteringTextInputFormatter.allow(RegExp(r'[0-9.,kKmMgGhHzZ ]'))],
         style: TextStyle(color: p.textPrimary, fontSize: 18),
@@ -486,7 +600,11 @@ class _BandplanScreenState extends State<BandplanScreen> {
       );
     return [
       if (b.id == widget.initialBand) KeyedSubtree(key: _initialRow, child: row) else row,
-      if (open) _BandDetail(key: ValueKey('bandDetail_${b.id}'), band: b, view: v, dayMode: widget.dayMode),
+      if (open)
+        KeyedSubtree(
+          key: _detailKeys.putIfAbsent(b.id, GlobalKey.new),
+          child: _BandDetail(key: ValueKey('bandDetail_${b.id}'), band: b, view: v, dayMode: widget.dayMode),
+        ),
     ];
   }
 }

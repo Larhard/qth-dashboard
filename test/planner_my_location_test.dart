@@ -222,20 +222,22 @@ void main() {
   });
 
   group('registry', () {
-    test('m = go to my location (map only), no conflict; the toggle is in the palette; both need canLocate', () {
+    test('. (here) = go to my location (map only); m is the menu, no conflict; the toggle is in the palette; both need canLocate', () {
       final host = FakeHost();
       final cmds = plannerCommands(host);
       final d = PlannerKeyDispatcher(commands: cmds);
       addTearDown(d.dispose);
-      expect(d.lookup(const KeyChord.char('m'), KeyContext.map)?.id, Cmd.goToMyLocation);
-      expect(d.lookup(const KeyChord.char('m'), KeyContext.screen), isNull);
-      d.handle(const KeyChord.char('m'), KeyContext.map);
+      expect(d.lookup(const KeyChord.char('.'), KeyContext.map)?.id, Cmd.goToMyLocation);
+      expect(d.lookup(const KeyChord.char('.'), KeyContext.screen), isNull);
+      expect(d.lookup(const KeyChord.char('m'), KeyContext.map)?.id, Cmd.menu);
+      expect(d.lookup(const KeyChord.char('M'), KeyContext.map), isNull, reason: 'M is free (no unrelated pair)');
+      d.handle(const KeyChord.char('.'), KeyContext.map);
       expect(host.calls, ['go_my_location']);
       final toggle = cmds.firstWhere((c) => c.id == Cmd.myLocation);
       expect(toggle.inPalette, isTrue);
       expect(toggle.aliases, contains('gps'));
       host.locate = false;
-      expect(d.handle(const KeyChord.char('m'), KeyContext.map), KeyEventResult.ignored);
+      expect(d.handle(const KeyChord.char('.'), KeyContext.map), KeyEventResult.ignored);
       expect(toggle.isAvailable, isFalse);
     });
   });
@@ -292,8 +294,8 @@ void main() {
     }
 
     Future<void> typeM(WidgetTester tester) async {
-      await tester.sendKeyDownEvent(LogicalKeyboardKey.keyM, character: 'm');
-      await tester.sendKeyUpEvent(LogicalKeyboardKey.keyM);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.period, character: '.');
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.period);
       await settle(tester);
     }
 
@@ -455,14 +457,14 @@ void main() {
       expect(geo.calls, 0);
     });
 
-    testWidgets('help lists "Go to my location" with m', (tester) async {
+    testWidgets('help lists "Go to my location" with .', (tester) async {
       await open(tester);
       await tester.sendKeyDownEvent(LogicalKeyboardKey.slash, character: '?');
       await tester.sendKeyUpEvent(LogicalKeyboardKey.slash);
       await settle(tester);
       final row = find.byKey(const ValueKey('help_${Cmd.goToMyLocation}_0'));
       expect(row, findsOneWidget);
-      expect(find.descendant(of: row, matching: find.text('m')), findsOneWidget);
+      expect(find.descendant(of: row, matching: find.text('.')), findsOneWidget);
       expect(find.text('Go to my location'), findsWidgets);
     });
 

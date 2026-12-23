@@ -9,6 +9,7 @@ library;
 import 'dart:math' as math;
 
 import 'package:flutter/gestures.dart' show kSecondaryMouseButton;
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart' show CameraFit, KeyboardOptions, LatLngBounds, MapCamera, MapController;
 import 'package:get_storage/get_storage.dart';
@@ -127,10 +128,12 @@ class _PlannerScreenState extends State<PlannerScreen>
   final _map = MapController();
 
   /// The map's keyboard focus (a click on the map takes it back from a field).
-  final _mapFocus = FocusNode(debugLabel: 'planner map');
+  late final _mapFocus = FocusNode(debugLabel: 'planner map', onKeyEvent: _onMapKey);
 
   /// Every command (keys, palette, help, tooltips): planner_shortcuts.dart.
-  late final List<PlannerCommand> _commands = plannerCommands(this);
+  /// Rebuilt when the bar programs change ([_onBar]: the digits follow them).
+  late List<PlannerCommand> _commands = plannerCommands(this);
+  late List<PoiCategory> _barSeen = c.pinnedCategories;
   late final PlannerKeyDispatcher _keys = PlannerKeyDispatcher(commands: _commands);
   late final PaletteRecents _recents = PaletteRecents(
     read: () => GetStorage().read<List<dynamic>>(paletteRecentKey)?.map((e) => '$e').toList(),
@@ -285,6 +288,7 @@ class _PlannerScreenState extends State<PlannerScreen>
     _offline?.updates.addListener(_onOfflineUpdate);
     _offline?.refreshStatus();
     c.addListener(_syncZone);
+    c.addListener(_onBar);
     _pins.addListener(_onPins);
     _pins.ensureLoaded(); // the planner may look park boundaries up online
     final keys = widget.keys;
@@ -315,6 +319,7 @@ class _PlannerScreenState extends State<PlannerScreen>
     widget.nav?.removeListener(_onNav);
     c.settledView.removeListener(_onSettled);
     c.removeListener(_syncZone);
+    c.removeListener(_onBar);
     _pins.removeListener(_onPins);
     _zone.dispose();
     _offline?.updates.removeListener(_onOfflineUpdate);
@@ -765,6 +770,9 @@ class _PlannerScreenState extends State<PlannerScreen>
   void toggleNight() => c.toggleDayMode();
 
   @override
+  void showHint(String text) => _snack(text);
+
+  @override
   void showHelp() => showShortcutHelp(context, dayMode: c.dayMode, commands: _commands);
 
   @override
@@ -793,7 +801,9 @@ class _PlannerScreenState extends State<PlannerScreen>
       c.setAddMode(false);
       return;
     }
+    // The search: the highlight first, then the results and the text.
     final box = _searchKey.currentState;
+    if (box != null && box.clearSelection()) return;
     if (box != null && !box.isClear) {
       box.clear();
       return;
@@ -898,20 +908,60 @@ class _PlannerScreenState extends State<PlannerScreen>
   @override
   void focusSearch() => _searchKey.currentState?.focus();
 
+  // While a search runs, n / N and Enter are kept for its results.
   @override
-  bool get hasSearchResults => _searchKey.currentState?.hasResults ?? false;
+  bool get hasSearchResults {
+    final box = _searchKey.currentState;
+    return box != null && (box.hasResults || box.isSearching);
+  }
 
   @override
-  void searchStep(int delta) => _searchKey.currentState?.step(delta);
+  void searchStep(int delta) => _searchKey.currentState?.move(delta);
 
   @override
-  bool get hasSearchSelection => _searchKey.currentState?.hasSelection ?? false;
+  bool get hasSearchSelection {
+    final box = _searchKey.currentState;
+    return box != null && (box.hasSelection || box.isSearching);
+  }
 
   @override
-  void openSearchSelection() => _searchKey.currentState?.openSelected();
+  void openSearchSelection() {
+    final box = _searchKey.currentState;
+    if (box == null) return;
+    box.isSearching ? box.openWhenReady() : box.openSelected();
+  }
+
+  /// The map has the keyboard while search results are listed (or a search
+  /// runs): ↓ / ↑ and Ctrl+N / Ctrl+P move the highlight in the list
+  /// instead of panning (h j k l still pan; Ctrl+K stays the palette). A
+  /// pending count ("3↓") is the dispatcher's: a pan.
+  KeyEventResult _onMapKey(FocusNode node, KeyEvent e) {
+    if (!node.hasPrimaryFocus || !isKeyPress(e) || c.addMode || _keys.pending.value != null) {
+      return KeyEventResult.ignored;
+    }
+    final k = chordOf(e);
+    if (k == null || k == const KeyChord.ctrl('j') || k == const KeyChord.ctrl('k')) return KeyEventResult.ignored;
+    final d = listMoveOf(k, vim: false);
+    final box = _searchKey.currentState;
+    if (d == 0 || box == null || !(box.hasResults || box.isSearching)) return KeyEventResult.ignored;
+    box.move(d);
+    return KeyEventResult.handled;
+  }
 
   @override
   List<PoiCategory> get layers => c.categories;
+
+  @override
+  List<PoiCategory> get barLayers => c.pinnedCategories;
+
+  /// The pinned programs changed: new digits for the keys, help and palette.
+  void _onBar() {
+    final b = c.pinnedCategories;
+    if (listEquals(b, _barSeen)) return;
+    _barSeen = b;
+    _commands = plannerCommands(this);
+    _keys.commands = _commands;
+  }
 
   @override
   bool isLayerOn(PoiCategory cat) => c.isEnabled(cat);
@@ -975,13 +1025,20 @@ class _PlannerScreenState extends State<PlannerScreen>
 
   @override
   void focusWaypoints() {
-    _openPanel();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    void focus() {
       if (!mounted) return;
       if (!(_panelKey.currentState?.focusList() ?? false)) {
         _snack('No waypoints yet — press a, then Enter, to add one at the map centre');
       }
-    });
+    }
+
+    // The panel is up: the list gets the keyboard now, so the very next key
+    // (↓ / j) moves in it. A post-frame callback alone would wait for some
+    // other frame — in a browser the next ↓ panned the map first.
+    if (_panelKey.currentState?.mounted ?? false) return focus();
+    _openPanel();
+    WidgetsBinding.instance.addPostFrameCallback((_) => focus());
+    WidgetsBinding.instance.ensureVisualUpdate();
   }
 
   @override
@@ -1205,7 +1262,7 @@ class _PlannerScreenState extends State<PlannerScreen>
 
   Widget _nightButton() => IconButton(
         key: const ValueKey('planner_night_button'),
-        tooltip: _cmd(Cmd.night).tip(c.dayMode ? 'Night mode (red)' : 'Day mode'),
+        tooltip: c.dayMode ? _cmd(Cmd.night).tip('Night mode (red)') : _cmd(Cmd.day).tip('Day mode'),
         icon: Icon(c.dayMode ? Icons.nightlight_outlined : Icons.wb_sunny_outlined),
         onPressed: c.toggleDayMode,
       );

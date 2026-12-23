@@ -315,7 +315,7 @@ void main() {
     await settle(tester);
     expect(controller.dayMode, isFalse);
     expect(GetStorage().read<bool>(PlannerController.dayModeKey), isFalse);
-    expect(find.byTooltip('Day mode (d)'), findsOneWidget);
+    expect(find.byTooltip('Day mode (Shift+D)'), findsOneWidget);
   });
 
   testWidgets('narrow window: panel collapsed by default and can be opened', (tester) async {

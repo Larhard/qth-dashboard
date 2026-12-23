@@ -344,11 +344,14 @@ class _CommandPaletteState extends State<CommandPalette> {
 
 // ── Program list keys (picker and the phone's Programs sheet) ────────────────
 
-/// The keys of a program list ([pickerKeyBindings]): list mode (j k move,
-/// Space toggles, o only, a / n all on / off, g G ends, / filter, Enter /
-/// Esc / q close) and filter mode (letters typed; ↑ ↓ / Ctrl+N Ctrl+P move;
-/// Space toggles; Enter / Esc back to the list). The owner rebuilds on
-/// [changed] and lays rows out [rowExtent] tall in [scroll].
+/// The keys of a program list ([pickerKeyBindings]), one set whether the
+/// filter field or the list has the keyboard: letters filter at once (typed
+/// into the field; from the list they move the keyboard there), ↑ ↓ /
+/// Ctrl+N Ctrl+P / Ctrl+J Ctrl+K move, Home / End first / last, Space
+/// toggles, Ctrl+O only this, Ctrl+A / Ctrl+D all listed on / off, 1–9
+/// toggle like on the map, Enter closes, Esc clears the filter, then
+/// closes. The owner rebuilds on [changed] and lays rows out [rowExtent]
+/// tall in [scroll].
 class ProgramListKeys {
   ProgramListKeys({
     required this.controller,
@@ -356,18 +359,30 @@ class ProgramListKeys {
     required this.rowExtent,
     required this.changed,
     required this.close,
-    required this.focusFilter,
-    required this.focusList,
+    required this.filter,
+    this.filterField,
     this.reveal,
+    this.onBarChanged,
   });
 
   /// Brings row [i] into view (default: rows exactly [rowExtent] tall).
   final void Function(int i)? reveal;
 
+  /// [cat] was pinned / unpinned / moved: a list in bar order keeps it
+  /// selected (the owner sets [sel] to its new row).
+  final void Function(PoiCategory cat)? onBarChanged;
+
   final PlannerController controller;
   final ScrollController scroll;
   final double rowExtent;
-  final VoidCallback changed, close, focusFilter, focusList;
+  final VoidCallback changed, close;
+
+  /// The filter text.
+  final TextEditingController filter;
+
+  /// The filter field's node (null: no field — few programs); a letter typed
+  /// in the list goes there.
+  final FocusNode? filterField;
 
   /// The selected row (of the shown ones).
   int sel = 0;
@@ -387,81 +402,153 @@ class ProgramListKeys {
 
   PoiCategory? _selected(List<PoiCategory> shown) => shown.isEmpty ? null : shown[sel.clamp(0, shown.length - 1)];
 
-  void _toggle(List<PoiCategory> shown) {
-    final cat = _selected(shown);
-    if (cat != null) c.setEnabled(cat, !c.isEnabled(cat));
-    used = true;
-    changed();
-  }
-
-  /// A key in list mode.
-  KeyEventResult onListKey(KeyEvent e, List<PoiCategory> shown) {
-    if (!isKeyPress(e) || textInputFocused()) return KeyEventResult.ignored;
+  /// A key in the list or its filter field.
+  KeyEventResult onKey(KeyEvent e, List<PoiCategory> shown) {
+    if (!isKeyPress(e)) return KeyEventResult.ignored;
+    // Alt+↑ ↓ (or Shift+↑ ↓): the highlighted pinned program one place up /
+    // down the bar (its digit changes). chordOf drops Alt chords, so first.
+    final hk = HardwareKeyboard.instance;
+    final arrow = e.logicalKey == LogicalKeyboardKey.arrowUp
+        ? -1
+        : e.logicalKey == LogicalKeyboardKey.arrowDown
+            ? 1
+            : 0;
+    if (arrow != 0 && (hk.isAltPressed || hk.isShiftPressed) && !hk.isControlPressed && !hk.isMetaPressed) {
+      if (_selected(shown) case final cat? when c.isPinned(cat)) {
+        c.movePinned(cat, arrow);
+        used = true;
+        onBarChanged?.call(cat);
+        changed();
+      }
+      return KeyEventResult.handled;
+    }
     final k = chordOf(e);
-    final d = listMoveOf(k);
+    if (k == null) return KeyEventResult.ignored;
+    final d = listMoveOf(k, vim: false);
     if (d != 0) {
-      _move(sel + d, shown.length);
+      // Touch showed no selection: the first key shows the first row.
+      _move(used ? sel + d : 0, shown.length);
+      return KeyEventResult.handled;
+    }
+    if (k == KeyChord.home || k == KeyChord.end) {
+      _move(k == KeyChord.home ? 0 : shown.length - 1, shown.length);
       return KeyEventResult.handled;
     }
     final b = bindingOf(pickerKeyBindings, k);
-    if (b == null) {
-      // 1–9 toggle like on the map.
-      if (k != null && k.isDigit && k.char != '0' && e is KeyDownEvent) {
-        final i = int.parse(k.char!) - 1;
-        if (i < c.categories.length) c.setEnabled(c.categories[i], !c.isEnabled(c.categories[i]));
-        return KeyEventResult.handled;
-      }
-      return KeyEventResult.ignored;
-    }
-    if (e is KeyRepeatEvent) return KeyEventResult.handled;
-    switch (b.id) {
-      case 'top':
-        _move(k == const KeyChord.char('g') || k == KeyChord.home ? 0 : shown.length - 1, shown.length);
-      case 'toggle':
-        _toggle(shown);
-      case 'solo':
-        if (_selected(shown) case final cat?) c.setEnabledSet({cat});
-      case 'all':
-        c.setEnabledSet({...c.enabledSet, ...shown});
-      case 'none':
-        c.setEnabledSet(c.enabledSet.difference(shown.toSet()));
-      case 'filter':
-        used = true;
-        focusFilter();
-      case 'close':
-        close();
-    }
-    return KeyEventResult.handled;
-  }
-
-  /// A key in the filter field.
-  KeyEventResult onFieldKey(KeyEvent e, List<PoiCategory> shown) {
-    if (!isKeyPress(e)) return KeyEventResult.ignored;
-    final k = chordOf(e);
-    final d = listMoveOf(k, vim: false);
-    if (d != 0) {
-      _move(sel + d, shown.length);
-      return KeyEventResult.handled;
-    }
-    if (e is KeyRepeatEvent) return KeyEventResult.ignored;
-    if (k == KeyChord.space) {
-      _toggle(shown); // spaces are not needed in the (fuzzy) filter
-      return KeyEventResult.handled;
-    }
-    if (k == KeyChord.enter || k == KeyChord.esc) {
+    if (b != null) {
+      if (e is KeyRepeatEvent) return KeyEventResult.handled;
       used = true;
-      focusList();
+      switch (b.id) {
+        case 'toggle':
+          if (_selected(shown) case final cat?) c.setEnabled(cat, !c.isEnabled(cat));
+        case 'solo':
+          if (_selected(shown) case final cat?) c.setEnabledSet({cat});
+        case 'all':
+          c.setEnabledSet({...c.enabledSet, ...shown});
+        case 'none':
+          c.setEnabledSet(c.enabledSet.difference(shown.toSet()));
+        case 'pin':
+          if (_selected(shown) case final cat?) {
+            c.setPinned(cat, !c.isPinned(cat));
+            onBarChanged?.call(cat);
+          }
+        case 'close':
+          if (k == KeyChord.esc && filter.text.isNotEmpty) {
+            filter.clear();
+            sel = 0;
+          } else {
+            close();
+          }
+      }
+      changed();
+      return KeyEventResult.handled;
+    }
+    // 1–9 toggle like on the map (program names have no digits).
+    if (k.isDigit && k.char != '0') {
+      if (e is KeyDownEvent) {
+        final i = int.parse(k.char!) - 1, bar = c.pinnedCategories;
+        if (i < bar.length) c.setEnabled(bar[i], !c.isEnabled(bar[i]));
+      }
+      return KeyEventResult.handled;
+    }
+    // A letter typed in the list: into the filter (the field gets the
+    // keyboard); in the field it is text already.
+    final f = filterField;
+    if (f != null && !f.hasFocus && !k.ctrl && k.char != null && e is KeyDownEvent) {
+      final t = filter.text + k.char!;
+      filter.value = TextEditingValue(text: t, selection: TextSelection.collapsed(offset: t.length));
+      sel = 0;
+      used = true;
+      f.requestFocus();
+      changed();
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
   }
 }
 
+/// The program list's footer: its keys.
+const programListKeysHint =
+    'Type to filter · ↑ ↓ move · Space toggle · Ctrl+O only · Ctrl+A all on · Ctrl+D all off · 1–9 · '
+    'Ctrl+B pin to the bar · Alt+↑ ↓ bar order · Enter close · Esc clear / close';
+
 /// A program's keys as shown in its row: "2 · s" (digit, `t` letter).
 String programKeysText(List<PoiCategory> all, PoiCategory cat) {
   final n = all.indexOf(cat);
   final l = programKeyLetters[cat];
   return [if (n >= 0 && n < 9) '${n + 1}', if (l != null) l].join(' ');
+}
+
+/// The "pinned to the bar" pin of a program row (picker, Programs sheet):
+/// a tap pins the program (at the end of the pinned ones) or unpins it.
+class BarPinButton extends StatelessWidget {
+  final PlannerController controller;
+  final PoiCategory category;
+  final double size;
+  const BarPinButton({super.key, required this.controller, required this.category, this.size = 18});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller, p = Palette.of(c.dayMode), on = c.isPinned(category);
+    return IconButton(
+      key: ValueKey('bar_pin_${category.id}'),
+      tooltip: on ? 'Pinned to the top bar — unpin (Ctrl+B)' : 'Pin to the top bar (Ctrl+B)',
+      visualDensity: VisualDensity.compact,
+      iconSize: size,
+      focusNode: _noFocus, // the list's keys (Ctrl+B) pin; no extra Tab stops
+      icon: Icon(on ? Icons.push_pin : Icons.push_pin_outlined, color: on ? p.textPrimary : p.textFaint),
+      onPressed: () => c.setPinned(category, !on),
+    );
+  }
+
+  static final _noFocus = FocusNode(canRequestFocus: false, skipTraversal: true);
+}
+
+/// Up / down along the bar for a pinned program (the mouse way of
+/// Alt+↑ ↓).
+class BarMoveButtons extends StatelessWidget {
+  final PlannerController controller;
+  final PoiCategory category;
+  const BarMoveButtons({super.key, required this.controller, required this.category});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = controller, p = Palette.of(c.dayMode);
+    final pinned = c.pinnedCategories, i = pinned.indexOf(category);
+    Widget b(String id, IconData icon, String tip, int d, bool can) => IconButton(
+          key: ValueKey('bar_${id}_${category.id}'),
+          tooltip: tip,
+          visualDensity: VisualDensity.compact,
+          iconSize: 16,
+          focusNode: BarPinButton._noFocus,
+          icon: Icon(icon, color: can ? p.textSecondary : p.textFaint),
+          onPressed: can ? () => c.movePinned(category, d) : null,
+        );
+    return Row(mainAxisSize: MainAxisSize.min, children: [
+      b('up', Icons.arrow_upward, 'Earlier on the bar (Alt+↑)', -1, i > 0),
+      b('down', Icons.arrow_downward, 'Later on the bar (Alt+↓)', 1, i >= 0 && i < pinned.length - 1),
+    ]);
+  }
 }
 
 // ── Program picker ───────────────────────────────────────────────────────────
@@ -489,16 +576,18 @@ class ProgramPicker extends StatefulWidget {
 class _ProgramPickerState extends State<ProgramPicker> {
   final _text = TextEditingController();
   final _scroll = ScrollController();
-  late final _list = FocusNode(debugLabel: 'program picker', skipTraversal: true, onKeyEvent: _onListKey);
-  late final _field = FocusNode(debugLabel: 'program filter', onKeyEvent: _onFieldKey);
-  late final _keys = ProgramListKeys(
+  late final _list = FocusNode(debugLabel: 'program picker', skipTraversal: true, onKeyEvent: _onKey);
+  final _field = FocusNode(debugLabel: 'program filter');
+  late final ProgramListKeys _keys = ProgramListKeys(
     controller: c,
     scroll: _scroll,
     rowExtent: ProgramPicker.rowExtent,
     changed: () => setState(() {}),
     close: () => Navigator.maybePop(context),
-    focusFilter: _field.requestFocus,
-    focusList: _list.requestFocus,
+    filter: _text,
+    filterField: _field,
+    // Pinned / moved: the selection follows the program to its new row.
+    onBarChanged: (cat) => _keys.sel = _shown.indexOf(cat).clamp(0, 1 << 20),
   );
 
   PlannerController get c => widget.controller;
@@ -507,7 +596,6 @@ class _ProgramPickerState extends State<ProgramPicker> {
   void initState() {
     super.initState();
     _keys.used = true; // opened from the keyboard (or the palette)
-    _field.addListener(() => setState(() {}));
   }
 
   @override
@@ -519,34 +607,40 @@ class _ProgramPickerState extends State<ProgramPicker> {
     super.dispose();
   }
 
-  List<PoiCategory> get _shown => filterPrograms(c.categories, _text.text);
+  /// The bar programs first (bar order: their digits 1, 2, …), then the
+  /// rest; a filter ranks by match.
+  List<PoiCategory> get _shown {
+    final bar = c.barCategories;
+    return filterPrograms([...bar, for (final cat in c.categories) if (!bar.contains(cat)) cat], _text.text);
+  }
 
-  KeyEventResult _onListKey(FocusNode _, KeyEvent e) => _keys.onListKey(e, _shown);
-  KeyEventResult _onFieldKey(FocusNode _, KeyEvent e) => _keys.onFieldKey(e, _shown);
+  KeyEventResult _onKey(FocusNode _, KeyEvent e) => _keys.onKey(e, _shown);
 
   @override
   Widget build(BuildContext context) {
     return Focus(
       focusNode: _list,
-      autofocus: true,
       child: ListenableBuilder(
         listenable: c,
         builder: (context, _) {
           final p = Palette.of(c.dayMode);
           final shown = _shown;
           final sel = shown.isEmpty ? -1 : _keys.sel.clamp(0, shown.length - 1);
-          final filtering = _field.hasFocus;
           return _sheet(p, key: const ValueKey('planner_program_picker'), children: [
             _filterField(p,
                 key: const ValueKey('picker_field'),
                 controller: _text,
                 focusNode: _field,
-                autofocus: false,
+                // Letters filter at once (no `/` first).
+                autofocus: true,
                 icon: Icons.search,
-                hint: filtering
-                    ? 'Type to filter · ↑ ↓ move · Space toggle · Enter / Esc back to the list'
-                    : '/ filter · j k move · Space toggle · o only · a all · n none · Enter close',
+                hint: 'Filter — SOTA, parks, islands…',
                 onChanged: (_) => setState(() => _keys.sel = 0)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
+              child: Text(programListKeysHint,
+                  key: const ValueKey('picker_keys_hint'), style: TextStyle(color: p.textDim, fontSize: 11)),
+            ),
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 4, 4, 2),
               child: Text('Map keys: digit, or t + letter (toggle) · Shift+digit or T + letter (only this)',
@@ -574,7 +668,7 @@ class _ProgramPickerState extends State<ProgramPicker> {
                       child: Row(children: [
                         SizedBox(
                             width: 44,
-                            child: Text(programKeysText(c.categories, cat),
+                            child: Text(programKeysText(c.pinnedCategories, cat),
                                 key: ValueKey('picker_keys_${cat.id}'),
                                 style: TextStyle(color: p.textDim, fontSize: 12, fontFamily: 'monospace'))),
                         Icon(on ? Icons.check_box : Icons.check_box_outline_blank,
@@ -588,6 +682,8 @@ class _ProgramPickerState extends State<ProgramPicker> {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(color: on ? p.textPrimary : p.textSecondary, fontSize: 13))),
+                        if (c.isPinned(cat) && c.barCustomised) BarMoveButtons(controller: c, category: cat),
+                        BarPinButton(controller: c, category: cat),
                       ]));
                 },
               ),

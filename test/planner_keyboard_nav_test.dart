@@ -127,14 +127,15 @@ void main() {
     await settle(tester);
   }
 
-  /// The map has the keyboard again: d toggles night (and back).
+  /// The map has the keyboard again: d turns night on, Shift+D off.
   Future<void> expectMapKeys(WidgetTester tester) async {
-    final day = controller.dayMode;
+    expect(controller.dayMode, isTrue);
     await type(tester, 'd');
     await settle(tester);
-    expect(controller.dayMode, !day, reason: 'map keys work again');
-    await type(tester, 'd');
+    expect(controller.dayMode, isFalse, reason: 'map keys work again');
+    await type(tester, 'D');
     await settle(tester);
+    expect(controller.dayMode, isTrue);
   }
 
   testWidgets('palette: ↓ / Ctrl+N keep the selected row in view; ↑ back to the top', (tester) async {
@@ -258,7 +259,7 @@ void main() {
     final list = find.byKey(const ValueKey('picker_list'));
     final n = controller.categories.length;
     for (var i = 0; i < n - 1; i++) {
-      await type(tester, 'j');
+      await press(tester, LogicalKeyboardKey.arrowDown);
     }
     await settle(tester);
     final last = find.byKey(ValueKey('picker_row_${controller.categories.last.id}'));
@@ -266,7 +267,7 @@ void main() {
     var r = tester.getRect(last), v = tester.getRect(list);
     expect(r.bottom, lessThanOrEqualTo(v.bottom + 0.5));
     expect(r.top, greaterThanOrEqualTo(v.top - 0.5));
-    await type(tester, 'g');
+    await press(tester, LogicalKeyboardKey.home);
     await settle(tester);
     r = tester.getRect(find.byKey(ValueKey('picker_row_${controller.categories.first.id}')));
     expect(r.top, greaterThanOrEqualTo(v.top - 0.5));
@@ -418,9 +419,9 @@ void main() {
     expect(camera(tester).center, isNot(c0), reason: 'the map pans again');
   });
 
-  testWidgets('M opens the ⋮ menu (j / k move, Esc closes); a pushed page (licences): q goes back', (tester) async {
+  testWidgets('m opens the ⋮ menu (j / k move, Esc closes); a pushed page (licences): q goes back', (tester) async {
     await open(tester);
-    await type(tester, 'M');
+    await type(tester, 'm');
     await settle(tester);
     expect(find.text('Keyboard shortcuts'), findsOneWidget);
     await type(tester, 'j');
@@ -442,7 +443,8 @@ void main() {
     await expectMapKeys(tester);
   });
 
-  testWidgets('phone Programs sheet: no selection for touch; keys j / Space / n / a work, Esc closes', (tester) async {
+  testWidgets('phone Programs sheet: no selection for touch; ↓ / Space / Ctrl+D / Ctrl+A work, a letter filters, Esc',
+      (tester) async {
     await open(tester, size: const Size(400, 800));
     await tester.tap(find.byKey(const ValueKey('planner_programs_button')));
     await settle(tester);
@@ -450,16 +452,27 @@ void main() {
     expect(sheet, findsOneWidget);
     final second = controller.categories[1];
     final on = controller.isEnabled(second);
-    await type(tester, 'j');
+    await press(tester, LogicalKeyboardKey.arrowDown); // shows the selection on the first row
+    await press(tester, LogicalKeyboardKey.arrowDown);
     await type(tester, ' ');
     await settle(tester);
     expect(controller.isEnabled(second), !on);
-    await type(tester, 'n');
+    await press(tester, LogicalKeyboardKey.keyD, mod: LogicalKeyboardKey.controlLeft);
     await settle(tester);
     expect(controller.enabledSet, isEmpty);
-    await type(tester, 'a');
+    await press(tester, LogicalKeyboardKey.keyA, mod: LogicalKeyboardKey.controlLeft);
     await settle(tester);
     expect(controller.categories.every(controller.isEnabled), isTrue);
+    // A letter typed in the list starts the filter (the field takes the keyboard).
+    await type(tester, 'w');
+    await settle(tester);
+    final filter = find.descendant(of: find.byKey(const ValueKey('programs_filter')), matching: find.byType(EditableText));
+    expect(tester.widget<EditableText>(filter).controller.text, 'w');
+    expect(tester.widget<EditableText>(filter).focusNode.hasFocus, isTrue);
+    await press(tester, LogicalKeyboardKey.escape);
+    await settle(tester);
+    expect(sheet, findsOneWidget, reason: 'Esc cleared the filter first');
+    expect(tester.widget<EditableText>(filter).controller.text, isEmpty);
     await press(tester, LogicalKeyboardKey.escape);
     await settle(tester);
     expect(sheet, findsNothing);
@@ -469,8 +482,8 @@ void main() {
     BandplanService bandplan() =>
         BandplanService(store: MemoryGuideStore(), loadText: (p) async => File(p).readAsStringSync());
 
-    testWidgets('bandplan: l / h switch band (opens it, focused, in view), j scrolls, r region, a all, / frequency',
-        (tester) async {
+    testWidgets('bandplan as a list: ↓ / j move (focused, in view), Enter / l open, h closes, r region, a all, / '
+        'frequency', (tester) async {
       tester.view.physicalSize = const Size(800, 600);
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.reset);
@@ -478,33 +491,35 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: BandplanScreen(dayMode: true, service: svc, lat: 50.06, lon: 19.94)));
       await tester.pumpAndSettle();
       final first = (await svc.resolve(lat: 50.06, lon: 19.94)).view.availableBands;
+      expect(focused?.debugLabel, 'band ${first[0].id}', reason: 'the first band is highlighted from the start');
       await type(tester, 'l');
       await tester.pumpAndSettle();
       expect(find.byKey(ValueKey('bandDetail_${first[0].id}')), findsOneWidget);
-      await type(tester, 'l');
-      await type(tester, 'l');
+      await type(tester, 'h');
+      await type(tester, 'j');
+      await type(tester, 'j');
       await tester.pumpAndSettle();
-      expect(find.byKey(ValueKey('bandDetail_${first[0].id}')), findsNothing, reason: 'only the selected one open');
-      expect(find.byKey(ValueKey('bandDetail_${first[2].id}')), findsOneWidget);
       expect(focused?.debugLabel, 'band ${first[2].id}');
+      await press(tester, LogicalKeyboardKey.enter);
+      await tester.pumpAndSettle();
+      expect(find.byKey(ValueKey('bandDetail_${first[0].id}')), findsNothing);
+      expect(find.byKey(ValueKey('bandDetail_${first[2].id}')), findsOneWidget);
       await press(tester, LogicalKeyboardKey.arrowLeft);
       await tester.pumpAndSettle();
-      expect(find.byKey(ValueKey('bandDetail_${first[1].id}')), findsOneWidget);
-      // Far down the list: built, opened and in view.
-      for (var i = 0; i < first.length; i++) {
-        await type(tester, 'l');
-        await tester.pumpAndSettle();
-      }
+      expect(find.byKey(ValueKey('bandDetail_${first[2].id}')), findsNothing);
+      // Far down the list: built, focused and in view.
+      await press(tester, LogicalKeyboardKey.end);
+      await tester.pumpAndSettle();
       final lastRow = find.byKey(ValueKey('bandRow_${first.last.id}'));
       expect(lastRow, findsOneWidget);
       expect(tester.getRect(lastRow).top, inInclusiveRange(0, 600));
-      // j / Home scroll.
+      expect(focused?.debugLabel, 'band ${first.last.id}');
       ScrollPosition pos() =>
           tester.state<ScrollableState>(find.descendant(of: find.byKey(const ValueKey('bandplanList')), matching: find.byType(Scrollable)).first).position;
       await press(tester, LogicalKeyboardKey.home);
+      await tester.pumpAndSettle();
       expect(pos().pixels, 0);
-      await type(tester, 'j');
-      expect(pos().pixels, greaterThan(0));
+      expect(focused?.debugLabel, 'band ${first[0].id}');
       // r: next region (this view).
       await type(tester, 'r');
       await tester.pumpAndSettle();

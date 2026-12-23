@@ -82,12 +82,17 @@ class PlannerController extends ChangeNotifier {
     for (final c in PoiCategory.values) {
       if (initial.contains(c)) _enable(c);
     }
+    final bar = _store.read<List>(barKey)?.map((e) => PoiCategory.byId('$e')).whereType<PoiCategory>();
+    if (bar != null) _bar = [for (final c in bar) if (available.contains(c)) c];
   }
 
   static const dayModeKey = 'day_mode';
   static const tilesKey = 'planner_tiles';
   static const enabledKey = 'planner_poi_enabled';
   static const viewKey = 'planner_view';
+
+  /// The programs on the top bar, in order (absent: all of them).
+  static const barKey = 'planner_bar';
 
   /// Shown on first start: a planning set — the big activation programs plus
   /// large cities for orientation. Everything else is one click away.
@@ -123,6 +128,82 @@ class PlannerController extends ChangeNotifier {
   String? get selectedWaypointId => _selectedWaypointId;
 
   List<PoiCategory> get categories => data.categories;
+
+  // ── The top bar ("bar programs") ──────────────────────────────────────────
+  // The pinned programs show as chips in the user's order, and digits 1–9
+  // are the first nine of them: they change only when the user edits the
+  // bar (pin, unpin, reorder), never when programs go on or off. A program
+  // that is on (by any route: t + letter, picker, palette, solo, 0, an
+  // address) but not pinned "emerges" after a divider, in program order,
+  // with no digit (its t + letter instead), until it is turned off. Off the
+  // bar is not off the map: t + letter, the picker and the palette still
+  // reach every program.
+
+  /// Null: the default, every program pinned in [categories] order.
+  List<PoiCategory>? _bar;
+
+  /// The pinned programs, in bar order: digits 1–9 are the first nine.
+  List<PoiCategory> get pinnedCategories => _bar ?? categories;
+
+  /// On but not pinned: shown after the pinned chips, program order, no
+  /// digit.
+  List<PoiCategory> get emergedCategories {
+    if (_bar == null) return const [];
+    final pinned = pinnedCategories;
+    return [for (final c in categories) if (_enabled.contains(c) && !pinned.contains(c)) c];
+  }
+
+  /// Every chip of the bar: the pinned ones, then the emerged ones.
+  List<PoiCategory> get barCategories => [...pinnedCategories, ...emergedCategories];
+
+  /// The user chose the pinned set (else the default: all programs).
+  bool get barCustomised => _bar != null;
+
+  bool isPinned(PoiCategory c) => pinnedCategories.contains(c);
+
+  /// Pins [c] to the bar or unpins it. A new pin goes to its program-order
+  /// place among the pinned ones (before the first pinned program that
+  /// comes after it in [categories]), so WWFF pinned to TOWN PORT SOTA PLAY
+  /// lands between SOTA and PLAY; the user can then move it.
+  void setPinned(PoiCategory c, bool on) {
+    if (on == isPinned(c) || !categories.contains(c)) return;
+    final b = [...pinnedCategories];
+    if (on) {
+      final rank = categories.indexOf(c);
+      final at = b.indexWhere((p) => categories.indexOf(p) > rank);
+      b.insert(at < 0 ? b.length : at, c);
+    } else {
+      b.remove(c);
+    }
+    _setBar(b);
+  }
+
+  /// Moves pinned [c] [delta] places along the bar (clamped).
+  void movePinned(PoiCategory c, int delta) {
+    final b = [...pinnedCategories];
+    final i = b.indexOf(c);
+    if (i < 0) return;
+    final j = (i + delta).clamp(0, b.length - 1);
+    if (j == i) return;
+    b
+      ..removeAt(i)
+      ..insert(j, c);
+    _setBar(b);
+  }
+
+  /// Back to the default bar (every program pinned).
+  void resetBar() {
+    if (_bar == null) return;
+    _bar = null;
+    _store.remove(barKey);
+    notifyListeners();
+  }
+
+  void _setBar(List<PoiCategory> b) {
+    _bar = b;
+    _store.write(barKey, [for (final c in b) c.id]);
+    notifyListeners();
+  }
   bool isEnabled(PoiCategory c) => _enabled.contains(c);
   bool isLoading(PoiCategory c) => _loading.contains(c);
   bool isEmpty(PoiCategory c) => _empty.contains(c);
