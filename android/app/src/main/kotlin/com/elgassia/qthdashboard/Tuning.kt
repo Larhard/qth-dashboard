@@ -55,10 +55,11 @@ object Tuning {
         const val STALE_POSITION_WARN_MS = 5 * 60_000L
 
         // Persistent status notification (battery): the distance it shows moves
-        // only when it changed by at least NOTIF_DIST_STEP_M, or when
-        // NOTIF_DIST_MIN_INTERVAL_MS have passed since the last post — GPS jitter
-        // of a metre must not re-post the notification every second.
-        const val NOTIF_DIST_STEP_M = 2
+        // at most once per NOTIF_DIST_MIN_INTERVAL_MS, except a jump of at least
+        // NOTIF_DIST_JUMP_M which shows at once — GPS jitter (even ±5 m) must not
+        // re-post the notification every second.  Level / cause changes always
+        // post at once; the alarm itself never depends on this.
+        const val NOTIF_DIST_JUMP_M = 10
         const val NOTIF_DIST_MIN_INTERVAL_MS = 5_000L
 
         // start() with an anchor this close to the one being monitored (≈ 1 m) is

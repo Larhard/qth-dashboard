@@ -759,7 +759,7 @@ class AnchorControllerTest {
     // Status notification re-post decision: only on a visible change; the shown
     // distance follows GPS jitter only in >= 2 m steps or every 5 s.
     @Test fun statusNotificationIsNotRepostedOnJitter() {
-        val g = AnchorMonitorService.StatusNotifGate(stepM = 2, minIntervalMs = 5_000L)
+        val g = AnchorMonitorService.StatusNotifGate(jumpM = 10, minIntervalMs = 5_000L)
         fun riding(d: Int) = "⚓ Anchor Active" to "Riding — $d m of 50 m"
         var t = 0L
         var posts = 0
@@ -780,15 +780,15 @@ class AnchorControllerTest {
         val settled = posts
         for (i in 1..30) { t += 1000; feed(12) }
         assertEquals(settled, posts)
-        // A real move of >= 2 m posts at once.
+        // A jump of >= 10 m posts at once.
         t += 1000
-        assertEquals(15, feed(15)); assertEquals(settled + 1, posts)
-        // A 1 m change right after a post is held back…
+        assertEquals(25, feed(25)); assertEquals(settled + 1, posts)
+        // A smaller change (even 4 m) right after a post is held back…
         t += 1000
-        assertEquals(15, feed(16)); assertEquals(settled + 1, posts)
+        assertEquals(25, feed(29)); assertEquals(settled + 1, posts)
         // …and shown once 5 s have passed since the last post.
         t += 4000
-        assertEquals(16, feed(16)); assertEquals(settled + 2, posts)
+        assertEquals(29, feed(29)); assertEquals(settled + 2, posts)
         // A level change posts at once, even within the jitter window.
         t += 500
         feed(16, title = "⚓ Anchor Warning"); assertEquals(settled + 3, posts)
@@ -796,6 +796,20 @@ class AnchorControllerTest {
         g.reset()
         t += 100
         feed(16, title = "⚓ Anchor Warning"); assertEquals(settled + 4, posts)
+    }
+
+    @Test fun statusNotificationRateWithHarshJitter() {
+        // Emulator-style independent ±5 m jitter around 20 m, 1 Hz for 120 s:
+        // still at most one post per 5 s.
+        val g = AnchorMonitorService.StatusNotifGate(jumpM = 10, minIntervalMs = 5_000L)
+        val rnd = java.util.Random(7)
+        var posts = 0
+        for (i in 0 until 120) {
+            val t = i * 1000L
+            val d = g.distanceToShow(20 + rnd.nextInt(11) - 5, t)
+            if (g.shouldPost("⚓ Anchor Active" to "Riding — $d m of 50 m", d, t)) posts++
+        }
+        assertTrue("posts=$posts", posts <= 1 + 120 / 5)
     }
 
     // ── POSITION cause: fixes arrive but none passes the distance gate ────────

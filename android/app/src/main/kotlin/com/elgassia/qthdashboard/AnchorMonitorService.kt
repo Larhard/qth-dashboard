@@ -189,14 +189,14 @@ class AnchorMonitorService : Service() {
      * Decides when the persistent status notification is re-posted (pure,
      * JVM-tested).  The controller reports every fix / tick (~1 Hz); the
      * notification is re-posted only when its visible content changes, and the
-     * distance it shows follows the live one only when it moved by at least
-     * [stepM] or [minIntervalMs] passed since the last post — so a boat riding
-     * still with ±1 m GPS jitter re-posts at most once per [minIntervalMs]
+     * distance it shows follows the live one at most once per [minIntervalMs],
+     * except a jump of at least [jumpM] — so a boat riding still with GPS
+     * jitter (even ±5 m) re-posts at most once per [minIntervalMs]
      * instead of every second.  A level / cause / mute change always posts at
      * once (its title or text differs).
      */
     class StatusNotifGate(
-        private val stepM: Int = Tuning.Anchor.NOTIF_DIST_STEP_M,
+        private val jumpM: Int = Tuning.Anchor.NOTIF_DIST_JUMP_M,
         private val minIntervalMs: Long = Tuning.Anchor.NOTIF_DIST_MIN_INTERVAL_MS,
     ) {
         private var shownDistM: Int? = null
@@ -207,7 +207,7 @@ class AnchorMonitorService : Service() {
          *  shown while the change is jitter, else the live one. */
         fun distanceToShow(distM: Int, nowMs: Long): Int {
             val prev = shownDistM ?: return distM
-            return if (kotlin.math.abs(distM - prev) >= stepM || nowMs - lastPostMs >= minIntervalMs) distM
+            return if (kotlin.math.abs(distM - prev) >= jumpM || nowMs - lastPostMs >= minIntervalMs) distM
                    else prev
         }
 

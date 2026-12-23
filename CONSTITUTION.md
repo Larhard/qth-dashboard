@@ -855,8 +855,8 @@ equality (§5.10) — divergence fails the build, so it can never drift silently
   stopped the moment it is lifted (or on `START_STICKY` restart when prefs show
   no active anchor → immediate `stopSelf`).
 - The persistent status notification is re-posted only when what it shows
-  changes, and the distance it shows moves in ≥ 2 m steps or every 5 s at most
-  (`NOTIF_DIST_*`) — GPS jitter on a still boat must not re-post it every second.
+  changes, and the distance it shows moves at most every 5 s (a jump of
+  ≥ 10 m shows at once) (`NOTIF_DIST_*`) — GPS jitter on a still boat must not re-post it every second.
 - Battery monitoring and the GPS keep-alive run **only** inside the
   `if (AnchorService.instance.isActive)` branch of the 1 Hz stale timer; the
   snapshot poll is `AnchorAlarmHost`'s single periodic timer, which exists only
