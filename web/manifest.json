@@ -3,7 +3,7 @@
     "short_name": "QTH Planner",
     "start_url": ".",
     "display": "standalone",
-    "background_color": "#0A0F1E",
+    "background_color": "#000000",
     "theme_color": "#000000",
     "description": "Plan activations on a map and export waypoints as GPX for QTH Dashboard.",
     "orientation": "any",
