@@ -9,13 +9,15 @@ import '../utils/anchor_math.dart';
 /// reference to the screen state. Colours come from the [Palette] constants so the
 /// pure-red night rule still holds.
 
-/// Shape of a target marker on the compass ring (S26): each target type has
-/// its own shape, not only its own colour — at night every colour is red, and
-/// colours alone are hard to tell apart (colour blindness, glare). The same
-/// shape is drawn next to the matching dashboard row ([MarkerGlyph]).
+/// Shape of a target marker on the compass ring (S26): POIs and waypoints
+/// have different shapes, not only colours — at night every colour is red,
+/// and colours alone are hard to tell apart (colour blindness, glare). The
+/// same shape is drawn next to the matching dashboard row ([MarkerGlyph]).
 ///   circle  — dashboard POI (city / port / reference)
-///   square  — active nav waypoint
-///   diamond — MOB (largest)
+///   diamond — waypoint: the active nav target and the MOB look the same
+///             (they differ only in how they were created; user decision
+///             2026-12-24 — a separate hollow/square nav marker was hard to see)
+///   square  — kept for callers that draw other symbols
 enum MarkerShape { circle, square, diamond }
 
 /// What a compass-ring marker stands for; fixes its shape and size.
@@ -24,14 +26,14 @@ enum MarkerKind { poi, nav, mob }
 extension MarkerKindStyle on MarkerKind {
   MarkerShape get shape => switch (this) {
         MarkerKind.poi => MarkerShape.circle,
-        MarkerKind.nav => MarkerShape.square,
+        MarkerKind.nav => MarkerShape.diamond,
         MarkerKind.mob => MarkerShape.diamond,
       };
 
-  /// Size multiplier: urgency is also expressed by size (MOB largest).
+  /// Size multiplier: waypoints (nav and MOB) share the MOB size.
   double get sizeScale => switch (this) {
         MarkerKind.poi => 1.0,
-        MarkerKind.nav => 1.2,
+        MarkerKind.nav => 1.45,
         MarkerKind.mob => 1.45,
       };
 }

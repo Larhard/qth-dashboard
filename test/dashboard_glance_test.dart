@@ -485,13 +485,12 @@ void main() {
   });
 
   group('compass-ring markers: a shape per target type', () {
-    test('each kind maps to a distinct shape; MOB largest', () {
-      final shapes = {for (final k in MarkerKind.values) k.shape};
-      expect(shapes.length, MarkerKind.values.length);
-      expect(MarkerKind.mob.sizeScale, greaterThan(MarkerKind.nav.sizeScale));
+    test('POI and waypoint shapes differ; nav waypoint looks like MOB', () {
+      expect(MarkerKind.nav.shape, MarkerKind.mob.shape);
+      expect(MarkerKind.nav.sizeScale, MarkerKind.mob.sizeScale);
+      expect(MarkerKind.poi.shape, isNot(MarkerKind.mob.shape));
       expect(MarkerKind.nav.sizeScale, greaterThan(MarkerKind.poi.sizeScale));
       expect(MarkerKind.mob.shape, MarkerShape.diamond);
-      expect(MarkerKind.nav.shape, MarkerShape.square);
       expect(MarkerKind.poi.shape, MarkerShape.circle);
     });
 
@@ -558,7 +557,7 @@ void main() {
       expect(BearingRingPainter.markerRadius(96) * MarkerKind.mob.sizeScale, greaterThanOrEqualTo(11));
     });
 
-    testWidgets('the same shape sits next to each row: POI circle, nav square, MOB diamond', (t) async {
+    testWidgets('the same shape sits next to each row: POI circle, nav and MOB diamond', (t) async {
       addTearDown(t.view.reset);
       addTearDown(clearWaypoints);
       clearWaypoints();
@@ -570,7 +569,7 @@ void main() {
       MarkerShape glyphIn(Type row) =>
           t.widget<MarkerGlyph>(find.descendant(of: find.byType(row), matching: find.byType(MarkerGlyph))).shape;
       expect(glyphIn(CitySection), MarkerShape.circle);
-      expect(glyphIn(NavWaypointCard), MarkerShape.square);
+      expect(glyphIn(NavWaypointCard), MarkerShape.diamond);
       expect(glyphIn(MobSection), MarkerShape.diamond);
     });
   });

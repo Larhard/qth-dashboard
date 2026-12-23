@@ -279,7 +279,7 @@ void main() {
       expect(hitWaypointIndex(wps, unitX(18.70), unitY(54.40), ww), 0);
       expect(hitWaypointIndex(wps, unitX(18.701), unitY(54.401), ww), 1);
       expect(hitWaypointIndex(wps, unitX(18.80), unitY(54.40), ww), isNull);
-      expect(waypointRadiusPx(mob), greaterThan(waypointRadiusPx(a)));
+      expect(waypointRadiusPx(mob), waypointRadiusPx(a)); // all drawn like MOB
     });
   });
 }

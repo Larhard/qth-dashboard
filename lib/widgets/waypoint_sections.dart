@@ -114,8 +114,8 @@ class NavWaypointCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(children: [
-                    // Same shape as the nav marker on the compass ring.
-                    MarkerGlyph(MarkerShape.square, color: navColor, size: 12),
+                    // Same shape as the nav (= MOB) marker on the compass ring.
+                    MarkerGlyph(MarkerKind.nav.shape, color: navColor, size: 12),
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(wp.name,
@@ -255,7 +255,7 @@ class MobSection extends StatelessWidget {
                                 alignment: Alignment.centerLeft,
                                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                                   // Same shape as the MOB marker on the compass ring.
-                                  MarkerGlyph(MarkerShape.diamond, color: cName, size: nameFontSize * 0.8),
+                                  MarkerGlyph(MarkerKind.mob.shape, color: cName, size: nameFontSize * 0.8),
                                   const SizedBox(width: 6),
                                   Text(mob.name,
                                     style: TextStyle(

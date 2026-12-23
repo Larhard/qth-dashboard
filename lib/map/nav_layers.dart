@@ -68,8 +68,9 @@ class NavOverlay {
   }
 }
 
-/// Drawn radius (px) of a waypoint marker.
-double waypointRadiusPx(Waypoint w) => w.isEmergency ? 9 : 6;
+/// Drawn radius (px) of a waypoint marker: every waypoint is drawn like a
+/// MOB (filled disc with a cross), only the colour differs.
+double waypointRadiusPx(Waypoint w) => 9;
 
 /// Index (in [waypoints]) of the waypoint marker under the unit point
 /// ([ux], [uy]) at a map of [worldWidth] px — the closest within its radius +
@@ -221,26 +222,13 @@ class _NavPainter extends CustomPainter {
       stroke
         ..color = col
         ..strokeWidth = 2;
-      if (w.isEmergency) {
-        fill.color = col;
-        canvas.drawCircle(c, r, fill);
-        stroke.color = pal.mapWater;
-        canvas.drawLine(c + Offset(-r * .55, -r * .55), c + Offset(r * .55, r * .55), stroke);
-        canvas.drawLine(c + Offset(-r * .55, r * .55), c + Offset(r * .55, -r * .55), stroke);
-      } else {
-        // Diamond — filled when it is the active target.
-        final d = Path()
-          ..moveTo(c.dx, c.dy - r)
-          ..lineTo(c.dx + r, c.dy)
-          ..lineTo(c.dx, c.dy + r)
-          ..lineTo(c.dx - r, c.dy)
-          ..close();
-        if (isTarget) {
-          fill.color = col;
-          canvas.drawPath(d, fill);
-        }
-        canvas.drawPath(d, stroke);
-      }
+      // Every waypoint looks like a MOB (filled disc + cross); the colour
+      // tells MOB / active target / other apart.
+      fill.color = col;
+      canvas.drawCircle(c, r, fill);
+      stroke.color = pal.mapWater;
+      canvas.drawLine(c + Offset(-r * .55, -r * .55), c + Offset(r * .55, r * .55), stroke);
+      canvas.drawLine(c + Offset(-r * .55, r * .55), c + Offset(r * .55, -r * .55), stroke);
       final tp = label(w);
       tp.paint(canvas, Offset(c.dx + r + 4, c.dy - tp.height / 2));
     }
