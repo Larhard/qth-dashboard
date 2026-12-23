@@ -131,15 +131,17 @@ final _actions = DashboardActions(
   cancelClear: () {},
 );
 
-Widget _poiSection(DashboardVm vm, PoiHit hit, CityVariant v, {bool emphasis = false}) => hit.isRef
-    ? ReferenceSection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis)
-    : CitySection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis);
+Widget _poiSection(DashboardVm vm, PoiHit hit, CityVariant v,
+        {bool emphasis = false, InZoneSummary inZone = InZoneSummary.none}) =>
+    hit.isRef
+        ? ReferenceSection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis, inZone: inZone)
+        : CitySection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis);
 
 Widget _divider(Palette pal, double v) =>
     Padding(padding: EdgeInsets.symmetric(vertical: v), child: Divider(color: pal.divider, height: 1));
 
 /// Mirror of HomeScreen._buildPortrait (not anchoring).
-Widget _portrait(DashboardVm vm, {required bool driving}) {
+Widget _portrait(DashboardVm vm, {required bool driving, InZoneSummary inZone = InZoneSummary.none}) {
   final pal = Palette.of(vm.dayMode);
   final poi = vm.nearestPoi;
   final nav = WaypointService.instance.active;
@@ -153,7 +155,7 @@ Widget _portrait(DashboardVm vm, {required bool driving}) {
         _divider(pal, 10),
         AdaptiveMiddle(
           plain: () => [
-            if (poi != null) _poiSection(vm, poi, CityVariant.portrait, emphasis: driving),
+            if (poi != null) _poiSection(vm, poi, CityVariant.portrait, emphasis: driving, inZone: inZone),
             if (nav != null) ...[
               const SizedBox(height: 8),
               NavWaypointCard(vm: vm, actions: _actions, landscape: false, emphasis: driving),
@@ -168,7 +170,7 @@ Widget _portrait(DashboardVm vm, {required bool driving}) {
 }
 
 /// Mirror of HomeScreen._buildLandscape (not anchoring).
-Widget _landscape(DashboardVm vm, {required bool driving}) {
+Widget _landscape(DashboardVm vm, {required bool driving, InZoneSummary inZone = InZoneSummary.none}) {
   final pal = Palette.of(vm.dayMode);
   final poi = vm.nearestPoi;
   return Padding(
@@ -177,10 +179,16 @@ Widget _landscape(DashboardVm vm, {required bool driving}) {
       Flexible(
         flex: 4,
         fit: FlexFit.tight,
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
-          HeadingSection(vm: vm, actions: _actions, landscape: true, driving: driving),
-          _divider(pal, 6),
-          CoordsSection(vm: vm, actions: _actions, landscape: true, quiet: driving),
+        // As on the real screen: full size when it fits, shrinks uniformly
+        // otherwise (large text scale, anchor banner).
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          AdaptiveMiddle(
+            plain: () => [
+              HeadingSection(vm: vm, actions: _actions, landscape: true, driving: driving),
+              _divider(pal, 6),
+              CoordsSection(vm: vm, actions: _actions, landscape: true, quiet: driving),
+            ],
+          ),
         ]),
       ),
       const SizedBox(width: 12),
@@ -193,7 +201,10 @@ Widget _landscape(DashboardVm vm, {required bool driving}) {
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
             AdaptiveMiddle(
               plain: () => [
-                if (poi != null) ...[_poiSection(vm, poi, CityVariant.landscape, emphasis: driving), _divider(pal, 6)],
+                if (poi != null) ...[
+                  _poiSection(vm, poi, CityVariant.landscape, emphasis: driving, inZone: inZone),
+                  _divider(pal, 6),
+                ],
                 NavWaypointCard(vm: vm, actions: _actions, landscape: true, emphasis: driving),
               ],
             ),
@@ -405,6 +416,69 @@ void main() {
       expect(d1, greaterThan(d0));
       expect(find.byType(CitySection), findsOneWidget);
     });
+  });
+
+  group('nearest POI is a reference: the distance row never overflows', () {
+    // Same screens / orientations / text scales as the city regression in
+    // home_screen_test (72d4140), with a reference as the nearest POI: long
+    // code, 3-digit bearing, 4-digit distance and an altitude tail, normal and
+    // driving layout, with and without the in-zone badge.
+    final screens = <(String, Size, double)>[
+      ('360x800dp', const Size(360, 800), 1),
+      ('1600x720px@320dpi', const Size(720, 1600), 2),
+    ];
+    // With an altitude tail ("2499 m", ellipsises) and without (the row is
+    // then rigid: bearing + distance only).
+    PoiHit far(int altM) => PoiHit.ref(
+        PoiCategory.sota,
+        HamRef(ref: 'SP/BZ-005', name: 'Turbacz long summit name', lat: 49.0, lon: 18.0, altM: altM),
+        _lat,
+        _lon,
+        distKm: 1234);
+    for (final (name, portraitPx, dpr) in screens) {
+      for (final landscape in [false, true]) {
+        for (final scale in [1.0, 1.3]) {
+          testWidgets('$name ${landscape ? 'landscape' : 'portrait'} ×$scale', (t) async {
+            addTearDown(t.view.reset);
+            addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+            clearWaypoints();
+            final dp = portraitPx / dpr;
+            final usable = _usable(dp.width, dp.height, landscape);
+            t.view.physicalSize = usable * dpr;
+            t.view.devicePixelRatio = dpr;
+            t.platformDispatcher.textScaleFactorTestValue = scale;
+            for (final hit in [far(2499), far(0)]) {
+              for (final driving in [false, true]) {
+                for (final zone in [InZoneSummary.none, const InZoneSummary(current: InZoneStatus.inside)]) {
+                  final why = 'alt=${hit.ref!.altM} driving=$driving zone=${!zone.isEmpty}';
+                  final vm = _vm(true, hit, speed: driving ? 16.7 : 0, course: 10);
+                  final errors = <String>[];
+                  final prevOnError = FlutterError.onError;
+                  FlutterError.onError = (d) => errors.add(d.toString());
+                  try {
+                    await t.pumpWidget(MaterialApp(
+                        home: Scaffold(
+                            backgroundColor: Colors.black,
+                            body: landscape
+                                ? _landscape(vm, driving: driving, inZone: zone)
+                                : _portrait(vm, driving: driving, inZone: zone))));
+                    await t.pump(const Duration(milliseconds: 400));
+                  } finally {
+                    FlutterError.onError = prevOnError; // restore before expect: a failure reports cleanly
+                  }
+                  expect(MediaQuery.textScalerOf(t.element(find.byType(ReferenceSection))).scale(10), closeTo(10 * scale, 1e-9),
+                      reason: why);
+                  expect(find.text('1234 km'), findsOneWidget, reason: why);
+                  expect(find.text('SP/BZ-005'), findsOneWidget, reason: why);
+                  expect(find.byType(InZoneBadge), zone.isEmpty ? findsNothing : findsOneWidget, reason: why);
+                  expect(errors, isEmpty, reason: why);
+                }
+              }
+            }
+          });
+        }
+      }
+    }
   });
 
   group('compass-ring markers: a shape per target type', () {
