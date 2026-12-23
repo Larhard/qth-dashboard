@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/config/tuning.dart' show DisplayTuning;
+import 'package:qth_dashboard/services/anchor_service.dart' show AnchorService;
 import 'package:qth_dashboard/utils/anchor_math.dart';
 
 /// Guard test: the anchor-alarm thresholds that exist in BOTH languages must
@@ -49,6 +50,11 @@ void main() {
       expect(m, isNotNull, reason: '`MIN_DELTA_DEG` not found in Tuning.kt');
       expect(double.parse(m!.group(1)!), DisplayTuning.compassRedrawMinDeltaDeg,
           reason: 'Tuning.Compass.MIN_DELTA_DEG must equal DisplayTuning.compassRedrawMinDeltaDeg');
+    });
+
+    test('test-tone auto-stop agrees (the sheet re-reads the state after it)', () {
+      expect(ktInt(src, 'TEST_AUTOSTOP_MS'), AnchorService.testAutoStop.inMilliseconds,
+          reason: 'Tuning.Audio.TEST_AUTOSTOP_MS must equal AnchorService.testAutoStop');
     });
 
     test('escalation ordering is sane (warn before alarm, both positive)', () {

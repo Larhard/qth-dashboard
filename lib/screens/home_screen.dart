@@ -1352,8 +1352,8 @@ class _HomeScreenState extends State<HomeScreen>
         title: 'Allow alarm notifications',
         body: 'When the app is in the background or the screen is locked, the anchor '
             'alarm reaches you through a notification that opens the alarm screen.\n\n'
-            'Without it the siren still sounds, but the alarm screen with the mute '
-            'control will not appear by itself.',
+            'Without it the siren still sounds, but nothing appears on the screen: '
+            'an alarm can then only be silenced by opening QTH Dashboard.',
         action: canRequest ? 'Allow' : 'Open settings',
       );
       if (!mounted) return;
@@ -1365,6 +1365,13 @@ class _HomeScreenState extends State<HomeScreen>
         }
       }
       if (!mounted) return;
+      // Still off (declined / settings): Android does not let the background
+      // watch bring the app up by itself without notifications, so say plainly
+      // what that means — the card keeps saying it too.
+      if (st['notifications'] != true && !(ok && !canRequest)) { // not while in Settings
+        _showSettingSnack('Alarm notifications are off — an anchor alarm can only be '
+            'silenced by opening QTH Dashboard.');
+      }
     }
     if (st['fullScreen'] == false) {
       final ok = await _anchorPermissionDialog(
@@ -1747,13 +1754,19 @@ class _HomeScreenState extends State<HomeScreen>
           Flexible(
             flex: 4,
             fit: FlexFit.tight,
+            // Full size whenever it fits (every supported landscape screen);
+            // shrinks uniformly instead of overflowing when the height is cut
+            // — e.g. by the anchor WARNING banner, which insets the app.
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
               children: [
-                HeadingSection(vm: vm, actions: _actions, landscape: true, driving: driving),
-                _dividerCompact(),
-                CoordsSection(vm: vm, actions: _actions, landscape: true, quiet: _quietCoords(driving)),
+                AdaptiveMiddle(
+                  plain: () => [
+                    HeadingSection(vm: vm, actions: _actions, landscape: true, driving: driving),
+                    _dividerCompact(),
+                    CoordsSection(vm: vm, actions: _actions, landscape: true, quiet: _quietCoords(driving)),
+                  ],
+                ),
               ],
             ),
           ),

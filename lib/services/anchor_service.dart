@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
@@ -51,6 +52,14 @@ class AnchorService {
   // Per-cause levels (0/1/2) and "muted while still active" flags.
   int     _dragLevel = 0, _gpsLevel = 0, _battLevel = 0;
   bool    _mutedDrag = false, _mutedGps = false, _mutedBatt = false;
+  // POSITION cause (warning only): fixes arrive but none passes the distance
+  // gate — drift cannot be measured. [_posAccuracyM] = the rejected accuracy.
+  int     _posLevel = 0;
+  bool    _mutedPos = false;
+  double  _posAccuracyM = 0;
+  // The native quiet test tone is playing (from the snapshot; see [testing]).
+  bool    _testing = false;
+  Timer?  _testSync;
   // Display only: seconds since the last usable fix, and whether that is too
   // old to show a confident distance (threshold: native Tuning.Anchor).
   int     _positionAgeS   = 0;
@@ -76,6 +85,10 @@ class AnchorService {
   /// Bumped on every snapshot / state change. The app-wide alarm overlay
   /// ([AnchorAlarmHost]) listens here, so it shows above every route and state.
   final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
+  /// The native test tone stops itself after this long (Tuning.Audio.
+  /// TEST_AUTOSTOP_MS, guarded by tuning_sync_test).
+  static const Duration testAutoStop = Duration(milliseconds: 60000);
 
   /// A drop must use a fix at most this old (else a fresh one is requested).
   static const Duration freshFixMaxAge = Duration(seconds: 10);
@@ -124,6 +137,13 @@ class AnchorService {
   bool             get mutedDrag       => _mutedDrag;
   bool             get mutedGps        => _mutedGps;
   bool             get mutedBattery    => _mutedBatt;
+  int              get positionLevel   => _posLevel;
+  bool             get mutedPosition   => _mutedPos;
+  /// Accuracy (m) of the rejected fixes behind the POSITION cause.
+  double           get positionAccuracyM => _posAccuracyM;
+  /// The native quiet test tone is playing — from the native snapshot, so a
+  /// warning that replaced the test is reflected ("Stop test" goes away).
+  bool             get testing         => _testing;
   /// Alarm notifications are known to be off (permission denied / disabled).
   bool             get notificationsOff => _notificationsAllowed == false;
   /// Android 14+: full-screen alarm intents are known to be denied.
@@ -136,13 +156,15 @@ class AnchorService {
   int              get generation       => _generation;
 
   /// What the alarm UI shows right now: the overall level and the level of each
-  /// RINGING (un-muted) cause, in native Cause order (DRAG, GPS, BATTERY). Sent
+  /// RINGING (un-muted) cause, in native Cause order (DRAG, GPS, BATTERY,
+  /// POSITION). Sent
   /// with the mute, so only what the user saw is muted; also the hold-to-mute
   /// reset key (a change while holding restarts the hold).
   List<int> get shownLevels => [
         _mutedDrag ? 0 : _dragLevel,
         _mutedGps ? 0 : _gpsLevel,
         _mutedBatt ? 0 : _battLevel,
+        _mutedPos ? 0 : _posLevel,
       ];
   String get shownKey => '${_level.index}|${shownLevels.join(',')}';
 
@@ -155,13 +177,16 @@ class AnchorService {
               : 'Near the limit: ${(_distanceM ?? 0).round()} m of ${_radiusM.round()} m',
         if (_gpsLevel > 0 && _mutedGps == muted) 'GPS lost $_gpsLossSeconds s',
         if (_battLevel > 0 && _mutedBatt == muted) 'Battery low: $_batteryPct %',
+        if (_posLevel > 0 && _mutedPos == muted)
+          "Can't measure drift — position too inaccurate (±${_posAccuracyM.round()} m)",
       ];
 
-  /// Short cause names for compact labels ("DRAG", "GPS", "BATTERY").
+  /// Short cause names for compact labels ("DRAG", "GPS", "BATTERY", "POSITION").
   List<String> causeNames({bool muted = false}) => [
         if (_dragLevel > 0 && _mutedDrag == muted) 'DRAG',
         if (_gpsLevel > 0 && _mutedGps == muted) 'GPS',
         if (_battLevel > 0 && _mutedBatt == muted) 'BATTERY',
+        if (_posLevel > 0 && _mutedPos == muted) 'POSITION',
       ];
 
   // ── Lifecycle ────────────────────────────────────────────────────────────────
@@ -206,8 +231,9 @@ class AnchorService {
   }
 
   void _clearCauses() {
-    _dragLevel = _gpsLevel = _battLevel = 0;
-    _mutedDrag = _mutedGps = _mutedBatt = false;
+    _dragLevel = _gpsLevel = _battLevel = _posLevel = 0;
+    _mutedDrag = _mutedGps = _mutedBatt = _mutedPos = false;
+    _posAccuracyM = 0;
     _positionAgeS = 0; _positionStale = false; _soundOk = true;
   }
 
@@ -282,7 +308,20 @@ class AnchorService {
   /// Apply a native snapshot (see AnchorController.snapshot()).
   @visibleForTesting
   void applySnapshot(Map s) {
-    if (s['active'] == false) return; // native not armed (yet): keep the config view
+    final testing = (s['testing'] as bool?) ?? false;
+    if (!testing) {
+      _testSync?.cancel(); // the native side says it stopped: no re-read needed
+      _testSync = null;
+    }
+    if (s['active'] == false) {
+      // Native not armed (yet): keep the config view; only the test tone state.
+      if (testing != _testing) {
+        _testing = testing;
+        _changed();
+      }
+      return;
+    }
+    _testing        = testing;
     final lvl = (s['level'] as int? ?? 0).clamp(0, 2);
     _level          = AnchorAlarmLevel.values[lvl];
     _distanceM      = (s['distanceM'] as num?)?.toDouble();
@@ -298,6 +337,9 @@ class AnchorService {
     _mutedDrag      = (s['mutedDrag'] as bool?) ?? false;
     _mutedGps       = (s['mutedGps'] as bool?) ?? false;
     _mutedBatt      = (s['mutedBatt'] as bool?) ?? false;
+    _posLevel       = (s['posLevel'] as int?) ?? 0;
+    _mutedPos       = (s['mutedPos'] as bool?) ?? false;
+    _posAccuracyM   = (s['posAccuracyM'] as num?)?.toDouble() ?? 0;
     _positionAgeS   = (s['positionAgeS'] as int?) ?? 0;
     _positionStale  = (s['positionStale'] as bool?) ?? false;
     _soundOk        = (s['soundOk'] as bool?) ?? true;
@@ -326,6 +368,7 @@ class AnchorService {
     _batteryPct = 100; _charging = true;
     _notificationsAllowed = null; _fullScreenAllowed = null;
     _startFailed = false; _watchFailedNative = false;
+    _testing = false; _testSync?.cancel(); _testSync = null;
     _clearCauses();
     revision.value++;
   }
@@ -334,18 +377,47 @@ class AnchorService {
 
   /// Start the quiet test tone. False when refused: the native authority never
   /// plays it while a real WARNING / ALARM is active.
+  ///
+  /// [testing] then follows the native snapshot: the 1 Hz host poll while an
+  /// anchor is active (a warning that replaces the test clears it), else ONE
+  /// re-read just after the native auto-stop (no polling).
   Future<bool> startTest() async {
+    bool ok;
     try {
-      return await _ch.invokeMethod<bool>('startTestAlarm') ?? false;
+      ok = await _ch.invokeMethod<bool>('startTestAlarm') ?? false;
     } catch (_) {
-      return false;
+      ok = false;
     }
+    if (ok) {
+      _setTesting(true);
+      _testSync?.cancel();
+      _testSync = Timer(testAutoStop + const Duration(seconds: 1), _syncTesting);
+    }
+    return ok;
   }
 
   /// Stop the test tone. Never stops a real alarm (native checks the mode).
   Future<void> stopTest() async {
+    _testSync?.cancel();
+    _testSync = null;
     try {
       await _ch.invokeMethod('stopTestAlarm');
+    } catch (_) {}
+    _setTesting(false);
+  }
+
+  void _setTesting(bool v) {
+    if (v == _testing) return;
+    _testing = v;
+    _changed();
+  }
+
+  /// One native re-read of the test-tone state (after its auto-stop).
+  Future<void> _syncTesting() async {
+    _testSync = null;
+    try {
+      final s = await _ch.invokeMethod<Map>('getAnchorSnapshot');
+      if (s != null) _setTesting((s['testing'] as bool?) ?? false);
     } catch (_) {}
   }
 

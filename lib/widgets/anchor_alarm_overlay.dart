@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import '../services/anchor_service.dart';
@@ -11,8 +12,9 @@ import '../theme/palette.dart';
 /// dashboard's own GPS.
 ///
 ///   • ALARM (un-muted)   → full-screen black↔red strobe + hold-to-mute.
-///   • WARNING (un-muted) → a bottom banner with the reason + hold-to-mute; the
-///                          screen underneath stays usable.
+///   • WARNING (un-muted) → a bottom banner with the reason + hold-to-mute. The
+///                          app is inset above it (never covered): MOB and the
+///                          anchor sheet's actions stay reachable.
 ///
 /// Muting is always a deliberate 3-second hold; it mutes only the causes (and
 /// levels) shown while the user held — the hold restarts whenever they change,
@@ -131,15 +133,41 @@ class _AnchorAlarmHostState extends State<AnchorAlarmHost>
 
   @override
   Widget build(BuildContext context) {
+    // The tree shape never changes with the level (the app's Navigator below
+    // must keep its routes): only the banner is added / removed after it.
     return Stack(
       textDirection: TextDirection.ltr,
       fit: StackFit.expand,
       children: [
-        widget.child,
+        Column(
+          children: [
+            // While the WARNING banner shows, the whole app (dashboard, routes,
+            // sheets, dialogs) is laid out in the space ABOVE it — the banner
+            // never covers MOB or the anchor sheet's actions (safety).
+            Expanded(
+              child: LayoutBuilder(builder: (context, c) {
+                final mq = MediaQuery.of(context);
+                final covered = c.hasBoundedHeight ? math.max(0.0, mq.size.height - c.maxHeight) : 0.0;
+                return MediaQuery(
+                  data: covered == 0
+                      ? mq
+                      : mq.copyWith(
+                          size: Size(c.maxWidth, c.maxHeight),
+                          // The banner owns the bottom system inset now.
+                          padding: mq.padding.copyWith(bottom: 0),
+                          viewPadding: mq.viewPadding.copyWith(bottom: 0),
+                          viewInsets: mq.viewInsets
+                              .copyWith(bottom: math.max(0.0, mq.viewInsets.bottom - covered)),
+                        ),
+                  child: widget.child,
+                );
+              }),
+            ),
+            if (_warning && !_alarm) AnchorWarningBanner(dayMode: widget.dayMode, muteController: _mute),
+          ],
+        ),
         if (_alarm)
-          AnchorAlarmOverlay(dayMode: widget.dayMode, strobe: _strobe, muteController: _mute)
-        else if (_warning)
-          AnchorWarningBanner(dayMode: widget.dayMode, muteController: _mute),
+          AnchorAlarmOverlay(dayMode: widget.dayMode, strobe: _strobe, muteController: _mute),
       ],
     );
   }
@@ -223,9 +251,11 @@ class AnchorAlarmOverlay extends StatelessWidget {
                         // Mute — must HOLD for 3 s (a tap won't dismiss it).
                         MuteHoldButton(controller: muteController, color: fg),
                         const SizedBox(height: 16),
-                        // SAFETY: lifting the anchor is only available from the
-                        // Waypoints screen. This splash only allows muting.
-                        Text('Open Waypoints screen to lift anchor.',
+                        // SAFETY: this splash only allows muting; lifting /
+                        // re-dropping is on the anchor card's sheet / Menu.
+                        Text('Hold to mute, then lift or re-drop from Menu → Anchor.',
+                            key: const ValueKey('anchorAlarmHint'),
+                            textAlign: TextAlign.center,
                             style: TextStyle(
                                 fontSize: 12,
                                 color: bright
@@ -244,8 +274,11 @@ class AnchorAlarmOverlay extends StatelessWidget {
   }
 }
 
-/// Bottom banner for an un-muted WARNING: the reasons + hold-to-mute. Leaves the
-/// rest of the screen usable (no strobe — a warning is a nudge, not a siren).
+/// Bottom banner for an un-muted WARNING: the reasons + hold-to-mute. It is laid
+/// out BELOW the app ([AnchorAlarmHost] insets the app above it), so nothing —
+/// MOB, the anchor sheet's Lift / Re-drop / Change radius — is ever covered
+/// (no strobe — a warning is a nudge, not a siren). Kept compact for short
+/// landscape screens.
 class AnchorWarningBanner extends StatelessWidget {
   final bool dayMode;
   final AnimationController muteController;
@@ -257,42 +290,38 @@ class AnchorWarningBanner extends StatelessWidget {
     final pal = Palette.of(dayMode);
     final svc = AnchorService.instance;
     final c = pal.stale;
-    return Positioned(
-      left: 8,
-      right: 8,
-      bottom: 8,
+    return Material(
+      key: const ValueKey('anchorWarningBanner'),
+      color: pal.sheetBg,
+      shape: Border(top: BorderSide(color: c, width: 2)),
       child: SafeArea(
         top: false,
-        child: Material(
-          key: const ValueKey('anchorWarningBanner'),
-          color: pal.sheetBg,
-          shape: RoundedRectangleBorder(
-              side: BorderSide(color: c, width: 2), borderRadius: BorderRadius.circular(8)),
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-            child: Row(children: [
-              Icon(Icons.anchor, color: c, size: 28),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text('ANCHOR WARNING',
-                        style: TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.w800, letterSpacing: 1.5, color: c)),
-                    for (final line in svc.reasons())
-                      Text(line,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: pal.textPrimary)),
-                  ],
-                ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 6, 8, 6),
+          child: Row(children: [
+            Icon(Icons.anchor, color: c, size: 24),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('ANCHOR WARNING',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w800, letterSpacing: 1.5, color: c)),
+                  for (final line in svc.reasons())
+                    Text(line,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 13, color: pal.textPrimary)),
+                ],
               ),
-              const SizedBox(width: 8),
-              MuteHoldButton(controller: muteController, color: c, compact: true),
-            ]),
-          ),
+            ),
+            const SizedBox(width: 8),
+            MuteHoldButton(controller: muteController, color: c, compact: true),
+          ]),
         ),
       ),
     );

@@ -115,14 +115,19 @@ class AnchorMonitorService : Service() {
         }
 
         /**
-         * Dedup key of the persistent status notification, or null when it must
+         * What the persistent status notification shows (title to text), with the
+         * distance [distM] as chosen by [StatusNotifGate], or null when it must
          * be CANCELLED (no active anchor — e.g. ACTION_STOP on a service that was
-         * never foreground must not leave a stale "Anchor Active" behind).
+         * never foreground must not leave a stale "Anchor Active" behind).  The
+         * notification is re-posted only when this visible content changes.
          */
-        fun statusKey(c: AnchorController): String? =
-            if (!c.active) null
-            else "${c.state}|${c.distanceM.roundToInt()}|${c.gpsLostSeconds}|${c.muted}|" +
-                 "${c.batteryPct}|${c.positionAgeS() >= Tuning.Anchor.POS_STALE_DISPLAY_S}"
+        fun statusContent(c: AnchorController, distM: Int = c.distanceM.roundToInt()): Pair<String, String>? =
+            if (!c.active) null else when {
+                c.state == AnchorController.State.ALARM -> "⚓ ANCHOR ALARM" to reasonText(c, distM = distM)
+                c.state == AnchorController.State.WARNING -> "⚓ Anchor Warning" to reasonText(c, distM = distM)
+                c.muted -> "⚓ Anchor alarm MUTED" to reasonText(c, muted = true, distM = distM)
+                else -> "⚓ Anchor Active" to ridingText(c, distM)
+            }
 
         /** Key of the alarm (heads-up / full-screen) notification: state + the
          *  ringing causes; null = nothing rings → cancel it.  Distance alone never
@@ -134,16 +139,24 @@ class AnchorMonitorService : Service() {
             return "${c.state}|$ringing"
         }
 
-        /** The active causes, e.g. "Dragging 63 m (radius 50 m) · Battery 18 %".
-         *  [muted] = list the muted causes instead of the ringing ones. */
-        fun reasonText(c: AnchorController, muted: Boolean = false): String {
+        /** The active causes, worded per level exactly like the app's banner /
+         *  alarm screen (AnchorService.reasons): "Near the limit: 58 m of 60 m"
+         *  (warning), "Dragging 63 m (radius 50 m)" (alarm), "GPS lost 75 s",
+         *  "Battery low: 18 %".  [muted] = list the muted causes instead. */
+        fun reasonText(c: AnchorController, muted: Boolean = false,
+                       distM: Int = c.distanceM.roundToInt()): String {
             val parts = mutableListOf<String>()
             fun show(cause: AnchorController.Cause) =
                 c.level(cause) > 0 && c.isMuted(cause) == muted
-            if (show(AnchorController.Cause.DRAG))
-                parts += "Dragging ${c.distanceM.roundToInt()} m (radius ${c.radiusM.roundToInt()} m)"
+            if (show(AnchorController.Cause.DRAG)) {
+                val r = c.radiusM.roundToInt()
+                parts += if (c.level(AnchorController.Cause.DRAG) >= 2) "Dragging $distM m (radius $r m)"
+                         else "Near the limit: $distM m of $r m"
+            }
             if (show(AnchorController.Cause.GPS)) parts += "GPS lost ${c.gpsLostSeconds} s"
-            if (show(AnchorController.Cause.BATTERY)) parts += "Battery ${c.batteryPct} %"
+            if (show(AnchorController.Cause.BATTERY)) parts += "Battery low: ${c.batteryPct} %"
+            if (show(AnchorController.Cause.POSITION))
+                parts += "Can't measure drift — position too inaccurate (±${c.lastRejectedAccM.roundToInt()} m)"
             if (parts.isEmpty()) {
                 // Latched with the cause gone (e.g. back inside): still ringing.
                 return "Alarm latched — open the app and hold to mute"
@@ -153,12 +166,12 @@ class AnchorMonitorService : Service() {
 
         /** Status line while nothing rings: distance, or an honest "position N s
          *  old" when the last usable fix is stale. */
-        fun ridingText(c: AnchorController): String {
+        fun ridingText(c: AnchorController, distM: Int = c.distanceM.roundToInt()): String {
             val age = c.positionAgeS()
             return when {
                 !c.hasFix -> "Waiting for a GPS position…"
                 age >= Tuning.Anchor.POS_STALE_DISPLAY_S -> "Position $age s old — radius ${c.radiusM.roundToInt()} m"
-                else -> "Riding — ${c.distanceM.roundToInt()} m of ${c.radiusM.roundToInt()} m"
+                else -> "Riding — $distM m of ${c.radiusM.roundToInt()} m"
             }
         }
 
@@ -170,6 +183,46 @@ class AnchorMonitorService : Service() {
         fun readCoord(p: android.content.SharedPreferences, key: String): Double =
             if (p.contains("${key}_bits")) java.lang.Double.longBitsToDouble(p.getLong("${key}_bits", 0L))
             else p.getFloat(key, 0f).toDouble()
+    }
+
+    /**
+     * Decides when the persistent status notification is re-posted (pure,
+     * JVM-tested).  The controller reports every fix / tick (~1 Hz); the
+     * notification is re-posted only when its visible content changes, and the
+     * distance it shows follows the live one only when it moved by at least
+     * [stepM] or [minIntervalMs] passed since the last post — so a boat riding
+     * still with ±1 m GPS jitter re-posts at most once per [minIntervalMs]
+     * instead of every second.  A level / cause / mute change always posts at
+     * once (its title or text differs).
+     */
+    class StatusNotifGate(
+        private val stepM: Int = Tuning.Anchor.NOTIF_DIST_STEP_M,
+        private val minIntervalMs: Long = Tuning.Anchor.NOTIF_DIST_MIN_INTERVAL_MS,
+    ) {
+        private var shownDistM: Int? = null
+        private var lastContent: Pair<String, String>? = null
+        private var lastPostMs = 0L
+
+        /** The distance to show for a live [distM] at [nowMs]: the one already
+         *  shown while the change is jitter, else the live one. */
+        fun distanceToShow(distM: Int, nowMs: Long): Int {
+            val prev = shownDistM ?: return distM
+            return if (kotlin.math.abs(distM - prev) >= stepM || nowMs - lastPostMs >= minIntervalMs) distM
+                   else prev
+        }
+
+        /** True = post [content] (built with [distM]) now: it differs from what
+         *  is shown.  Records it as shown. */
+        fun shouldPost(content: Pair<String, String>, distM: Int, nowMs: Long): Boolean {
+            if (content == lastContent) return false
+            lastContent = content
+            shownDistM = distM
+            lastPostMs = nowMs
+            return true
+        }
+
+        /** Forget what is shown (notification cancelled / service restarted). */
+        fun reset() { shownDistM = null; lastContent = null; lastPostMs = 0L }
     }
 
     /**
@@ -188,7 +241,8 @@ class AnchorMonitorService : Service() {
                 latched = p.getBoolean("rt_latched", false),
                 mutedLevels = intArrayOf(p.getInt("rt_mute_drag", 0),
                                          p.getInt("rt_mute_gps", 0),
-                                         p.getInt("rt_mute_batt", 0)),
+                                         p.getInt("rt_mute_batt", 0),
+                                         p.getInt("rt_mute_pos", 0)),
                 muteDragDistM = java.lang.Double.longBitsToDouble(p.getLong("rt_mute_drag_dist_bits", 0L)),
             )
         }
@@ -197,7 +251,8 @@ class AnchorMonitorService : Service() {
             val e = prefs().edit()
             if (p == null) {
                 for (k in listOf("rt_lat_bits", "rt_lon_bits", "rt_latched", "rt_mute_drag",
-                                 "rt_mute_gps", "rt_mute_batt", "rt_mute_drag_dist_bits")) e.remove(k)
+                                 "rt_mute_gps", "rt_mute_batt", "rt_mute_pos",
+                                 "rt_mute_drag_dist_bits")) e.remove(k)
             } else {
                 e.putLong("rt_lat_bits", java.lang.Double.doubleToRawLongBits(p.lat))
                  .putLong("rt_lon_bits", java.lang.Double.doubleToRawLongBits(p.lon))
@@ -205,6 +260,7 @@ class AnchorMonitorService : Service() {
                  .putInt("rt_mute_drag", p.mutedLevels[0])
                  .putInt("rt_mute_gps", p.mutedLevels[1])
                  .putInt("rt_mute_batt", p.mutedLevels[2])
+                 .putInt("rt_mute_pos", p.mutedLevels.getOrElse(3) { 0 })
                  .putLong("rt_mute_drag_dist_bits", java.lang.Double.doubleToRawLongBits(p.muteDragDistM))
             }
             // commit(), not apply(): a latched alarm must be on disk before a kill.
@@ -251,7 +307,7 @@ class AnchorMonitorService : Service() {
                 cancelAlarmNotification()
                 cancelNotif(NOTIF_ID)
                 cancelNotif(FAIL_NOTIF_ID)
-                lastNotifKey = null
+                statusGate.reset(); statusShown = false
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -290,7 +346,7 @@ class AnchorMonitorService : Service() {
     /** False when Android refused the foreground start (nothing was armed). */
     private fun startMonitoring(lat: Double, lon: Double, r: Double, wf: Double, persist: Boolean): Boolean {
         if (persist) saveState(lat, lon, r, wf)
-        lastNotifKey = null
+        statusGate.reset()
         // Foreground FIRST: if Android refuses it, nothing has been armed (or
         // restored to ringing) by the service.
         try {
@@ -302,6 +358,7 @@ class AnchorMonitorService : Service() {
             onForegroundRefused()
             return false
         }
+        statusShown = true
         AnchorController.watchFailed = false
         cancelNotif(FAIL_NOTIF_ID)
         // start(ctx, …) reads the sticky battery intent first (no "100 % and
@@ -474,22 +531,17 @@ class AnchorMonitorService : Service() {
 
     // ── Notification ──────────────────────────────────────────────────────────────
 
-    private fun buildNotification(): Notification {
+    /** The persistent status notification showing [content] (see
+     *  [statusContent]); "starting" before the controller is armed. */
+    private fun buildNotification(
+        content: Pair<String, String>? = statusContent(AnchorController),
+    ): Notification {
         val tap = PendingIntent.getActivity(this, 0,
             Intent(this, MainActivity::class.java)
                 .apply { flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
 
-        val c = AnchorController
-        val (title, text) = when {
-            !c.active -> "⚓ Anchor watch starting…" to "Arming the anchor alarm"
-            c.state == AnchorController.State.ALARM ->
-                "⚓ ANCHOR ALARM" to reasonText(c)
-            c.state == AnchorController.State.WARNING ->
-                "⚓ Anchor Warning" to reasonText(c)
-            c.muted -> "⚓ Anchor alarm MUTED" to reasonText(c, muted = true)
-            else -> "⚓ Anchor Active" to ridingText(c)
-        }
+        val (title, text) = content ?: ("⚓ Anchor watch starting…" to "Arming the anchor alarm")
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
             Notification.Builder(this, CHANNEL_ID) else
             @Suppress("DEPRECATION") Notification.Builder(this)
@@ -525,8 +577,11 @@ class AnchorMonitorService : Service() {
             .build()
     }
 
-    // Last content actually shown — used to skip redundant notify() calls.
-    private var lastNotifKey: String? = null
+    // What the status notification shows — skips redundant notify() calls and
+    // keeps GPS jitter from re-posting it every second.
+    private val statusGate = StatusNotifGate()
+    // True while the status notification is posted (null content cancels it once).
+    private var statusShown = false
     // Last alarm notification posted (state + ringing causes); null = none shown.
     private var lastAlarmKey: String? = null
 
@@ -553,18 +608,22 @@ class AnchorMonitorService : Service() {
 
     private fun updateNotification() {
         // onStateChanged fires on every position / battery update and every 1 Hz
-        // tick, but the notification text only changes when the state or the
-        // rounded distance/loss does.  Skip the rebuild + notify otherwise.
+        // tick; the status notification is re-posted only when what it SHOWS
+        // changes (StatusNotifGate: the distance moves in ≥ 2 m steps or every
+        // 5 s at most), never on GPS jitter alone.
         updateAlarmNotification()
-        val key = statusKey(AnchorController)
-        if (key == null) {
+        val c = AnchorController
+        if (statusContent(c) == null) {
             // No active anchor (lifted / stopping): never (re-)post "Anchor Active".
-            if (lastNotifKey != null) { lastNotifKey = null; cancelNotif(NOTIF_ID) }
+            if (statusShown) { statusShown = false; statusGate.reset(); cancelNotif(NOTIF_ID) }
             return
         }
-        if (key == lastNotifKey) return
-        lastNotifKey = key
-        try { getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification()) }
+        val now = android.os.SystemClock.elapsedRealtime()
+        val dist = statusGate.distanceToShow(c.distanceM.roundToInt(), now)
+        val content = statusContent(c, dist) ?: return
+        if (!statusGate.shouldPost(content, dist, now)) return
+        statusShown = true
+        try { getSystemService(NotificationManager::class.java)?.notify(NOTIF_ID, buildNotification(content)) }
         catch (_: Exception) {}
     }
 }

@@ -683,7 +683,7 @@ The architecture that prevents this:
 | `AnchorController` (Kotlin `object`) | The single authority for level computation + state. Owns the one alarm manager. Both the service and `MainActivity` delegate here. |
 | `AnchorMonitorService` (Kotlin) | Foreground service: GPS feeder + notification owner. Feeds positions/ticks into `AnchorController`. On escalation posts a high-importance ALARM notification with a **full-screen intent** (opens the alarm screen over the lock screen; no mute action on it) and attempts the activity launch. |
 | `AnchorService` (Dart) | **Pure presenter.** Holds persisted config and mirrors the snapshot. Never calls alarm hardware directly. |
-| `AnchorAlarmHost` (Dart, `MaterialApp.builder`) | The **global** alarm UI above every route, dialog and waiting screen (strobe splash for ALARM, banner for WARNING, hold-to-mute). It owns the 1 Hz `getAnchorSnapshot` poll — one periodic timer, only while an anchor is active and the app is resumed — so it works even when the dashboard is covered or disposed. |
+| `AnchorAlarmHost` (Dart, `MaterialApp.builder`) | The **global** alarm UI above every route, dialog and waiting screen (strobe splash for ALARM, banner for WARNING, hold-to-mute). The WARNING banner sits at the bottom and the whole app is **inset above it** (never covered): MOB and the anchor sheet's actions stay reachable during a warning. It owns the 1 Hz `getAnchorSnapshot` poll — one periodic timer, only while an anchor is active and the app is resumed — so it works even when the dashboard is covered or disposed. |
 
 The Dart side NEVER drives the alarm hardware. If it did, it would be a second
 authority and the dual-instance conflict would return.
@@ -795,13 +795,20 @@ guarantees this:
 - **Two feeds.** The native service runs `GPS_PROVIDER` at 1 Hz / 0 m under a
   `PARTIAL_WAKE_LOCK` (defeats Doze); the foreground forwards fused fixes for the
   distance. No `NETWORK_PROVIDER`. Escalation: 60 s → warning, 180 s → alarm.
+- **Can't measure drift (POSITION cause, WARNING only, never an alarm).** When
+  GPS fixes keep arriving (no GPS loss) but none has passed the distance gate
+  for 5 minutes (`STALE_POSITION_WARN_MS`, counted from the last gated fix or
+  the drop), the watch cannot measure drift: a warning "Can't measure drift —
+  position too inaccurate (±N m)" is raised with the warning ping. It clears on
+  the first gated fix, is never raised while GPS loss is active (no fixes at
+  all is the GPS cause), and changes neither liveness nor the drag logic.
 - All thresholds are named constants in `Tuning.Anchor` (§5.9).
 
 ### 7.5a Latch, per-cause mute and reminders
 
 - **ALARM latches** until the user mutes it with a 3-second hold — returning inside
   the radius does not silence it.
-- **Mute is per cause** (DRAG, GPS, BATTERY) and covers only what the user saw: the
+- **Mute is per cause** (DRAG, GPS, BATTERY, POSITION) and covers only what the user saw: the
   UI sends the causes and levels it showed, and only those are muted, at ≤ the
   shown level. The hold restarts whenever the shown level or causes change; a
   cause raised during the hold keeps ringing. The latch is released only when the
@@ -810,7 +817,20 @@ guarantees this:
   grows by more than min(max(0.5 × radius, 20 m), 50 m) beyond the distance at
   mute; BATTERY reaches the final step (≤ 3 %, and each further 1 % below the level
   it was muted at). A muted **alarm-level** cause still active re-rings after
-  15 minutes (reminder). A cleared cause forgets its mute.
+  15 minutes (reminder); so does a muted POSITION warning (it never escalates on
+  its own, so without the reminder an unmeasurable anchor could go unwatched for
+  hours). A cleared cause forgets its mute.
+- **Same words everywhere.** The banner, the alarm screen and the notifications
+  word each cause per level identically ("Near the limit: 58 m of 60 m" at
+  warning, "Dragging 63 m (radius 50 m)" at alarm, "GPS lost 75 s", "Battery
+  low: 18 %", "Can't measure drift — …").
+- **Notifications off.** Android lets the background watch bring the app up only
+  through the full-screen notification (a plain `startActivity` from the service
+  is a blocked background activity start, except with "Display over other apps"
+  on Android 10–14 — still attempted on every escalation). So with notifications
+  off the siren sounds with no mute control on screen: the first drop says that
+  an alarm can then only be silenced by opening the app, and the card keeps
+  saying "Notifications off: open app to mute".
 - **Hardware invariant.** On every evaluation the hardware is made to match the
   state; a siren whose audio did not actually start (AudioTrack failure) is retried
   with exponential backoff, at most 5 times, and the alarm screen says so.
@@ -834,6 +854,9 @@ equality (§5.10) — divergence fails the build, so it can never drift silently
 - The background service is started **only** when an anchor is deployed and
   stopped the moment it is lifted (or on `START_STICKY` restart when prefs show
   no active anchor → immediate `stopSelf`).
+- The persistent status notification is re-posted only when what it shows
+  changes, and the distance it shows moves in ≥ 2 m steps or every 5 s at most
+  (`NOTIF_DIST_*`) — GPS jitter on a still boat must not re-post it every second.
 - Battery monitoring and the GPS keep-alive run **only** inside the
   `if (AnchorService.instance.isActive)` branch of the 1 Hz stale timer; the
   snapshot poll is `AnchorAlarmHost`'s single periodic timer, which exists only

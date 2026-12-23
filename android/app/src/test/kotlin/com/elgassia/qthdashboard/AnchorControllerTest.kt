@@ -103,11 +103,18 @@ class AnchorControllerTest {
         // The user rule: a still boat with a working GPS (phone flat / obstructed)
         // reports poor accuracy — that must never become a "GPS lost" alarm.
         drop()
-        repeat(300) { now += 1000; c.onPosition(400.0, 0.0, 500.0, fromGps = true); c.tick() }
+        repeat(290) { now += 1000; c.onPosition(400.0, 0.0, 500.0, fromGps = true); c.tick() }
         assertEquals(0, c.gpsLostSeconds)
         assertEquals(0, c.level(Cause.GPS))
         assertEquals(State.SAFE, c.state)
         assertEquals(0, hw.alarmStarts + hw.warningStarts)
+        // From 5 min on: the POSITION warning ("can't measure drift"), still
+        // never GPS loss and never an alarm.
+        repeat(600) { now += 1000; c.onPosition(400.0, 0.0, 500.0, fromGps = true); c.tick() }
+        assertEquals(0, c.level(Cause.GPS))
+        assertEquals(1, c.level(Cause.POSITION))
+        assertEquals(State.WARNING, c.state)
+        assertEquals(0, hw.alarmStarts)
     }
 
     // ── Liveness from the GPS receiver only (cabin scenario) ──────────────────
@@ -705,11 +712,11 @@ class AnchorControllerTest {
     // ── Service notification keys (pure; JVM-testable) ────────────────────────
 
     @Test fun notificationKeys() {
-        assertNull(AnchorMonitorService.statusKey(c))           // inactive: cancel
+        assertNull(AnchorMonitorService.statusContent(c))           // inactive: cancel
         assertNull(AnchorMonitorService.alarmKey(c))
         drop()
         hold(5.0, 3)
-        assertNotNull(AnchorMonitorService.statusKey(c))
+        assertNotNull(AnchorMonitorService.statusContent(c))
         assertNull(AnchorMonitorService.alarmKey(c))            // SAFE: no alarm notif
         hold(60.0, 9)
         val k1 = AnchorMonitorService.alarmKey(c)
@@ -720,9 +727,9 @@ class AnchorControllerTest {
         assertTrue(AnchorMonitorService.alarmKey(c) != k1)       // new cause: re-alert
         c.mute()
         assertNull(AnchorMonitorService.alarmKey(c))
-        assertTrue(AnchorMonitorService.reasonText(c, muted = true).contains("Battery 5 %"))
+        assertTrue(AnchorMonitorService.reasonText(c, muted = true).contains("Battery low: 5 %"))
         c.stopAll()                                             // lift / ACTION_STOP
-        assertNull(AnchorMonitorService.statusKey(c))           // never re-post "Active"
+        assertNull(AnchorMonitorService.statusContent(c))           // never re-post "Active"
     }
 
     @Test fun ridingTextIsHonestAboutAStalePosition() {
@@ -732,5 +739,136 @@ class AnchorControllerTest {
         assertTrue(AnchorMonitorService.ridingText(c).startsWith("Riding — 12 m"))
         hold(null, 61)
         assertTrue(AnchorMonitorService.ridingText(c).startsWith("Position 61 s old"))
+    }
+
+    // Same wording as the app's banner / alarm screen (AnchorService.reasons), per level.
+    @Test fun notificationWordingMatchesTheBannerPerLevel() {
+        drop(radius = 60.0, warn = 0.8)
+        hold(58.0, 6)                                           // warning band (48..60 m)
+        assertEquals(State.WARNING, c.state)
+        assertEquals("Near the limit: 58 m of 60 m", AnchorMonitorService.reasonText(c))
+        assertEquals("⚓ Anchor Warning" to "Near the limit: 58 m of 60 m",
+            AnchorMonitorService.statusContent(c))
+        hold(70.0, 10)
+        assertEquals(State.ALARM, c.state)
+        assertEquals("Dragging 70 m (radius 60 m)", AnchorMonitorService.reasonText(c))
+        c.onBattery(15, false)
+        assertTrue(AnchorMonitorService.reasonText(c).endsWith("Battery low: 15 %"))
+    }
+
+    // Status notification re-post decision: only on a visible change; the shown
+    // distance follows GPS jitter only in >= 2 m steps or every 5 s.
+    @Test fun statusNotificationIsNotRepostedOnJitter() {
+        val g = AnchorMonitorService.StatusNotifGate(stepM = 2, minIntervalMs = 5_000L)
+        fun riding(d: Int) = "⚓ Anchor Active" to "Riding — $d m of 50 m"
+        var t = 0L
+        var posts = 0
+        fun feed(live: Int, title: String = "⚓ Anchor Active"): Int {
+            val d = g.distanceToShow(live, t)
+            val content = if (title == "⚓ Anchor Active") riding(d) else title to "Near the limit: $d m of 50 m"
+            if (g.shouldPost(content, d, t)) posts++
+            return d
+        }
+        assertEquals(12, feed(12)); assertEquals(1, posts)        // first: always posts
+        // Steady SAFE with ±1 m jitter, 1 Hz for 60 s: at most one post per 5 s.
+        for (i in 1..60) { t += 1000; feed(if (i % 2 == 0) 12 else 13) }
+        assertTrue("posts=$posts", posts <= 1 + 60 / 5)
+        // Identical content is never re-posted, however long it lasts.
+        val before = posts
+        for (i in 1..30) { t += 1000; feed(12) }
+        assertTrue(posts - before <= 1)                           // at most the 13 -> 12 settle
+        val settled = posts
+        for (i in 1..30) { t += 1000; feed(12) }
+        assertEquals(settled, posts)
+        // A real move of >= 2 m posts at once.
+        t += 1000
+        assertEquals(15, feed(15)); assertEquals(settled + 1, posts)
+        // A 1 m change right after a post is held back…
+        t += 1000
+        assertEquals(15, feed(16)); assertEquals(settled + 1, posts)
+        // …and shown once 5 s have passed since the last post.
+        t += 4000
+        assertEquals(16, feed(16)); assertEquals(settled + 2, posts)
+        // A level change posts at once, even within the jitter window.
+        t += 500
+        feed(16, title = "⚓ Anchor Warning"); assertEquals(settled + 3, posts)
+        // Reset (notification cancelled): the next content posts again.
+        g.reset()
+        t += 100
+        feed(16, title = "⚓ Anchor Warning"); assertEquals(settled + 4, posts)
+    }
+
+    // ── POSITION cause: fixes arrive but none passes the distance gate ────────
+
+    private fun poor(seconds: Int, acc: Double = 120.0) = repeat(seconds) { second(5.0, acc) }
+
+    @Test fun inaccurateFixesFor5MinRaiseAWarningNeverAnAlarm() {
+        drop()                                       // gate = max(50, 50) = 50 m
+        poor(Tuning.Anchor.STALE_POSITION_WARN_MS.toInt() / 1000 - 2)
+        assertEquals(State.SAFE, c.state)
+        assertEquals(0, c.level(Cause.POSITION))
+        poor(3)
+        assertEquals(State.WARNING, c.state)
+        assertEquals(1, c.level(Cause.POSITION))
+        assertEquals(0, c.level(Cause.GPS))          // liveness untouched
+        assertEquals(0, c.level(Cause.DRAG))
+        assertEquals(1, c.snapshot()["posLevel"])
+        assertEquals("Can't measure drift — position too inaccurate (±120 m)",
+            AnchorMonitorService.reasonText(c))
+        poor(30 * 60)                                // never escalates
+        assertEquals(State.WARNING, c.state)
+        assertEquals(0, hw.alarmStarts)
+        assertEquals(HwMode.WARNING, hw.mode)
+    }
+
+    @Test fun aGatedFixClearsThePositionWarning() {
+        drop()
+        hold(5.0, 3)                                 // measured at first
+        poor(301)
+        assertEquals(1, c.level(Cause.POSITION))
+        second(6.0, acc = 8.0)                       // one gated fix
+        assertEquals(0, c.level(Cause.POSITION))
+        assertEquals(State.SAFE, c.state)
+        assertEquals(HwMode.NONE, hw.mode)
+    }
+
+    @Test fun noFixesAtAllIsOnlyGpsLoss() {
+        drop()
+        hold(5.0, 2)
+        hold(null, 400)
+        assertEquals(2, c.level(Cause.GPS))
+        assertEquals(0, c.level(Cause.POSITION))
+        // Never any fix since the drop: GPS loss only, too.
+        reset(); drop()
+        hold(null, 400)
+        assertEquals(2, c.level(Cause.GPS))
+        assertEquals(0, c.level(Cause.POSITION))
+        // Inaccurate fixes, then silence: the GPS cause takes over, POSITION drops.
+        reset(); drop()
+        poor(301)
+        assertEquals(1, c.level(Cause.POSITION))
+        hold(null, Tuning.Anchor.GPS_NOFIX_GRACE_S + 1)
+        assertEquals(0, c.level(Cause.POSITION))
+    }
+
+    @Test fun mutedPositionWarningRemindsAfter15Min() {
+        drop()
+        poor(301)
+        assertEquals(State.WARNING, c.state)
+        val starts = hw.warningStarts
+        c.mute(intArrayOf(0, 0, 0, 1), State.WARNING.ordinal)
+        assertEquals(State.SAFE, c.state)
+        assertTrue(c.isMuted(Cause.POSITION))
+        assertEquals(true, c.snapshot()["mutedPos"])
+        poor((Tuning.Anchor.MUTE_REMIND_MS / 1000).toInt() - 5)
+        assertEquals(State.SAFE, c.state)
+        poor(6)
+        assertEquals(State.WARNING, c.state)          // reminder
+        assertFalse(c.isMuted(Cause.POSITION))
+        assertTrue(hw.warningStarts > starts)
+        assertEquals(0, hw.alarmStarts)
+        // A mute that did not include POSITION leaves it ringing.
+        c.mute(intArrayOf(0, 0, 0, 0), State.WARNING.ordinal)
+        assertEquals(State.WARNING, c.state)
     }
 }

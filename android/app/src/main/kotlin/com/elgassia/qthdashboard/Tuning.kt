@@ -49,6 +49,18 @@ object Tuning {
         // a confident distance once the last usable fix is this old.
         const val POS_STALE_DISPLAY_S = 60
 
+        // POSITION cause (WARNING only, never an alarm): GPS fixes keep arriving
+        // but none has passed the distance gate (accuracy worse than
+        // max(radius, POS_GATE_FLOOR_M)) for this long — drift cannot be measured.
+        const val STALE_POSITION_WARN_MS = 5 * 60_000L
+
+        // Persistent status notification (battery): the distance it shows moves
+        // only when it changed by at least NOTIF_DIST_STEP_M, or when
+        // NOTIF_DIST_MIN_INTERVAL_MS have passed since the last post — GPS jitter
+        // of a metre must not re-post the notification every second.
+        const val NOTIF_DIST_STEP_M = 2
+        const val NOTIF_DIST_MIN_INTERVAL_MS = 5_000L
+
         // start() with an anchor this close to the one being monitored (≈ 1 m) is
         // the SAME drop re-delivered (app restore, service restart): the live state
         // (a latched or muted alarm) is kept. Coordinates were once persisted as

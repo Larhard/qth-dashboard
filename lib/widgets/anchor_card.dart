@@ -34,6 +34,7 @@ class AnchorCard extends StatelessWidget {
           'DRAG' => svc.dragLevel >= 2 ? 'OUTSIDE RADIUS' : 'DRAG',
           'GPS' => 'GPS LOST ${svc.gpsLossSeconds}s',
           'BATTERY' => 'BATTERY ${svc.batteryPct}%',
+          'POSITION' => 'INACCURATE ±${svc.positionAccuracyM.round()} m',
           _ => c,
         };
     final ringing = svc.causeNames();
@@ -142,7 +143,9 @@ class AnchorCard extends StatelessWidget {
                     style: TextStyle(fontSize: labelFont, color: pal.emergency,
                         fontWeight: FontWeight.w700))
               else if (svc.notificationsOff)
-                Text('Alarm notifications are off',
+                // Without notifications nothing brings the alarm screen up
+                // from the background: say what that means.
+                Text('Notifications off: open app to mute',
                     key: const ValueKey('anchorCardNotifOff'),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,

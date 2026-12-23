@@ -524,7 +524,11 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
         onPressed: () => _showEditSheet(null),
       ),
       // Anchor alarm — long-press required to prevent accidental activation.
-      Semantics(
+      // Rebuilt on every anchor change (e.g. lifted from the sheet), so the icon
+      // never stays "active" after a lift.
+      ValueListenableBuilder<int>(
+        valueListenable: AnchorService.instance.revision,
+        builder: (_, __, ___) => Semantics(
         button: true,
         label: AnchorService.instance.isActive ? 'Anchor alarm (active)' : 'Anchor alarm',
         hint: 'Long-press to set up',
@@ -549,6 +553,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
             dimension: 48,
             child: Icon(
               Icons.anchor,
+              key: const ValueKey('wpAnchorIcon'),
               color: AnchorService.instance.isActive
                   ? (_pal.port)
                   : _cTertiary,
@@ -556,6 +561,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
             ),
           ),
         ),
+      ),
       ),
       IconButton(
         icon: Icon(Icons.checklist_outlined, color: _cTertiary),
@@ -994,7 +1000,9 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
     // Initialise sliders from existing or default values.
     double radius   = isActive ? svc.radiusM         : 50.0;
     double warnFrac = isActive ? svc.warningFraction  : 0.80;
-    bool   testing  = false;
+    // Messages while the sheet is open are shown IN the sheet (a snackbar would
+    // sit behind the modal sheet, unseen).
+    String? msg;
 
     showModalBottomSheet(
       context: context,
@@ -1003,7 +1011,11 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
       shape: const RoundedRectangleBorder(
           borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
       builder: (ctx) => StatefulBuilder(
-        builder: (_, setS) => Padding(
+        builder: (_, setS) {
+          void say(String m) {
+            if (ctx.mounted) setS(() => msg = m);
+          }
+          return Padding(
           padding: EdgeInsets.fromLTRB(
               24, 20, 24, MediaQuery.of(ctx).viewInsets.bottom + 24),
           child: SingleChildScrollView(
@@ -1098,33 +1110,42 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
               // the crew can verify audibility. Tap again to stop; auto-stops
               // after 60 s. Refused while a real warning / alarm is active, and
               // stopping it never stops a real alarm (native authority).
-              OutlinedButton.icon(
-                key: const ValueKey('anchorTest'),
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: testing ? (_pal.stale) : (_pal.textDim),
-                  side: BorderSide(
-                      color: testing ? (_pal.stale) : (_pal.border)),
-                ),
-                icon: Icon(testing ? Icons.stop_circle_outlined : Icons.volume_up_outlined, size: 16),
-                label: Text(testing ? 'Stop test' : 'Test alarm (quiet)'),
-                onPressed: () async {
-                  if (testing) {
-                    await svc.stopTest();
-                    setS(() => testing = false);
-                    _snack('Test stopped.', duration: const Duration(seconds: 3));
-                    return;
-                  }
-                  final started = await svc.startTest();
-                  if (!started) {
-                    _snack('Test unavailable while an anchor warning or alarm is active.',
-                        duration: const Duration(seconds: 3));
-                    return;
-                  }
-                  setS(() => testing = true);
-                  _snack('Testing alarm at 10 % volume — tap again to stop.',
-                      duration: const Duration(seconds: 3));
+              // The label follows the NATIVE test state (AnchorService.testing,
+              // from the snapshot): a warning that replaced the test tone turns
+              // "Stop test" back into "Test alarm" by itself.
+              ValueListenableBuilder<int>(
+                valueListenable: svc.revision,
+                builder: (_, __, ___) {
+                  final testing = svc.testing;
+                  return OutlinedButton.icon(
+                    key: const ValueKey('anchorTest'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: testing ? (_pal.stale) : (_pal.textDim),
+                      side: BorderSide(
+                          color: testing ? (_pal.stale) : (_pal.border)),
+                    ),
+                    icon: Icon(testing ? Icons.stop_circle_outlined : Icons.volume_up_outlined, size: 16),
+                    label: Text(testing ? 'Stop test' : 'Test alarm (quiet)'),
+                    onPressed: () async {
+                      if (svc.testing) {
+                        await svc.stopTest();
+                        say('Test stopped.');
+                        return;
+                      }
+                      final started = await svc.startTest();
+                      say(started
+                          ? 'Testing alarm at 10 % volume — tap again to stop.'
+                          : 'Test unavailable while an anchor warning or alarm is active.');
+                    },
+                  );
                 },
               ),
+              if (msg != null) ...[
+                const SizedBox(height: 8),
+                Text(msg!,
+                    key: const ValueKey('anchorSheetMsg'),
+                    style: TextStyle(fontSize: 13, color: _pal.textSecondary, height: 1.3)),
+              ],
               const SizedBox(height: 16),
 
               // ── Actions ─────────────────────────────────────────────────
@@ -1160,9 +1181,8 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
                         foregroundColor: _pal.stale,
                         side: BorderSide(color: _pal.pick(kDStale, kN2)),
                       ),
-                      onPressed: () => _snack(
-                          'Hold to lift the anchor — this switches the anchor watch off.',
-                          duration: const Duration(milliseconds: 2200)),
+                      onPressed: () =>
+                          say('Hold to lift the anchor — this switches the anchor watch off.'),
                       onLongPress: () {
                         Navigator.pop(ctx);
                         widget.onAnchorLift?.call();
@@ -1179,8 +1199,7 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
                         foregroundColor: _pal.port,
                         side: BorderSide(color: _pal.port),
                       ),
-                      onPressed: () => _snack('Hold to re-drop the anchor here.',
-                          duration: const Duration(milliseconds: 1800)),
+                      onPressed: () => say('Hold to re-drop the anchor here.'),
                       onLongPress: () {
                         Navigator.pop(ctx);
                         _dropAtLivePosition(radius, warnFrac, redrop: true);
@@ -1208,12 +1227,13 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
             ],
           ),
           ),
-        ),
+        );
+        },
       ),
     ).whenComplete(() {
       // Always stop a running test when the sheet is dismissed (stops the TEST
       // tone only — a real alarm raised meanwhile keeps sounding).
-      if (testing) svc.stopTest();
+      if (svc.testing) svc.stopTest();
     });
   }
 

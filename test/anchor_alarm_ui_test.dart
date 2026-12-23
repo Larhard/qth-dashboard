@@ -83,6 +83,10 @@ Map<String, Object> _snap({
   bool soundOk = true,
   bool watchFailed = false,
   bool hasFix = true,
+  int pos = 0,
+  bool mutedPos = false,
+  double posAcc = 0,
+  bool testing = false,
 }) =>
     {
       'active': true,
@@ -90,7 +94,7 @@ Map<String, Object> _snap({
       'distanceM': dist,
       'bearingDeg': 90.0,
       'gpsLossSeconds': gpsLoss,
-      'muted': mutedDrag || mutedGps || mutedBatt,
+      'muted': mutedDrag || mutedGps || mutedBatt || mutedPos,
       'hasFix': hasFix,
       'positionAgeS': posAge,
       'positionStale': posStale,
@@ -104,6 +108,10 @@ Map<String, Object> _snap({
       'mutedDrag': mutedDrag,
       'mutedGps': mutedGps,
       'mutedBatt': mutedBatt,
+      'posLevel': pos,
+      'mutedPos': mutedPos,
+      'posAccuracyM': posAcc,
+      'testing': testing,
     };
 
 void main() {
@@ -236,7 +244,7 @@ void main() {
       await t.pump();
       expect(calls, contains('muteAnchor'));
       // Only what was shown is muted: DRAG at level 2, overall ALARM.
-      expect(muteArgs, {'levels': [2, 0, 0], 'state': 2});
+      expect(muteArgs, {'levels': [2, 0, 0, 0], 'state': 2});
       expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsNothing);
       expect(svc.isMuted, isTrue);
     });
@@ -321,6 +329,41 @@ void main() {
       svc.applySnapshot(_snap(level: 2));
       await t.pump();
       expect(find.text('Alarm latched — the cause has cleared'), findsOneWidget);
+    });
+
+    testWidgets('the alarm screen says how to lift (Menu), not "Waypoints screen"', (t) async {
+      await pumpApp(t);
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(level: 2, drag: 2, dist: 70));
+      await t.pump();
+      expect(find.text('Hold to mute, then lift or re-drop from Menu → Anchor.'), findsOneWidget);
+      expect(find.textContaining('Waypoints'), findsNothing);
+    });
+
+    testWidgets('the warning banner insets the app: a bottom button stays tappable', (t) async {
+      final nav = await pumpApp(t);
+      var tapped = 0;
+      nav.push(MaterialPageRoute(
+          builder: (_) => Scaffold(
+              body: Align(
+                  alignment: Alignment.bottomCenter,
+                  child: ElevatedButton(onPressed: () => tapped++, child: const Text('bottom'))))));
+      await t.pumpAndSettle();
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(level: 1, drag: 1, dist: 45));
+      nativeSnapshot = _snap(level: 1, drag: 1, dist: 45);
+      await t.pump();
+      final banner = find.byKey(const ValueKey('anchorWarningBanner'));
+      expect(banner, findsOneWidget);
+      expect(t.getRect(find.text('bottom')).bottom, lessThanOrEqualTo(t.getRect(banner).top));
+      await t.tap(find.text('bottom'));
+      expect(tapped, 1);
+      expect(nav.canPop(), isTrue, reason: 'the routes survive the banner appearing');
+      svc.applySnapshot(_snap());
+      nativeSnapshot = _snap();
+      await t.pump();
+      expect(banner, findsNothing);
+      expect(nav.canPop(), isTrue, reason: '…and disappearing');
     });
 
     testWidgets('a battery warning shows a banner with its reason and hold-to-mute', (t) async {
@@ -632,7 +675,165 @@ void main() {
     });
   });
 
+  group('anchor sheet during a WARNING (banner never covers the actions)', () {
+    // 360×800 dp and 1600×720 px @ 320 dpi (800×360 dp), portrait + landscape,
+    // text scale 1.0 / 1.3, day + night.
+    final screens = <(String, Size, double)>[
+      ('360x800dp', const Size(360, 800), 1),
+      ('1600x720px@320dpi', const Size(720, 1600), 2),
+    ];
+    for (final (name, px, dpr) in screens) {
+      for (final landscape in [false, true]) {
+        for (final scale in [1.0, 1.3]) {
+          for (final day in [true, false]) {
+            testWidgets('$name ${landscape ? 'landscape' : 'portrait'} ×$scale ${day ? 'day' : 'night'}', (t) async {
+              t.view.physicalSize = landscape ? px.flipped : px;
+              t.view.devicePixelRatio = dpr;
+              t.view.padding = FakeViewPadding(top: 24 * dpr, bottom: 16 * dpr);
+              t.platformDispatcher.textScaleFactorTestValue = scale;
+              addTearDown(t.view.reset);
+              addTearDown(t.platformDispatcher.clearTextScaleFactorTestValue);
+              svc.debugSetActive(lat: 50.0, lon: 19.0, radiusM: 60);
+              svc.applySnapshot(_snap(level: 1, drag: 1, dist: 58));
+              nativeSnapshot = _snap(level: 1, drag: 1, dist: 58);
+              await t.pumpWidget(MaterialApp(
+                theme: paletteTheme(Palette.of(day)),
+                builder: (c, child) => AnchorAlarmHost(dayMode: day, child: child!),
+                home: WaypointsScreen(
+                  currentPosition: null,
+                  speedUnit: SpeedUnit.metric,
+                  coordFormat: CoordFormat.degDec,
+                  locatorType: LocatorType.maidenhead,
+                  timeUtc: true,
+                  dayMode: day,
+                ),
+              ));
+              await t.pumpAndSettle();
+              await t.longPress(find.byKey(const ValueKey('wpAnchor')));
+              await t.pumpAndSettle();
+              final banner = find.byKey(const ValueKey('anchorWarningBanner'));
+              expect(banner, findsOneWidget);
+              expect(find.text('Near the limit: 58 m of 60 m'), findsOneWidget);
+              for (final k in ['anchorChangeRadius', 'anchorLift', 'anchorRedrop', 'anchorTest']) {
+                final f = find.byKey(ValueKey(k));
+                await t.ensureVisible(f);
+                await t.pumpAndSettle();
+                expect(t.getRect(f).bottom, lessThanOrEqualTo(t.getRect(banner).top + 0.01), reason: k);
+                expect(f.hitTestable(), findsOneWidget, reason: k);
+              }
+              expect(t.takeException(), isNull);
+            });
+          }
+        }
+      }
+    }
+  });
+
+  group('anchor sheet: messages, icon and test label', () {
+    Future<void> openSheet(WidgetTester t, {void Function()? onLift}) async {
+      t.view.physicalSize = const Size(360, 800);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.reset);
+      await t.pumpWidget(MaterialApp(
+        theme: paletteTheme(Palette.of(true)),
+        home: WaypointsScreen(
+          currentPosition: null,
+          speedUnit: SpeedUnit.metric,
+          coordFormat: CoordFormat.degDec,
+          locatorType: LocatorType.maidenhead,
+          timeUtc: true,
+          dayMode: true,
+          onAnchorLift: onLift,
+        ),
+      ));
+      await t.pumpAndSettle();
+      await t.longPress(find.byKey(const ValueKey('wpAnchor')));
+      await t.pumpAndSettle();
+    }
+
+    testWidgets('hints and test messages show IN the sheet (not behind it)', (t) async {
+      svc.debugSetActive(lat: 50.0, lon: 19.0);
+      await openSheet(t);
+      final inSheet = find.descendant(of: find.byType(BottomSheet), matching: find.byKey(const ValueKey('anchorSheetMsg')));
+      await t.tap(find.byKey(const ValueKey('anchorLift')));
+      await t.pump();
+      expect(inSheet, findsOneWidget);
+      expect(find.text('Hold to lift the anchor — this switches the anchor watch off.'), findsOneWidget);
+      expect(inSheet.hitTestable(), findsOneWidget, reason: 'visible on top, not under the sheet');
+      expect(find.byType(SnackBar), findsNothing);
+
+      await t.tap(find.byKey(const ValueKey('anchorRedrop')));
+      await t.pump();
+      expect(find.text('Hold to re-drop the anchor here.'), findsOneWidget);
+
+      await t.tap(find.byKey(const ValueKey('anchorTest')));
+      await t.pump();
+      expect(find.text('Testing alarm at 10 % volume — tap again to stop.'), findsOneWidget);
+      await t.tap(find.byKey(const ValueKey('anchorTest')));
+      await t.pump();
+      expect(find.text('Test stopped.'), findsOneWidget);
+      expect(find.byType(SnackBar), findsNothing);
+    });
+
+    testWidgets('the anchor icon is no longer "active" right after a lift', (t) async {
+      svc.debugSetActive(lat: 50.0, lon: 19.0);
+      await openSheet(t, onLift: svc.liftAnchor);
+      Color iconColor() => t.widget<Icon>(find.byKey(const ValueKey('wpAnchorIcon'))).color!;
+      final pal = Palette.of(true);
+      expect(iconColor(), pal.port);
+      await t.longPress(find.byKey(const ValueKey('anchorLift')));
+      await t.pumpAndSettle();
+      expect(svc.isActive, isFalse);
+      expect(iconColor(), pal.textDim);
+      expect(iconColor(), isNot(pal.port));
+    });
+
+    testWidgets('"Stop test" follows the native state: a warning that replaced the test clears it', (t) async {
+      svc.debugSetActive(lat: 50.0, lon: 19.0);
+      await openSheet(t);
+      await t.tap(find.byKey(const ValueKey('anchorTest')));
+      await t.pump();
+      expect(find.text('Stop test'), findsOneWidget);
+      // The 1 Hz snapshot: a real warning now plays instead of the test tone.
+      svc.applySnapshot(_snap(level: 1, drag: 1, dist: 45, testing: false));
+      await t.pump();
+      expect(find.text('Stop test'), findsNothing);
+      expect(find.text('Test alarm (quiet)'), findsOneWidget);
+      // Closing the sheet sends no stop (nothing of ours is playing).
+      calls.clear();
+      await t.tapAt(const Offset(180, 20));
+      await t.pumpAndSettle();
+      expect(calls, isNot(contains('stopTestAlarm')));
+    });
+  });
+
   group('AnchorService', () {
+    test('POSITION cause: reason, name and the shown levels', () {
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(level: 1, pos: 1, posAcc: 140));
+      expect(svc.reasons(), ["Can't measure drift — position too inaccurate (±140 m)"]);
+      expect(svc.causeNames(), ['POSITION']);
+      expect(svc.shownLevels, [0, 0, 0, 1]);
+      svc.applySnapshot(_snap(pos: 1, posAcc: 140, mutedPos: true));
+      expect(svc.reasons(), isEmpty);
+      expect(svc.causeNames(muted: true), ['POSITION']);
+      expect(AnchorCard.statusLabel(svc), 'MUTED — INACCURATE ±140 m');
+    });
+
+    testWidgets('test tone without an anchor: one native re-read after the auto-stop', (t) async {
+      await svc.startTest();
+      expect(svc.testing, isTrue);
+      nativeSnapshot = {'active': false, 'testing': false};
+      final before = calls.where((m) => m == 'getAnchorSnapshot').length;
+      await t.pump(AnchorService.testAutoStop);
+      expect(svc.testing, isTrue);
+      await t.pump(const Duration(seconds: 2));
+      expect(svc.testing, isFalse);
+      expect(calls.where((m) => m == 'getAnchorSnapshot').length, before + 1);
+      await t.pump(const Duration(minutes: 5));
+      expect(calls.where((m) => m == 'getAnchorSnapshot').length, before + 1, reason: 'no polling');
+    });
+
     test('GPS-on-lock before the FIRST drop is kept across changes and re-drops', () {
       svc.dropAnchor(lat: 50, lon: 19, radiusM: 50, warningFraction: 0.8, prevGpsOnLock: false);
       svc.dropAnchor(lat: 50, lon: 19, radiusM: 80, warningFraction: 0.8, prevGpsOnLock: true);
