@@ -13,7 +13,7 @@ import '../services/activation_service.dart';
 import '../services/network_status.dart';
 import '../services/playground_online.dart';
 import '../services/poi_service.dart';
-import '../services/reference_service.dart';
+import '../services/screen_data_keep.dart';
 import '../services/waypoint_service.dart';
 import '../settings/display_settings.dart';
 import '../theme/material_theme.dart' show paletteActionStyle;
@@ -86,6 +86,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   @override
   void initState() {
     super.initState();
+    ScreenDataKeep.instance.opened();
     _pos = widget.position;
     final avail = _available;
     _selected = PoiService.instance.listSelection.where(avail.contains).toSet();
@@ -99,8 +100,10 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
   @override
   void dispose() {
     ActivationService.instance.revision.removeListener(_reload);
-    // The list may have loaded many tables; keep only the dashboard's one.
-    ReferenceService.instance.retainOnly({PoiService.instance.current});
+    // The list may have loaded many tables; back to the dashboard's one later.
+    ScreenDataKeep.instance
+      ..releaseLater()
+      ..closed();
     super.dispose();
   }
 

@@ -164,7 +164,8 @@ void main() {
     await _loadRoboto();
     await GetStorage.init();
     WaypointService.instance.load();
-    await CityService.instance.load(); // the bundled large-city list (nearest POI)
+    CityService.instance.startLazy();
+    await CityService.instance.ensureMode(CityMode.large); // the bundled large-city list (nearest POI)
     PoiService.instance.init();
     ActivationService.instance.init();
   });

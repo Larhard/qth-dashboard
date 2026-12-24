@@ -37,6 +37,7 @@ import '../services/offline_map_service.dart';
 import '../services/pinned_zones_service.dart';
 import '../services/poi_service.dart';
 import '../services/reference_service.dart';
+import '../services/screen_data_keep.dart';
 import '../services/waypoint_service.dart';
 import '../services/zone_overlap_finder.dart';
 import '../settings/display_settings.dart';
@@ -182,10 +183,10 @@ class ServicePoiData implements MapPoiData {
     if (c.hasRefTable && c != PoiService.instance.current) ReferenceService.instance.unload(c);
   }
 
-  /// Keep only the dashboard's table resident (a table costs about its file
-  /// size in RAM; it reloads in about a second).
+  /// Back to the dashboard's table alone, after a while (a table costs about
+  /// its file size in RAM; see [ScreenDataKeep]).
   @override
-  void release() => ReferenceService.instance.retainOnly({PoiService.instance.current});
+  void release() => ScreenDataKeep.instance.releaseLater();
 }
 
 /// Offline planning map (phone). Reached from the Waypoints screen menu only —
@@ -323,6 +324,7 @@ class _MapScreenState extends State<MapScreen> {
   @override
   void initState() {
     super.initState();
+    ScreenDataKeep.instance.opened();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
     _updates = widget.positionUpdates ?? LivePosition.notifier;
     // Current position first: the fix handed in, else the dashboard's last one.
@@ -362,6 +364,7 @@ class _MapScreenState extends State<MapScreen> {
       GetStorage().write(_cameraKey, [c.center.latitude, c.center.longitude, c.zoom]);
     } catch (_) {}
     widget.poiData.release();
+    ScreenDataKeep.instance.closed();
     // P11: free the detailed basemap levels (the overview level stays for the dashboard).
     (widget.basemapStore ?? BasemapStore.instance).trim();
     _pins.removeListener(_onPins);

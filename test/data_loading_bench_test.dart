@@ -47,9 +47,8 @@ void main() {
     final parses0 = CityService.parseCount;
     final sw = Stopwatch()..start();
     final gap = await maxEventLoopGapMs(() async {
-      final large = cs.load(); // main(): not awaited
+      cs.startLazy(); // as main()
       PoiService.instance.init(); // preloads the shown category only
-      await large;
       final m = PoiService.cityModeOf(PoiService.instance.current);
       if (m != null) await cs.ensureMode(m);
       await Future<void>.delayed(const Duration(milliseconds: 200)); // anything queued behind

@@ -62,12 +62,12 @@ void main() {
     expect(requested.where((k) => k.contains('cities_')), isEmpty);
   });
 
-  test('phone (load): only the large list at start-up; others lazily, in the background; missing ones drop out',
+  test('phone (startLazy): nothing read at start-up; lists lazily, in the background; missing ones drop out',
       () async {
     final cs = CityService.instance;
     requested.clear();
-    await cs.load();
-    expect(requested.where((k) => k.contains('cities_')), isEmpty, reason: 'nothing but large at start-up');
+    cs.startLazy();
+    expect(requested, isEmpty, reason: 'nothing is read at start-up');
     // Not loaded yet, but bundled: counts as having data on the phone.
     expect(cs.hasModeData(CityMode.detailed), isTrue);
     expect(cs.availableModes, isNot(contains(CityMode.detailed)), reason: 'availableModes stays "loaded"');

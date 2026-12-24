@@ -107,25 +107,20 @@ class CityService {
 
   // ── Loading ────────────────────────────────────────────────────────────────
 
-  /// Phone start-up: only the large list (awaited, parsed in a background
-  /// isolate). The other lists load when something needs them — the POI
-  /// categories enabled in Settings are preloaded by `PoiService.init`
-  /// ([preload]), any other mode on its first lookup — each parsed in a
-  /// background isolate, so the UI thread never parses the 16 MB of lists.
+  /// Phone start-up: lists load on demand from now on; nothing is read here.
+  /// The dashboard category's list is preloaded by `PoiService.init`
+  /// ([preload]), any other on its first lookup — each parsed in a background
+  /// isolate, so the UI thread never parses the 16 MB of lists.
   ///
   /// After this, a mode that hasn't been loaded yet counts as having data
   /// ([hasModeData]: the lists are bundled with the app) until a load proves
   /// otherwise; the web planner never calls this and keeps the strict
   /// "loaded and non-empty" rule of [availableModes].
-  Future<void> load() async {
-    _lazy = true;
-    if (loaded) return;
-    await loadMode(CityMode.large);
-  }
+  void startLazy() => _lazy = true;
 
   /// Loads [modes] one after another in the background (one list's parse
   /// and memory peak at a time). Each finished list bumps [revision].
-  /// Phone only (after [load]); a no-op on the web planner.
+  /// Phone only (after [startLazy]); a no-op on the web planner.
   Future<void> preload(Iterable<CityMode> modes) async {
     if (!_lazy) return;
     for (final m in modes.toList()) {
@@ -140,7 +135,7 @@ class CityService {
     if (_lazy && _gridOf(mode).isEmpty && !_missing.contains(mode)) await loadMode(mode);
   }
 
-  /// Phone: modes may load lazily (see [load]).
+  /// Phone: modes may load lazily (see [startLazy]).
   bool _lazy = false;
 
   /// Modes whose list failed to load or was empty (phone, lazy loading).

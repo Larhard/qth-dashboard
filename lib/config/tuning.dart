@@ -91,6 +91,11 @@ abstract final class PoiTuning {
   /// …then merged, sorted by distance, and capped at this many rows.
   static const int listMaxItems = 150;
 
+  /// The reference tables the map / Nearby list loaded stay in memory this
+  /// long after they close (app in front only), so reopening does not load
+  /// them again (`ScreenDataKeep`).
+  static const Duration screenTablesKeep = Duration(minutes: 2);
+
   /// SOTA activation-zone estimate is shown only this close to the summit — being
   /// "high enough" on a different hill would be meaningless.
   static const double summitZoneMaxDistKm = 3.0;

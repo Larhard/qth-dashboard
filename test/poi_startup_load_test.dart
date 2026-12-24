@@ -35,22 +35,21 @@ void main() {
   final skip = lists.every((p) => File(p).existsSync()) ? false : 'city / port lists not generated';
 
   // One sequence: CityService / PoiService are process-wide singletons.
-  test('start-up loads only the shown category (+ the small large list); others on demand; no coarser fallback',
+  test('start-up loads only the shown category (not even the large list); others on demand; no coarser fallback',
       () async {
     // Every category enabled (the default); the dashboard shows ports.
     await GetStorage().write('poi_current', PoiCategory.port.id);
     final cs = CityService.instance;
     final parses0 = CityService.parseCount;
 
-    // main(): not awaited; PoiService.init() right after.
-    final largeLoad = cs.load();
+    // main(): PoiService.init() right after.
+    cs.startLazy();
     PoiService.instance.init();
-    await largeLoad;
     await cs.ensureMode(CityMode.port);
     await Future<void>.delayed(const Duration(milliseconds: 50)); // nothing else is queued behind
-    expect(requested.toSet(), {'assets/cities.tsv', 'assets/ports.tsv'},
-        reason: 'regional / local town lists are not parsed at start-up');
-    expect(CityService.parseCount - parses0, 2);
+    expect(requested, ['assets/ports.tsv'], reason: 'no other list is parsed at start-up');
+    expect(CityService.parseCount - parses0, 1);
+    expect(PoiService.instance.hasData(PoiCategory.cityLarge), isTrue, reason: 'bundled: still cyclable');
     expect(PoiService.instance.isEnabled(PoiCategory.cityLocal), isTrue, reason: 'enabled, yet not preloaded');
     expect(PoiService.instance.hasData(PoiCategory.cityLocal), isTrue, reason: 'bundled: still cyclable');
 

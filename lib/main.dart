@@ -1,5 +1,3 @@
-import 'dart:async' show unawaited;
-
 import 'package:flutter/material.dart';
 import 'utils/units.dart';
 import 'package:flutter/services.dart' show SystemChrome, SystemUiMode;
@@ -23,10 +21,10 @@ void main() async {
   await GetStorage.init();
   await AppInfo.load(); // version from pubspec via package metadata
   WaypointService.instance.load();
-  // Not awaited: the large list parses in a background isolate while the first
-  // frame builds; the dashboard shows no POI until a list is in (as for a
-  // reference table still loading), never another list's place (§5.4).
-  unawaited(CityService.instance.load());
+  // City / port lists load on demand (PoiService.init preloads the shown
+  // one); the dashboard shows no POI until it is in (as for a reference table
+  // still loading), never another list's place (§5.4).
+  CityService.instance.startLazy();
   await ReferenceService.instance.init(); // bundled + downloaded reference lists
   PoiService.instance.init(); // enabled categories, current cycle position
   ActivationService.instance.init(); // activation dates + list / map filter
