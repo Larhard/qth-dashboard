@@ -7,7 +7,7 @@
 #                    e.g. https://example.org/qth/  ->  --base-href /qth/
 # --local-canvaskit  serve CanvasKit (the renderer's WebAssembly) from the site
 #                    itself instead of Google's CDN (www.gstatic.com); used by
-#                    deploy/deploy.sh and matches deploy/nginx/qth.conf's CSP.
+#                    deploy/build.sh and matches deploy/nginx/qth.conf's CSP.
 #
 # The output is a static site: copy build/web to any static host. It includes
 # offline_manifest.json + qth_sw.js (tool/web_offline_manifest.dart) for the

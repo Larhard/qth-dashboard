@@ -14,7 +14,9 @@ Everything here is in `deploy/`:
 | file | what it is |
 |---|---|
 | `deploy/nginx/qth.conf` | nginx site: HTTPS, the planner, `/maps/`, caching, CORS, CSP |
-| `deploy/deploy.ps1`, `deploy/deploy.sh` | build + upload from your PC over ssh (Windows / Linux) |
+| `deploy/build.ps1`, `deploy/build.sh` | build the planner into a deploy bundle on your PC (no ssh; Windows / Linux) |
+| `deploy/upload.ps1`, `deploy/upload.sh` | upload a bundle and/or map / POI packs over ssh (builds nothing) |
+| `deploy/deploy.ps1`, `deploy/deploy.sh` | both in one go: build, then upload |
 | `deploy/qth-remote.sh` | small helper the deploy scripts copy to the server and run there |
 | `deploy/render-server-config.sh` | renders the nginx site, refresh unit / cron / logrotate / env file for another root, user or domain (§1.1) |
 | `deploy/refresh/` | unattended POI pack refresh on the server: systemd service + timer, cron line, logrotate, failure mail |
@@ -202,18 +204,39 @@ moves too, and the planner's address location (§3.3) to
 
 ## 3. Deploy the web planner
 
+Two steps, which you can run together or apart: **build** (several minutes,
+no ssh, no network to your server) and **upload** (ssh; the only step that
+may ask for your key's passphrase, and it asks at its very start).
+
 ```powershell
 # Windows (PowerShell, from the repo root; uses the built-in OpenSSH client)
+.\deploy\build.ps1                                          # -> dist\deploy\web-<UTC time>\
+.\deploy\upload.ps1 -HostName qth@qth.example.org          # uploads the latest bundle
+# or both in one go (the ssh part comes after the build):
 .\deploy\deploy.ps1 -HostName qth@qth.example.org -Web
 .\deploy\deploy.ps1 -HostName qth@qth.example.org -Web -DryRun     # show the steps only
 ```
 ```bash
 # Linux / macOS / Git Bash
+./deploy/build.sh
+./deploy/upload.sh --host qth@qth.example.org
+# or both in one go:
 ./deploy/deploy.sh --host qth@qth.example.org --web
 ```
 
-What it does:
-1. Builds the planner with `scripts/build_web.* --base-href / --local-canvaskit`
+**The bundle.** `build` writes `dist/deploy/web-<UTC time>/` (gitignored)
+with `web.tgz` (the build without Flutter's `*.symbols`) and `bundle.json`
+(commit, whether the checkout had uncommitted changes, app version, base
+href, SHA-256, sizes, build time), and records it in `dist/deploy/LATEST`;
+the newest 3 bundles are kept (`-KeepBundles` / `--keep-bundles`). It ends
+by printing the upload command. `upload` takes the latest bundle (or
+`-Bundle DIR` / `--bundle DIR`), shows its version, commit, age and size,
+warns if the checkout has moved on since, and only then connects. Uploading
+the same bundle again is fine: the server names each release after the
+upload time. A bundle built on Windows uploads from Linux and vice versa.
+
+What happens:
+1. `build` builds the planner with `scripts/build_web.* --base-href / --local-canvaskit`
    (`-SkipBuild` / `--skip-build` deploys the existing `build/web`).
    `--local-canvaskit` serves Flutter's renderer (CanvasKit, WebAssembly) from
    your server instead of Google's CDN, so the browser talks only to your
@@ -224,7 +247,7 @@ What it does:
    Then (re)writes `offline_manifest.json` and stamps the service worker
    `qth_sw.js` for exactly this build (`tool/web_offline_manifest.dart`,
    §3.2); a build that could not work offline is refused.
-3. Sends the build as one `.tgz` over a single ssh connection. The server
+3. `upload` sends the bundle as one `.tgz` over a single ssh connection. The server
    first checks it keeps at least 1 GB free afterwards (`-MinFreeMB` /
    `--min-free-mb`) and otherwise refuses before anything is sent; then
    it checks the upload's SHA-256, unpacks it into a staging directory,
@@ -247,16 +270,25 @@ Settings can also come from the environment: `QTH_DEPLOY_HOST`,
 
 ### 3.1 ssh connections and passphrase prompts
 
-Every deploy opens as few ssh connections as it can, and without ssh-agent
-each connection asks for the key's passphrase once:
+Only `upload` (and `deploy`, after its build) uses ssh. It opens as few
+connections as it can, and without ssh-agent each connection asks for the
+key's passphrase once:
 
-| deploy | connections |
+| upload | connections |
 |---|---|
-| `-Web` / `--web` | 1 |
+| web bundle (`-Web` / `--web`, the default) | 1 |
 | `-Maps -CatalogOnly` / `--maps --catalog-only` | 1 |
 | `-Maps` / `--maps` with pack files (with or without `-Web`) | 2: the first asks the server which files it already has; the second uploads everything |
-| the same from `deploy.sh` on Linux / macOS | 1 (the second step reuses the first connection, OpenSSH `ControlMaster`; `--no-mux` turns it off) |
-| `-DryRun` / `--dry-run` | 0 |
+| the same from `upload.sh` / `deploy.sh` on Linux / macOS | 1 (the second step reuses the first connection, OpenSSH `ControlMaster`; `--no-mux` turns it off) |
+| `build`, `-DryRun` / `--dry-run` | 0 |
+
+All local work (reading the bundle, the SHA-256 of pack files, cached by
+path, size and mtime in `dist/deploy/sha256-cache*.tsv`) is done before the
+first connection, and the connections follow each other directly: every
+prompt comes in the first moments of `upload`, and the rest runs
+unattended. At its start, `upload` also says whether ssh-agent holds a key
+(`ssh-add -l`; it never changes the agent or a service) and, if not, prints
+the setup below.
 
 Each connection also re-installs the server helper (`.deploy/qth-remote.sh`)
 from your checkout, so it always matches the script. If the server answers
@@ -277,8 +309,9 @@ eval "$(ssh-agent)"; ssh-add
 #   Host *
 #     AddKeysToAgent yes
 ```
-(The Windows agent and Git Bash's `ssh` are separate: `deploy.ps1` uses the
-Windows one, `deploy.sh` under Git Bash its own.)
+(The Windows agent and Git Bash's `ssh` are separate: `upload.ps1` /
+`deploy.ps1` use the Windows one, `upload.sh` / `deploy.sh` under Git Bash
+its own.)
 
 **Caching.** Flutter's web output has no content hashes in its file names
 (`main.dart.js`, `canvaskit/canvaskit.wasm`, `assets/…` keep their names
@@ -478,6 +511,8 @@ dart tool/build_map_catalog.dart --check dist/offline-maps/release/catalog.json
 ```bash
 ./deploy/deploy.sh --host qth@qth.example.org --maps --subdir v/2026-12-20 --verify
 ```
+(`deploy` builds nothing for `-Maps` alone: `deploy\upload.ps1` /
+`deploy/upload.sh` take the same options and do the same.)
 - Every file of the pack directory except `catalog.json` and
   `*.package.json` goes to `/home/qth/maps/v/2026-12-20/`. Files already
   on the server with the same size are skipped.

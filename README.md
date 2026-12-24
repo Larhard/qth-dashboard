@@ -527,10 +527,21 @@ or copy `build/web` to any static web host. The reference lists in
 and rebuild to update them. For development: `flutter run -d chrome -t lib/main_planner.dart`.
 
 **Host it on your own server** (nginx + Let's Encrypt, with the offline-map
-packs next to it): `deploy/nginx/qth.conf` and `deploy/deploy.ps1` / `.sh`,
+packs next to it): `deploy/nginx/qth.conf` and `deploy/build.*` + `deploy/upload.*`
+(or `deploy/deploy.*` for both),
 step by step in **[docs/hosting.md](docs/hosting.md)**. Everything on the server
 lives in one root owned by an unprivileged user, by default `/home/qth` (user
 `qth`); another root such as `/var/www/qth` is one setting (hosting.md §1.1).
+
+Deploying is two steps that can run apart, so a passphrase-protected ssh key
+is asked for at the start of the upload instead of somewhere after a
+minutes-long build:
+
+```powershell
+.\deploy\build.ps1                                   # no ssh: bundle in dist\deploy\ (deploy/build.sh)
+.\deploy\upload.ps1 -HostName qth@qth.example.org   # ssh only: uploads the latest bundle (deploy/upload.sh --host …)
+.\deploy\deploy.ps1 -HostName qth@qth.example.org -Web   # both in one go (deploy/deploy.sh --web)
+```
 
 ---
 
