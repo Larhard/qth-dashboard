@@ -1,9 +1,10 @@
 /// The bundle the big data assets (reference tables, city lists, zones,
 /// basemap) are read through, chosen at compile time:
 ///   • `data_assets_web.dart` — web planner: files already fetched once are
-///     kept in the browser's Cache Storage under their SHA-256 from the
-///     build's `offline_manifest.json`, so a page refresh reads them with no
-///     network request (not even a 304) until a deploy changes them;
+///     kept in the browser's Cache Storage, so a page refresh reads them
+///     at once with no network request; a deploy's changed files are
+///     downloaded in the background (checked against the build's
+///     `offline_manifest.json`) and used from the next load on;
 ///   • `data_assets_io.dart`  — phone / desktop / tests: plain [rootBundle].
 library;
 

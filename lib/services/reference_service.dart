@@ -245,7 +245,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
           // Web has no isolates (compute() would block the page for ~1 s on
           // SOTA): restore the table from the browser's table cache, or parse
           // in short slices on the main thread.
-          table = await _webTable(c, await _bundledBytes(c));
+          table = await _webTable(c);
           // The map hides restricted playgrounds: their rows, also in slices
           // (computed later in one go, it was a ~100 ms task on web).
           if (playground) restricted = await scanRestrictedPlaygroundRowsSliced(table);
@@ -286,21 +286,49 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   /// version, no cache) the bytes are parsed in time slices and the result is
   /// written to the cache [_tableCacheWriteDelay] later — never awaited by
   /// the load, so it doesn't compete with the cluster index built next.
-  Future<RefTable> _webTable(PoiCategory c, Uint8List bytes) async {
-    final cache = _tableCache;
+  /// Web: starts reading [c]'s bundled bytes and its cached table entry now,
+  /// so the planner's one-at-a-time load queue finds them ready (the reads
+  /// of all enabled programs overlap instead of adding up: ~0.1–0.3 s each
+  /// on a page refresh). No-op off the web, when loaded or without data.
+  void prefetch(PoiCategory c) {
+    if (!kIsWeb || _tables.containsKey(c) || _bundled[c] == null || _webInputs.containsKey(c)) return;
+    (_webInputs[c] = _readWebInput(c)).ignore(); // errors surface in _webTable
+  }
+
+  final Map<PoiCategory, Future<_WebInput>> _webInputs = {};
+
+  Future<_WebInput> _readWebInput(PoiCategory c) async {
     final sw = Stopwatch()..start();
-    // Web: the build's SHA of the file (offline_manifest.json) when known,
-    // so no hashing of the bytes; else their content hash.
+    final bytes = await _bundledBytes(c);
+    final tBytes = sw.elapsedMilliseconds;
+    final cache = _tableCache;
+    // Web: the SHA of the served file (data store / offline_manifest.json)
+    // when known, so no hashing of the bytes; else their content hash.
     final sha = cache == null ? null : await dataAssetSha('assets/refs/${c.id}.tsv');
     final key = cache == null ? null : (sha != null ? refTableCacheKey(c.id, sha) : await cache.keyFor(c.id, bytes));
     final tKey = sw.elapsedMilliseconds;
+    final bin = key == null ? null : await cache!.read(key);
+    return (bytes: bytes, key: key, bin: bin, tBytes: tBytes, tKey: tKey - tBytes, tRead: sw.elapsedMilliseconds - tKey);
+  }
+
+  /// Web: [c]'s table from its bundled bytes. A table cached by an earlier
+  /// visit for exactly these bytes is restored without parsing
+  /// ([RefTable.fromBinary]); otherwise (miss, corrupt entry, other format
+  /// version, no cache) the bytes are parsed in time slices and the result is
+  /// written to the cache [_tableCacheWriteDelay] later — never awaited by
+  /// the load, so it doesn't compete with the cluster index built next.
+  Future<RefTable> _webTable(PoiCategory c) async {
+    final cache = _tableCache;
+    final pre = _webInputs.remove(c);
+    final in_ = await (pre ?? _readWebInput(c));
+    final bytes = in_.bytes, key = in_.key, bin = in_.bin;
     if (key != null) {
-      final bin = await cache!.read(key);
-      final tRead = sw.elapsedMilliseconds;
+      final sw = Stopwatch()..start();
       final t = bin == null ? null : RefTable.fromBinary(bin, bytes);
       if (kIsWeb) {
         debugPrint('[table cache] ${c.id}: ${t != null ? 'hit' : bin == null ? 'miss' : 'unusable entry'} '
-            '(hash ${tKey}ms, read ${tRead - tKey}ms, restore ${sw.elapsedMilliseconds - tRead}ms)');
+            '(${pre != null ? 'prefetched; ' : ''}bytes ${in_.tBytes}ms, hash ${in_.tKey}ms, read ${in_.tRead}ms, '
+            'restore ${sw.elapsedMilliseconds}ms)');
       }
       if (t != null) {
         tableCacheHits++;
@@ -370,7 +398,10 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
 
   /// Frees memory for a category the user disabled.
   @override
-  void unload(PoiCategory c) => _tables.remove(c);
+  void unload(PoiCategory c) {
+    _tables.remove(c);
+    _webInputs.remove(c);
+  }
 
   /// Frees every loaded table except [keep]. A table costs about its file size
   /// in RAM (SOTA ≈ 14 MB) and reloads in about a second, so only what's on
@@ -519,3 +550,5 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     if (c == PoiCategory.playground) _nearMemo.clear();
   }
 }
+
+typedef _WebInput = ({Uint8List bytes, String? key, Uint8List? bin, int tBytes, int tKey, int tRead});

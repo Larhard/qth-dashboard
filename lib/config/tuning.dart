@@ -763,7 +763,11 @@ abstract final class DrivingTuning {
 abstract final class DataAssetTuning {
   /// Cache Storage name. Bump the suffix to drop every stored file (older
   /// names are deleted by the next prune).
-  static const String cacheName = 'qth-data-v1';
+  static const String cacheName = 'qth-data-v2';
+
+  /// The previous store (entries keyed by SHA-256): files found there are
+  /// moved over without a download, then it is deleted.
+  static const String legacyCacheName = 'qth-data-v1';
 
   /// Prefix shared by all [cacheName] versions.
   static const String cacheNamePrefix = 'qth-data-';

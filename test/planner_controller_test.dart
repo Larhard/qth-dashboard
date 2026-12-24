@@ -49,6 +49,24 @@ void main() {
       expect(c.sources.map((s) => s.category), [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.pota]);
     });
 
+    test('the cheapest pending category loads first (reference lists before TOWN and playgrounds)', () async {
+      await GetStorage().write(PlannerController.enabledKey,
+          [PoiCategory.cityLocal.id, PoiCategory.cityLarge.id, PoiCategory.sota.id, PoiCategory.playground.id, PoiCategory.pota.id]);
+      final d = FakePlannerData(tables: {
+        PoiCategory.sota: sota,
+        PoiCategory.pota: pota,
+        PoiCategory.playground: gma,
+      }, cities: {
+        PoiCategory.cityLarge: cities,
+        PoiCategory.cityLocal: cities,
+      });
+      final c = PlannerController(data: d);
+      await c.idle;
+      expect(d.loads, [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.pota, PoiCategory.cityLocal, PoiCategory.playground]);
+      expect(d.prefetches, [PoiCategory.cityLarge, PoiCategory.cityLocal, PoiCategory.sota, PoiCategory.pota, PoiCategory.playground],
+          reason: 'every read starts at once, in enum order');
+    });
+
     test('selection persists; disabling frees the data', () async {
       final c = PlannerController(data: data());
       await c.idle;

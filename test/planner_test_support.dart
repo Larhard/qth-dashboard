@@ -47,6 +47,7 @@ class FakePlannerData implements PlannerData {
   final DateTime? referenceDate;
   final loads = <PoiCategory>[];
   final unloads = <PoiCategory>[];
+  final prefetches = <PoiCategory>[];
 
   FakePlannerData({this.tables = const {}, this.cities = const {}, this.referenceDate});
 
@@ -65,6 +66,9 @@ class FakePlannerData implements PlannerData {
 
   @override
   void unload(PoiCategory c) => unloads.add(c);
+
+  @override
+  void prefetch(PoiCategory c) => prefetches.add(c);
 }
 
 class _Bundle extends CachingAssetBundle {

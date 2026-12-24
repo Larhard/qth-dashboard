@@ -25,6 +25,9 @@ abstract class PlannerData {
 
   /// Frees a category's data where possible.
   void unload(PoiCategory c);
+
+  /// Starts reading [c]'s data ahead of its [load] (web: overlapping reads).
+  void prefetch(PoiCategory c);
 }
 
 /// The real data: bundled reference tables + city / port lists.
@@ -81,5 +84,10 @@ class ServicePlannerData implements PlannerData {
   @override
   void unload(PoiCategory c) {
     if (c.hasRefTable) ReferenceService.instance.unload(c);
+  }
+
+  @override
+  void prefetch(PoiCategory c) {
+    if (c.hasRefTable) ReferenceService.instance.prefetch(c);
   }
 }

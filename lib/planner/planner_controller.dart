@@ -355,10 +355,39 @@ class PlannerController extends ChangeNotifier {
     if (_sources.containsKey(c) || _loading.contains(c)) return;
     _empty.remove(c);
     _loading.add(c);
-    // One category at a time, with a frame in between: on web parsing runs on
-    // the main thread, so the progress indicator gets painted and each
-    // category appears on the map as soon as it's ready.
-    _queue = _queue.then((_) => _load(c));
+    // Reads (browser store, table cache) start now for all of them at once…
+    data.prefetch(c);
+    // …but processing goes one category at a time, with a frame in between:
+    // on web parsing runs on the main thread, so the progress indicator gets
+    // painted and each category appears on the map as soon as it's ready.
+    // The cheapest pending one first ([_loadCost]): a page refresh with
+    // every program on shows the reference lists in a second or two instead
+    // of waiting behind TOWN's parse and the playground index.
+    _pendingLoads.add(c);
+    _queue = _queue.then((_) => _loadNext());
+  }
+
+  final List<PoiCategory> _pendingLoads = [];
+
+  /// Rough load cost on a page refresh: reference lists restore from the
+  /// table cache (tens of ms), city lists parse (TOWN ≈ 2–3 s), playgrounds
+  /// build a million-point cluster index (several seconds).
+  static int _loadCost(PoiCategory c) => switch (c) {
+        PoiCategory.playground => 3,
+        PoiCategory.cityLocal => 2,
+        PoiCategory.cityRegional || PoiCategory.port => 1,
+        _ => 0,
+      };
+
+  Future<void> _loadNext() {
+    if (_pendingLoads.isEmpty) return Future.value();
+    var best = 0;
+    for (var i = 1; i < _pendingLoads.length; i++) {
+      final a = _pendingLoads[i], b = _pendingLoads[best];
+      final d = _loadCost(a) - _loadCost(b);
+      if (d < 0 || (d == 0 && a.index < b.index)) best = i;
+    }
+    return _load(_pendingLoads.removeAt(best));
   }
 
   Future<void> _load(PoiCategory c) async {
