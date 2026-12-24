@@ -111,6 +111,60 @@ class ClusterIndex {
   ClusterIndex subset(Int32List keep, Float64List lats, Float64List lons) =>
       (ClusterIndexBuilder.subset(this, keep, lats, lons)..run()).result;
 
+  /// Layout version of [binaryParts]. Bump it whenever the index itself
+  /// changes (cell grid, Morton order, which points are indexed): a stored
+  /// index of another version is never used.
+  static const binaryFormatVersion = 1;
+  static const _magic = 0x58494351; // "QCIX", little-endian
+
+  /// This index as bytes, for the web planner's table cache (a reload then
+  /// skips the build: the world playground table takes seconds): a 16-byte
+  /// header, the Morton codes (8 bytes per point) and the order (4 bytes per
+  /// point). The prefix sums are not stored — [fromBinary] recomputes them
+  /// in one pass. The parts share this index's arrays (no copy).
+  List<Uint8List> binaryParts() {
+    final h = ByteData(16)
+      ..setUint32(0, _magic, Endian.little)
+      ..setUint32(4, binaryFormatVersion, Endian.little)
+      ..setUint32(8, _perm.length, Endian.little)
+      ..setUint32(12, _lats.length, Endian.little);
+    return [
+      h.buffer.asUint8List(),
+      _codes.buffer.asUint8List(_codes.offsetInBytes, _codes.lengthInBytes),
+      _perm.buffer.asUint8List(_perm.offsetInBytes, _perm.lengthInBytes),
+    ];
+  }
+
+  /// The index stored by [binaryParts] over [lats] / [lons] (the arrays it
+  /// was built from), or null when [bin] is not such an index for arrays of
+  /// this length (other version, truncated, rows out of range). Identical to
+  /// the built index (same prefix sums, summed in the same order).
+  static ClusterIndex? fromBinary(Uint8List bin, Float64List lats, Float64List lons) {
+    if (bin.lengthInBytes < 16) return null;
+    final h = ByteData.sublistView(bin, 0, 16);
+    if (h.getUint32(0, Endian.little) != _magic || h.getUint32(4, Endian.little) != binaryFormatVersion) return null;
+    final n = h.getUint32(8, Endian.little), src = h.getUint32(12, Endian.little);
+    if (src != lats.length || src != lons.length || n > src || bin.lengthInBytes != 16 + 12 * n) return null;
+    final at = bin.offsetInBytes + 16;
+    // Typed views need aligned offsets; a stored entry starts at 0, else copy.
+    final codes = at % 8 == 0
+        ? bin.buffer.asFloat64List(at, n)
+        : Float64List.sublistView(Uint8List.fromList(Uint8List.sublistView(bin, 16, 16 + 8 * n)));
+    final permAt = at + 8 * n;
+    final perm = permAt % 4 == 0
+        ? bin.buffer.asInt32List(permAt, n)
+        : Int32List.sublistView(Uint8List.fromList(Uint8List.sublistView(bin, 16 + 8 * n)));
+    final latSum = Float64List(n + 1), lonSum = Float64List(n + 1);
+    var sLat = 0.0, sLon = 0.0;
+    for (var k = 0; k < n; k++) {
+      final r = perm[k];
+      if (r < 0 || r >= src) return null;
+      latSum[k + 1] = sLat += lats[r];
+      lonSum[k + 1] = sLon += lons[r];
+    }
+    return ClusterIndex._(lats, lons, perm, codes, latSum, lonSum);
+  }
+
   /// Read-only views of the index arrays (Morton order): point index, Morton
   /// code, and the lat / lon prefix sums — for tests and serialisation.
   Int32List get order => _perm;

@@ -11,6 +11,7 @@ import '../models/ham_ref.dart';
 import '../models/poi_category.dart';
 import '../utils/app_info.dart';
 import '../refdata/playgrounds.dart';
+import '../refdata/poi_cluster.dart';
 import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
 import 'ref_storage.dart';
@@ -248,7 +249,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
           table = await _webTable(c);
           // The map hides restricted playgrounds: their rows, also in slices
           // (computed later in one go, it was a ~100 ms task on web).
-          if (playground) restricted = await scanRestrictedPlaygroundRowsSliced(table);
+          if (playground) restricted = await _webRestrictedRows(c, table);
         } else if (_storage != null) {
           (table, restricted) = await _storage!.loadMerged(_bundledAsset(c), const [], playground: playground);
         } else if (playground) {
@@ -306,9 +307,99 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     // when known, so no hashing of the bytes; else their content hash.
     final sha = cache == null ? null : await dataAssetSha('assets/refs/${c.id}.tsv');
     final key = cache == null ? null : (sha != null ? refTableCacheKey(c.id, sha) : await cache.keyFor(c.id, bytes));
+    final hash = key == null ? null : refTableCacheHashOf(key);
     final tKey = sw.elapsedMilliseconds;
-    final bin = key == null ? null : await cache!.read(key);
-    return (bytes: bytes, key: key, bin: bin, tBytes: tBytes, tKey: tKey - tBytes, tRead: sw.elapsedMilliseconds - tKey);
+    // The table and what is derived from it (cluster indexes, restricted
+    // playground rows) are read side by side.
+    Future<Uint8List?> extra(_Derived d) =>
+        hash == null || (d == _Derived.restrictedRows && c != PoiCategory.playground) ||
+                (d == _Derived.publicIndex && c != PoiCategory.playground)
+            ? Future.value()
+            : cache!.read(_derivedKey(c, d, hash));
+    final r = await Future.wait([
+      if (key != null) cache!.read(key) else Future<Uint8List?>.value(),
+      for (final d in _Derived.values) extra(d),
+    ]);
+    return (
+      bytes: bytes,
+      key: key,
+      hash: hash,
+      bin: r[0],
+      derived: {for (final d in _Derived.values) d: r[1 + d.index]},
+      tBytes: tBytes,
+      tKey: tKey - tBytes,
+      tRead: sw.elapsedMilliseconds - tKey,
+    );
+  }
+
+  /// Web: table-cache entries derived from [c]'s table, read with it in
+  /// [_readWebInput] and taken by [takeCachedClusterIndex] /
+  /// [_webRestrictedRows]; and the file hash they are keyed by.
+  final Map<PoiCategory, Map<_Derived, Uint8List?>> _derivedBins = {};
+  final Map<PoiCategory, String> _tableHash = {};
+
+  static String _derivedKey(PoiCategory c, _Derived d, String hash) => refTableCacheKey(
+      '${c.id}~${d.tag}', hash,
+      format: switch (d) {
+        _Derived.fullIndex => ClusterIndex.binaryFormatVersion,
+        // The public view depends on the restricted rule too.
+        _Derived.publicIndex => ClusterIndex.binaryFormatVersion * 1000 + restrictedRowsCacheFormat,
+        _Derived.restrictedRows => restrictedRowsCacheFormat,
+      });
+
+  /// Web: [c]'s cluster index (the whole [table]'s, or with [public] the
+  /// public playgrounds' over [lats] / [lons]) as stored by an earlier visit
+  /// for exactly this file, or null. Each stored index is handed out once.
+  ClusterIndex? takeCachedClusterIndex(PoiCategory c, Float64List lats, Float64List lons, {bool public = false}) {
+    final bin = _derivedBins[c]?.remove(public ? _Derived.publicIndex : _Derived.fullIndex);
+    if (bin == null) return null;
+    final ix = ClusterIndex.fromBinary(bin, lats, lons);
+    if (kIsWeb) debugPrint('[table cache] ${c.id}${public ? ' (public)' : ''}: cluster index ${ix != null ? 'restored' : 'unusable'}');
+    return ix;
+  }
+
+  /// Web: stores [index] (built for [c]'s current table; [public]: the
+  /// public playgrounds') so the next visit restores it
+  /// ([takeCachedClusterIndex]). Written [_tableCacheWriteDelay] later.
+  void saveClusterIndex(PoiCategory c, ClusterIndex index, {bool public = false}) {
+    final cache = _tableCache, hash = _tableHash[c];
+    if (cache == null || hash == null || index.isEmpty) return;
+    final d = public ? _Derived.publicIndex : _Derived.fullIndex;
+    Timer(_tableCacheWriteDelay, () {
+      tableCacheWrites++;
+      cache.write('${c.id}~${d.tag}', _derivedKey(c, d, hash), index.binaryParts());
+    });
+  }
+
+  /// Web: the restricted playground rows of [table] — stored by an earlier
+  /// visit for this file, else scanned in slices and stored.
+  Future<Int32List> _webRestrictedRows(PoiCategory c, RefTable table) async {
+    final bin = _derivedBins[c]?.remove(_Derived.restrictedRows);
+    final stored = bin == null ? null : _decodeRows(bin, table.length);
+    if (stored != null) return stored;
+    final rows = await scanRestrictedPlaygroundRowsSliced(table);
+    final cache = _tableCache, hash = _tableHash[c];
+    if (cache != null && hash != null) {
+      Timer(_tableCacheWriteDelay, () {
+        cache.write('${c.id}~${_Derived.restrictedRows.tag}', _derivedKey(c, _Derived.restrictedRows, hash),
+            [rows.buffer.asUint8List(rows.offsetInBytes, rows.lengthInBytes)]);
+      });
+    }
+    return rows;
+  }
+
+  /// Rows stored by [_webRestrictedRows] (ascending, < [length]), or null.
+  static Int32List? _decodeRows(Uint8List bin, int length) {
+    if (bin.lengthInBytes % 4 != 0) return null;
+    final rows = bin.offsetInBytes % 4 == 0
+        ? bin.buffer.asInt32List(bin.offsetInBytes, bin.lengthInBytes ~/ 4)
+        : Int32List.sublistView(Uint8List.fromList(bin));
+    var prev = -1;
+    for (final r in rows) {
+      if (r <= prev || r >= length) return null;
+      prev = r;
+    }
+    return rows;
   }
 
   /// Web: [c]'s table from its bundled bytes. A table cached by an earlier
@@ -322,6 +413,9 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
     final pre = _webInputs.remove(c);
     final in_ = await (pre ?? _readWebInput(c));
     final bytes = in_.bytes, key = in_.key, bin = in_.bin;
+    _derivedBins[c] = in_.derived;
+    final hash = in_.hash;
+    hash == null ? _tableHash.remove(c) : _tableHash[c] = hash;
     if (key != null) {
       final sw = Stopwatch()..start();
       final t = bin == null ? null : RefTable.fromBinary(bin, bytes);
@@ -401,6 +495,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   void unload(PoiCategory c) {
     _tables.remove(c);
     _webInputs.remove(c);
+    _derivedBins.remove(c);
   }
 
   /// Frees every loaded table except [keep]. A table costs about its file size
@@ -551,4 +646,23 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   }
 }
 
-typedef _WebInput = ({Uint8List bytes, String? key, Uint8List? bin, int tBytes, int tKey, int tRead});
+typedef _WebInput = ({
+  Uint8List bytes,
+  String? key,
+  String? hash,
+  Uint8List? bin,
+  Map<_Derived, Uint8List?> derived,
+  int tBytes,
+  int tKey,
+  int tRead,
+});
+
+/// Table-cache entries derived from a reference table (web planner).
+enum _Derived {
+  fullIndex('ci'),
+  publicIndex('cip'),
+  restrictedRows('rr');
+
+  final String tag;
+  const _Derived(this.tag);
+}

@@ -519,6 +519,17 @@ FutureOr<ClusterIndex> _deriveIndex(
 ClusterIndex _subsetIsolate((ClusterIndex, Int32List, Float64List, Float64List) a) =>
     a.$1.subset(a.$2, a.$3, a.$4).withoutCoords();
 
+/// Uses [index] as [source]'s cluster index (one restored from the web
+/// planner's table cache, [ClusterIndex.fromBinary]) instead of building it;
+/// a build in progress is stopped. No-op when an index is already ready.
+void seedClusterIndex(PoiSource source, ClusterIndex index) {
+  final data = source.data;
+  if (_ready[data] != null) return;
+  _tokens[data]?.cancelled = true;
+  _tokens[data] = null;
+  _store(data, index);
+}
+
 /// The index if [clusterIndexFor] has already finished for [source], else null.
 ClusterIndex? readyClusterIndex(PoiSource source) => _ready[source.data];
 final _ready = Expando<ClusterIndex>('clusterIndexReady');

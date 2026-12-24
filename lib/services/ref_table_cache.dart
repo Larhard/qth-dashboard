@@ -41,6 +41,9 @@ final _keyShape = RegExp(r'^(.+)-([0-9a-f]{64})-f(\d+)$');
 /// category whose id merely starts the same way.
 bool isRefTableCacheKeyOf(String key, String id) => _keyShape.firstMatch(key)?.group(1) == id;
 
+/// The content hash part of [key] (as made by [refTableCacheKey]), or null.
+String? refTableCacheHashOf(String key) => _keyShape.firstMatch(key)?.group(2);
+
 /// Bytes per SHA-256 call in [contentHashHex]: ~2 MB hash in a few ms, so
 /// no single call is a long task on the page's thread (SubtleCrypto hashes
 /// the 34 MB playground table synchronously: 100–240 ms in one task).

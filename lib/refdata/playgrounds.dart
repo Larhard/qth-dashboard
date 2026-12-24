@@ -512,6 +512,11 @@ Int32List restrictedPlaygroundRows(RefTable table) =>
 /// [table]'s restricted rows.
 void rememberRestrictedPlaygroundRows(RefTable table, Int32List rows) => _restrictedRows[table] = rows;
 
+/// Version of the restricted-row rule ([_rowRestricted]) for rows stored by
+/// the web planner's table cache: bump it when the rule changes, so rows
+/// computed by the old rule are not reused for the same file.
+const restrictedRowsCacheFormat = 1;
+
 /// A playground table and its restricted rows, built together (one isolate).
 typedef PlaygroundTableData = ({RefTable table, Int32List restricted});
 

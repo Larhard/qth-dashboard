@@ -62,12 +62,54 @@ class ServicePlannerData implements PlannerData {
       src = t == null ? null : RefPoiSource(c, t);
     }
     final tLoad = sw.elapsedMilliseconds;
-    if (src != null) await clusterIndexFor(src);
+    if (src is RefPoiSource) {
+      await _refIndexes(src);
+    } else if (src != null) {
+      final cs = CityService.instance;
+      final ix = mode == null ? null : cs.takeCachedClusterIndex(mode, src.lats, src.lons);
+      if (ix != null) seedClusterIndex(src, ix);
+      final built = await clusterIndexFor(src);
+      if (ix == null && mode != null && identical(readyClusterIndex(src), built)) cs.saveClusterIndex(mode, built);
+    }
     // Console timing (web: wall time of the time-sliced parse and cluster
     // index build — the page stays responsive meanwhile).
     debugPrint('[planner] ${c.id}: ${src?.length ?? 0} points, '
         'load ${tLoad}ms + cluster index ${sw.elapsedMilliseconds - tLoad}ms');
     return src;
+  }
+
+  /// [src]'s cluster index — and for playgrounds the public view's, which the
+  /// map shows while restricted ones are hidden — restored from the web
+  /// planner's table cache when an earlier visit stored it for this file
+  /// (the world playground index took 4–10 s to build on every refresh),
+  /// else built and then stored.
+  Future<void> _refIndexes(RefPoiSource src) async {
+    final rs = ReferenceService.instance, c = src.category;
+    final ix = rs.takeCachedClusterIndex(c, src.lats, src.lons);
+    if (ix != null) seedClusterIndex(src, ix);
+    PoiSource? pub;
+    var pubRestored = false;
+    if (c == PoiCategory.playground) {
+      final p = publicPlaygrounds(src);
+      if (!identical(p, src)) {
+        pub = p;
+        final pix = rs.takeCachedClusterIndex(c, p.lats, p.lons, public: true);
+        if (pix != null) {
+          seedClusterIndex(p, pix);
+          pubRestored = true;
+        }
+      }
+    }
+    final built = await clusterIndexFor(src);
+    if (ix == null && identical(readyClusterIndex(src), built)) rs.saveClusterIndex(c, built);
+    if (pub != null && !pubRestored && readyClusterIndex(src) != null) {
+      // Derived from the whole index (the same future the map's restricted
+      // filter gets); stored when it completes.
+      final p = pub;
+      clusterIndexFor(p).then((pix) {
+        if (identical(readyClusterIndex(p), pix)) rs.saveClusterIndex(c, pix, public: true);
+      }).ignore();
+    }
   }
 
   /// Only [mode]'s list is fetched and parsed, when its chip is first
@@ -89,5 +131,7 @@ class ServicePlannerData implements PlannerData {
   @override
   void prefetch(PoiCategory c) {
     if (c.hasRefTable) ReferenceService.instance.prefetch(c);
+    final mode = PoiService.cityModeOf(c);
+    if (mode != null) CityService.instance.prefetchMode(mode);
   }
 }

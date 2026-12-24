@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
@@ -5,6 +6,10 @@ import 'package:get_storage/get_storage.dart';
 import '../config/tuning.dart';
 import 'data_assets.dart';
 import '../models/city.dart';
+import '../refdata/city_binary.dart';
+import '../refdata/poi_cluster.dart';
+import 'ref_table_cache.dart';
+import 'web_table_cache.dart';
 import '../utils/geo_utils.dart';
 
 typedef NearestCity = ({City city, double distKm, double bearingDeg});
@@ -219,11 +224,142 @@ class CityService {
   /// [PlannerTuning.webWorkSliceMs] on the event loop ([parseCityBytesSliced]),
   /// identical result.
   static Future<Map<int, List<City>>> _parse(String asset) async {
+    if (parseSliced) return _parseWeb(asset);
     final bd = await dataBundle.load(asset);
     final bytes = Uint8List.sublistView(bd);
     parseCount++;
-    if (parseSliced) return parseCityBytesSliced(bytes);
     return compute(parseCityBytes, bytes);
+  }
+
+  // ── Web: parsed lists kept in the browser ─────────────────────────────────
+
+  /// Web planner: starts reading [mode]'s list and its stored parsed copy
+  /// now (the planner's load queue then finds them ready). No-op when
+  /// loaded, off the web, or already started.
+  void prefetchMode(CityMode mode) {
+    if (!parseSliced || _gridOf(mode).isNotEmpty) return;
+    final asset = _asset(mode);
+    if (_webInputs.containsKey(asset)) return;
+    (_webInputs[asset] = _readWebInput(asset)).ignore(); // errors surface in _parseWeb
+  }
+
+  static final Map<String, Future<_CityWebInput>> _webInputs = {};
+
+  /// The web planner's table cache (browser Cache Storage), null where
+  /// unavailable and off the web.
+  static RefTableCache? get _cache => _cacheOverride ?? (_webCache ??= WebTableCache.open());
+  static RefTableCache? _webCache, _cacheOverride;
+
+  /// Test seam: [cache] stands in for the browser's table cache (null: back
+  /// to the default); stored lists are written after [writeDelay].
+  @visibleForTesting
+  static void debugUseCache(RefTableCache? cache, {Duration writeDelay = TableCacheTuning.writeDelay}) {
+    _cacheOverride = cache;
+    _writeDelay = writeDelay;
+    _webInputs.clear();
+  }
+
+  static Duration _writeDelay = TableCacheTuning.writeDelay;
+
+  /// Test seam: [asset] → its grid through the same path as [loadMode].
+  @visibleForTesting
+  static Future<Map<int, List<City>>> debugParse(String asset) => _parse(asset);
+
+  /// Test hooks: lists restored from / written to the table cache.
+  @visibleForTesting
+  static int cacheHits = 0, cacheWrites = 0;
+
+  static String _cacheId(String asset) => 'city~${asset.split('/').last.split('.').first}';
+
+  static Future<_CityWebInput> _readWebInput(String asset) async {
+    final bd = await dataBundle.load(asset);
+    final bytes = Uint8List.sublistView(bd);
+    final cache = _cache;
+    if (cache == null) return (bytes: bytes, key: null, hash: null, bin: null, ciBin: null);
+    final id = _cacheId(asset);
+    final sha = await dataAssetSha(asset);
+    final hash = sha ?? refTableCacheHashOf(await cache.keyFor(id, bytes) ?? '');
+    final key = hash == null ? null : refTableCacheKey(id, hash, format: cityBinaryFormatVersion);
+    if (key == null) return (bytes: bytes, key: null, hash: null, bin: null, ciBin: null);
+    final r = await Future.wait([cache.read(key), cache.read(_ciKey(id, hash!))]);
+    return (bytes: bytes, key: key, hash: hash, bin: r[0], ciBin: r[1]);
+  }
+
+  /// The map's cluster index over a list's flat order ([allForMode]) depends
+  /// on the file, the decoder and the index layout.
+  static String _ciKey(String id, String hash) =>
+      refTableCacheKey('$id~ci', hash, format: ClusterIndex.binaryFormatVersion * 1000 + cityBinaryFormatVersion);
+
+  static final Map<String, Uint8List> _ciBins = {};
+  static final Map<String, String> _hashes = {};
+
+  /// Web: [mode]'s map cluster index over [lats] / [lons] (its flat list's
+  /// coordinates) as stored by an earlier visit for this file, or null.
+  /// Handed out once.
+  ClusterIndex? takeCachedClusterIndex(CityMode mode, Float64List lats, Float64List lons) {
+    final bin = _ciBins.remove(_asset(mode));
+    if (bin == null) return null;
+    final ix = ClusterIndex.fromBinary(bin, lats, lons);
+    debugPrint('[city cache] ${_cacheId(_asset(mode))}: cluster index ${ix != null ? 'restored' : 'unusable'}');
+    return ix;
+  }
+
+  /// Web: stores [index] (built over [mode]'s flat list) for the next visit.
+  void saveClusterIndex(CityMode mode, ClusterIndex index) {
+    final asset = _asset(mode), cache = _cache, hash = _hashes[asset];
+    if (cache == null || hash == null || index.isEmpty) return;
+    Timer(_writeDelay, () {
+      cacheWrites++;
+      cache.write('${_cacheId(asset)}~ci', _ciKey(_cacheId(asset), hash), index.binaryParts());
+    });
+  }
+
+  /// Web: [asset]'s grid — rebuilt from the parsed copy an earlier visit
+  /// stored for exactly these bytes (TOWN: a few hundred ms instead of
+  /// 2–3 s), else parsed in time slices and then stored.
+  static Future<Map<int, List<City>>> _parseWeb(String asset) async {
+    final in_ = await (_webInputs.remove(asset) ?? _readWebInput(asset));
+    final sw = Stopwatch()..start();
+    final hash = in_.hash, ciBin = in_.ciBin;
+    hash == null ? _hashes.remove(asset) : _hashes[asset] = hash;
+    ciBin == null ? _ciBins.remove(asset) : _ciBins[asset] = ciBin;
+    final bin = in_.bin;
+    if (bin != null) {
+      final grid = <int, List<City>>{};
+      final d = CityBinaryDecoder(bin, onCity: (c) => (grid[cellKeyOf(c)] ??= []).add(c));
+      if (d.ok) {
+        await _sliced(d.run);
+        cacheHits++;
+        debugPrint('[city cache] ${_cacheId(asset)}: hit, ${d.cities.length} rows in ${sw.elapsedMilliseconds}ms');
+        return grid;
+      }
+    }
+    parseCount++;
+    final p = CityTsvParser(in_.bytes);
+    await _sliced(p.run);
+    final key = in_.key, cache = _cache;
+    if (key != null && cache != null && p.cities.isNotEmpty) {
+      final cities = p.cities;
+      Timer(_writeDelay, () {
+        final parts = encodeCityList(cities);
+        if (parts == null) return;
+        cacheWrites++;
+        cache.write(_cacheId(asset), key, parts);
+      });
+    }
+    return p.grid;
+  }
+
+  /// Runs [step] in slices of [PlannerTuning.webWorkSliceMs], yielding to the
+  /// event loop between them.
+  static Future<void> _sliced(bool Function(bool Function() timeUp) step) async {
+    final sw = Stopwatch()..start();
+    const budgetUs = PlannerTuning.webWorkSliceMs * 1000;
+    bool timeUp() => sw.elapsedMicroseconds >= budgetUs;
+    while (!step(timeUp)) {
+      await Future<void>.delayed(Duration.zero);
+      sw.reset();
+    }
   }
 
   /// Whether lists are parsed in time slices on the event loop instead of a
@@ -520,3 +656,5 @@ City? cityFromTsvLine(String raw, String Function(String) intern) {
     firstPortEntry:     gi(23),
   );
 }
+
+typedef _CityWebInput = ({Uint8List bytes, String? key, String? hash, Uint8List? bin, Uint8List? ciBin});
