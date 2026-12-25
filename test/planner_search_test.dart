@@ -153,6 +153,17 @@ void main() {
       final loc = run('JO90');
       expect(loc.first.kind, SearchKind.locator);
       expect(loc.first.zoom, 8);
+      expect(loc.first.area!.precision, '2° × 1°');
+      expect(loc.where((r) => r.kind == SearchKind.mgrs), isEmpty);
+    });
+
+    test('MGRS references are a result with the square they name', () {
+      final r = run('34U DA 1 2').single;
+      expect(r.kind, SearchKind.mgrs);
+      expect(r.area!.precision, '10 km square');
+      expect(r.subtitle, startsWith('MGRS 10 km square'));
+      expect(run('34UDA').single.kind, SearchKind.mgrs);
+      expect(run('49.5, 20.1').first.area!.precision, '±0.05°');
     });
 
     test('respects the limit; empty query → nothing', () {

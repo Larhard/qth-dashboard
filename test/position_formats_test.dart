@@ -30,6 +30,16 @@ void main() {
       expect(a.east + 1e-6, greaterThanOrEqualTo(19.937654), reason: r.label);
     }
     expect(positionFormatRows(85, 10).map((r) => r.label), isNot(contains('MGRS')), reason: 'polar: no MGRS');
+    // Southern / western points: signs and hemisphere letters survive a parse.
+    for (final (lat, lon) in [(-33.8688, -70.65), (-54.8, 151.2), (64.1, -21.9)]) {
+      final rows = positionFormatRows(lat, lon);
+      for (final r in rows) {
+        final a = parseGeoArea(r.value)!;
+        expect(lat, inInclusiveRange(a.south - 1e-6, a.north + 1e-6), reason: '${r.label} ${r.value}');
+        expect(lon, inInclusiveRange(a.west - 1e-6, a.east + 1e-6), reason: '${r.label} ${r.value}');
+      }
+    }
+    expect(positionFormatRows(-33.8688, -70.65).first.value, '-33.868800, -70.650000');
   });
 
   testWidgets('a tap copies one value, the icon copies all (with the area line)', (t) async {

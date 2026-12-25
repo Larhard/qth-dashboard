@@ -5,6 +5,7 @@ import 'dart:convert';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/services/city_service.dart';
@@ -71,6 +72,35 @@ void main() {
     await tester.pump(PoiTuning.screenTablesKeep - const Duration(seconds: 1));
     expect(rs.isLoaded(sota), isTrue);
     await tester.pump(const Duration(seconds: 2));
+    expect(rs.isLoaded(sota), isFalse);
+  });
+
+  testWidgets('the dashboard\'s second row keeps its table (never freed under it)', (tester) async {
+    final poi = PoiService.instance;
+    // Loaded first, for real; then the row is set up through the store so no
+    // other category is loaded on the way (cycling past them would unload
+    // SOTA and reload it in the fake zone, where a load never finishes).
+    await tester.runAsync(() => rs.load(sota));
+    poi.setEnabled(sota, true); // (store writes finish on the fake clock)
+    GetStorage().write('poi_second_on', true);
+    GetStorage().write('poi_second', sota.id);
+    await tester.pump(const Duration(seconds: 1));
+    poi.init();
+    expect(poi.secondOrNull, sota, reason: 'active: ${poi.active}, current: ${poi.current}');
+    addTearDown(() {
+      poi.setSecondEnabled(false);
+      poi.setEnabled(sota, false);
+    });
+    expect(poi.dashboardCategories, contains(sota));
+    await visit(tester);
+    await tester.pump(PoiTuning.screenTablesKeep * 2);
+    keep.releaseNow();
+    expect(rs.isLoaded(sota), isTrue, reason: 'the second row shows it');
+    // Second row off: the next release frees it.
+    poi.setSecondEnabled(false);
+    await tester.pump(const Duration(seconds: 1));
+    await visit(tester);
+    keep.releaseNow();
     expect(rs.isLoaded(sota), isFalse);
   });
 

@@ -223,7 +223,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       subtitle: Text(
           'A smaller row under the first with the nearest point of another category, '
           'e.g. the nearest town plus the nearest POTA park. Long-press it to change '
-          'its category.${on && cat != null ? ' Now: ${cat.label}.' : ''}',
+          'its category.${!on ? '' : cat != null ? ' Now: ${cat.label}.' : ' Enable another category below to show it.'}',
           style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.35)),
       value: on,
       onChanged: (v) async {

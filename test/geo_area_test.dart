@@ -156,6 +156,95 @@ void main() {
     });
   });
 
+  group('MGRS against independent values', () {
+    test('UTM zones: Norway, Svalbard only 0–42° E (not Greenland), antimeridian', () {
+      expect(utmZoneFor(75, -40), (zone: 24, band: 'X'), reason: 'Greenland (was zone 31)');
+      expect(utmZoneFor(76.53, -68.7).zone, 19, reason: 'Thule');
+      expect(utmZoneFor(72.5, -0.5).zone, 30);
+      expect(utmZoneFor(72.5, 8.99).zone, 31);
+      expect(utmZoneFor(72.5, 9.0).zone, 33);
+      expect(utmZoneFor(72.5, 20.99).zone, 33);
+      expect(utmZoneFor(72.5, 21.0).zone, 35);
+      expect(utmZoneFor(72.5, 33.0).zone, 37);
+      expect(utmZoneFor(72.5, 41.99).zone, 37);
+      expect(utmZoneFor(72.5, 42.0).zone, 38);
+      expect(utmZoneFor(60.39, 5.32).zone, 32, reason: 'Bergen (32V)');
+      expect(utmZoneFor(60, 2.99).zone, 31);
+      expect(utmZoneFor(55.9, 5).zone, 31, reason: 'band U: no Norway exception');
+      expect(utmZoneFor(0, 180).zone, 60);
+      expect(utmZoneFor(0, -180).zone, 1);
+      expect(mgrs(78.22, 15.65), startsWith('33X'));
+    });
+
+    test('grid lettering from the MGRS rules (worked by hand, not from this code)', () {
+      // On the equator at a central meridian: easting 500 000 (column 5 of
+      // the zone's set), northing 0 (row A; even zones start at F).
+      expect(mgrs(0, 3), '31N EA 00000 00000'); // set 1 ABCDEFGH → E
+      expect(mgrs(0, 9), '32N NF 00000 00000'); // set 2 JKLMNPQR → N; row offset 5 → F
+      expect(mgrs(0, 15), '33N WA 00000 00000'); // set 3 STUVWXYZ → W
+      // Just south of the equator: false northing 10 000 000 − ε → row V, band M.
+      expect(mgrs(-0.000001, 3), '31M EV 00000 99999');
+    });
+
+    test('UTM series agree with an independent Krüger (6th-order) projection to < 1 mm', () {
+      final rnd = math.Random(5);
+      for (var i = 0; i < 300; i++) {
+        final zone = 1 + rnd.nextInt(60);
+        final lat = -79 + rnd.nextDouble() * 162;
+        final lon = (zone - 1) * 6.0 - 180 + rnd.nextDouble() * 6;
+        final a = utmFromLatLon(lat, lon, zone);
+        final b = _kruger(lat, lon, zone);
+        expect(a.easting, closeTo(b.easting, 0.001), reason: '($lat, $lon) z$zone');
+        expect(a.northing, closeTo(b.northing, 0.001), reason: '($lat, $lon) z$zone');
+        final back = latLonFromUtm(zone, lat >= 0, a.easting, a.northing);
+        expect(back.lat, closeTo(lat, 1e-8));
+        expect(back.lon, closeTo(lon, 1e-8));
+      }
+    });
+
+    test('digits are truncated: the square the point is in, no carry into the next one', () {
+      var p = latLonFromUtm(34, true, 400000.9, 5500000.9);
+      expect(mgrs(p.lat, p.lon), endsWith('00000 00000'));
+      p = latLonFromUtm(34, true, 499999.7, 5599999.7);
+      final m = mgrs(p.lat, p.lon);
+      expect(m, endsWith('99999 99999'));
+      expect(m.substring(0, 6), mgrs(latLonFromUtm(34, true, 450000, 5550000).lat,
+          latLonFromUtm(34, true, 450000, 5550000).lon).substring(0, 6), reason: 'same 100 km square');
+      p = latLonFromUtm(56, false, 334000.6, 6252000.6);
+      expect(mgrs(p.lat, p.lon), endsWith('34000 52000'));
+    });
+
+    test('antimeridian and poles: no crash, sensible values', () {
+      for (final q in ['0, 180', '90, 0', '-90, 0', '0, -180']) {
+        final a = coordinateArea(q)!;
+        expect(maidenhead10(a.lat, a.lon), matches(RegExp(r'^[A-R]{2}\d\d[a-x]{2}\d\d[a-x]{2}$')), reason: q);
+      }
+      expect(maidenhead(0, 180).substring(0, 2), 'AJ', reason: '180° E is 180° W');
+      expect(maidenhead(90, 0).substring(0, 2), 'JR', reason: 'the pole: the last field');
+      for (final ref in [mgrs(0.5, 179.99).substring(0, 6), mgrs(0.5, -179.99).substring(0, 6)]) {
+        final a = mgrsArea(ref)!;
+        expect(a.lon, inInclusiveRange(-180, 180), reason: ref);
+        expect(maidenhead10(a.lat, a.lon), hasLength(10));
+      }
+    });
+
+    test('southern band edges near zone edges (100 km references) parse', () {
+      for (final (lat, lon) in [(-63.9999, -180.0), (-63.9999, -174.01), (-71.9999, 3.0), (-7.9999, 2.99)]) {
+        final ref = mgrs(lat, lon).substring(0, 6);
+        final a = mgrsArea(ref);
+        expect(a, isNotNull, reason: '$ref ($lat, $lon)');
+        expect(_contains(a!, lat, lon, tol: 1e-6), isTrue, reason: ref);
+      }
+    });
+  });
+
+  test('area or pin: the 15 m edge', () {
+    expect(coordinateArea('49.5000, 20.1000')!.isPointLike(), isTrue, reason: '~11 × 7 m');
+    expect(coordinateArea('49.500, 20.100')!.isPointLike(), isFalse, reason: '~111 m');
+    expect(mgrsArea('34U DA 1234 5678')!.isPointLike(), isTrue, reason: '10 m');
+    expect(mgrsArea('34U DA 123 567')!.isPointLike(), isFalse, reason: '100 m');
+  });
+
   test('parseGeoArea: locator, MGRS or coordinates', () {
     expect(parseGeoArea('JO90')!.notation, AreaNotation.locator);
     expect(parseGeoArea('34U DA 12345 67890')!.notation, AreaNotation.mgrs);
@@ -169,3 +258,39 @@ void main() {
     expect(mgrsArea(mgrs(50.06, 19.94))!.sizeText, '≈ 1 × 1 m');
   });
 }
+
+/// Transverse Mercator by Krüger's series (Karney 2011, n-expansion to 6th
+/// order) — an independent check of mgrs_utils' Snyder series.
+({double easting, double northing}) _kruger(double lat, double lon, int zone) {
+  const a = 6378137.0, f = 1 / 298.257223563, k0 = 0.9996;
+  const n = f / (2 - f);
+  final n2 = n * n, n3 = n2 * n, n4 = n3 * n, n5 = n4 * n, n6 = n5 * n;
+  final aa = a / (1 + n) * (1 + n2 / 4 + n4 / 64 + n6 / 256);
+  final alpha = [
+    0.0,
+    n / 2 - 2 * n2 / 3 + 5 * n3 / 16 + 41 * n4 / 180 - 127 * n5 / 288 + 7891 * n6 / 37800,
+    13 * n2 / 48 - 3 * n3 / 5 + 557 * n4 / 1440 + 281 * n5 / 630 - 1983433 * n6 / 1935360,
+    61 * n3 / 240 - 103 * n4 / 140 + 15061 * n5 / 26880 + 167603 * n6 / 181440,
+    49561 * n4 / 161280 - 179 * n5 / 168 + 6601661 * n6 / 7257600,
+    34729 * n5 / 80640 - 3418889 * n6 / 1995840,
+    212378941 * n6 / 319334400,
+  ];
+  final e = math.sqrt(f * (2 - f));
+  final phi = lat * math.pi / 180;
+  final lam = (lon - ((zone - 1) * 6 - 180 + 3)) * math.pi / 180;
+  double atanh(double x) => 0.5 * math.log((1 + x) / (1 - x));
+  double asinh(double x) => math.log(x + math.sqrt(x * x + 1));
+  final t = _sinh(asinh(math.tan(phi)) - e * atanh(e * math.sin(phi)));
+  final xi = math.atan2(t, math.cos(lam));
+  final eta = atanh(math.sin(lam) / math.sqrt(1 + t * t));
+  var x = eta, y = xi;
+  for (var j = 1; j <= 6; j++) {
+    y += alpha[j] * math.sin(2 * j * xi) * _cosh(2 * j * eta);
+    x += alpha[j] * math.cos(2 * j * xi) * _sinh(2 * j * eta);
+  }
+  final northing = k0 * aa * y + (lat < 0 ? 10000000 : 0);
+  return (easting: 500000 + k0 * aa * x, northing: northing);
+}
+
+double _sinh(double x) => (math.exp(x) - math.exp(-x)) / 2;
+double _cosh(double x) => (math.exp(x) + math.exp(-x)) / 2;

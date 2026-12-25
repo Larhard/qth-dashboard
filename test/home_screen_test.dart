@@ -7,6 +7,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/main.dart' show QthHelperApp;
+import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/theme/palette.dart';
+import 'package:qth_dashboard/widgets/compass_painters.dart' show MarkerShape;
 import 'package:qth_dashboard/screens/home_screen.dart';
 import 'package:qth_dashboard/services/anchor_service.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
@@ -121,6 +124,7 @@ void main() {
   // inside the test body so the event stream runs in the test's fake zone).
   var interactive = true;
   final overlayCalls = <String>[];
+  final overlayFrames = <Map>[]; // 'update' arguments
   void mockChannels() {
     messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/screen'), (c) async {
       if (c.method == 'isInteractive') return interactive;
@@ -134,6 +138,7 @@ void main() {
     messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/file_picker'), (_) async => null);
     messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/overlay'), (c) async {
       overlayCalls.add(c.method);
+      if (c.method == 'update') overlayFrames.add(c.arguments as Map);
       return c.method == 'show' ? true : null;
     });
   }
@@ -176,6 +181,7 @@ void main() {
     GeolocatorPlatform.instance = geo;
     interactive = true;
     overlayCalls.clear();
+    overlayFrames.clear();
     GetStorage().write('overlay_enabled', false);
     GetStorage().write('gps_on_lock', false);
     GetStorage().write('heading_source_mode', 0); // MAG primary
@@ -481,6 +487,98 @@ void main() {
       expect(nav, isNotNull);
       expect(find.byType(NavWaypointCard), findsOneWidget, reason: 'the dashboard shows the new target');
       expect(find.textContaining('Navigating to'), findsOneWidget);
+      await disposeHome(t);
+    });
+  });
+
+  group('second POI row (Settings > Dashboard)', () {
+    // First row: the nearest large city; second: the nearest port.
+    Future<void> ready(WidgetTester t) async {
+      await GetStorage().write('poi_current', PoiCategory.cityLarge.id);
+      await GetStorage().write('poi_second_on', true);
+      await GetStorage().write('poi_second', PoiCategory.port.id);
+      await t.runAsync(() => CityService.instance.ensureMode(CityMode.port));
+      PoiService.instance.init();
+      addTearDown(() async {
+        await GetStorage().write('poi_second_on', false);
+        PoiService.instance.init();
+      });
+    }
+
+    Finder rowOf({required bool second}) => find.byWidgetPredicate((w) => w is CitySection && w.secondary == second);
+
+    testWidgets('shows below the first row, follows fixes, its own ring marker; long-press cycles only it; '
+        'one line while anchoring', (t) async {
+      await ready(t);
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      await t.pump();
+      expect(find.byKey(const ValueKey('dashSecondPoi')), findsOneWidget);
+      final first = t.widget<CitySection>(rowOf(second: false)), second = t.widget<CitySection>(rowOf(second: true));
+      expect(first.hit.category, PoiCategory.cityLarge);
+      expect(second.hit.category, PoiCategory.port);
+      expect(second.variant, CityVariant.second);
+      expect(t.getRect(rowOf(second: true)).top, greaterThan(t.getRect(rowOf(second: false)).bottom - 1));
+      // Ring: the first row's circle and the second row's square.
+      final shapes = t.widget<HeadingSection>(find.byType(HeadingSection)).vm.markers.map((m) => m.shape);
+      expect(shapes, containsAll([MarkerShape.circle, MarkerShape.square]));
+      // A fix 25 km away: the second row follows (regression: the stream path).
+      String dist() => t.widget<Text>(find.byKey(const ValueKey('poi2Distance'))).data!;
+      final d1 = dist();
+      geo.emit(_fix(lat: 50.3));
+      await t.pump();
+      await t.pump();
+      expect(dist(), isNot(d1));
+      // Long-press on the second row: its next category; the first row stays.
+      await t.longPress(find.byKey(const ValueKey('poi2Distance')));
+      await t.pump();
+      expect(PoiService.instance.secondOrNull, isNot(PoiCategory.port));
+      expect(PoiService.instance.secondOrNull, isNot(PoiCategory.cityLarge));
+      expect(PoiService.instance.current, PoiCategory.cityLarge);
+      expect(t.widget<CitySection>(rowOf(second: false)).hit.category, PoiCategory.cityLarge);
+      // Back to the port; anchoring: both rows one line, MOB reachable.
+      while (PoiService.instance.secondOrNull != PoiCategory.port) {
+        PoiService.instance.cycleSecond();
+      }
+      addTearDown(AnchorService.instance.debugReset);
+      AnchorService.instance
+        ..debugSetActive(lat: 50.3, lon: 19.94, radiusM: 60)
+        ..applySnapshot({'active': true, 'level': 0, 'dragLevel': 0, 'distanceM': 5.0, 'hasFix': true});
+      geo.emit(_fix(lat: 50.31));
+      await t.pump();
+      await t.pump();
+      expect(t.takeException(), isNull);
+      expect(t.widget<CitySection>(rowOf(second: true)).variant, CityVariant.compact);
+      expect(find.byKey(const ValueKey('mobButton')).hitTestable(), findsOneWidget);
+      AnchorService.instance.debugReset();
+      await t.pump();
+      await disposeHome(t);
+    });
+
+    testWidgets('floating overlay: a line and a marker for each row, in their own colours', (t) async {
+      GetStorage().write('overlay_enabled', true);
+      await ready(t);
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      geo.emit(_fix(lat: 50.3));
+      await t.pump(const Duration(seconds: 2));
+      expect(overlayFrames, isNotEmpty);
+      final f = overlayFrames.last;
+      final labels = (f['lineLabels'] as List).cast<String>();
+      final colors = (f['lineColors'] as List).cast<int>();
+      expect(labels, hasLength(2), reason: 'city + port (no nav / MOB)');
+      expect(labels[0], isNot(labels[1]));
+      final pal = Palette.of(GetStorage().read<bool>('day_mode') ?? true);
+      expect(colors[0], pal.poi(PoiCategory.cityLarge).toARGB32());
+      expect(colors[1], pal.poi(PoiCategory.port).toARGB32());
+      expect((f['markerBearings'] as List), hasLength(2));
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
       await disposeHome(t);
     });
   });

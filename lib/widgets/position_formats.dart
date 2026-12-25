@@ -111,9 +111,13 @@ class _PositionFormatsState extends State<PositionFormats> {
           key: ValueKey('positionRow_${r.label}'),
           onTap: () => _copy(r.label, r.value),
           onLongPress: () => _copy(r.label, r.value),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(vertical: 7),
-            child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          // ≥ 44 dp per row: the rows sit stacked, a near-miss must not copy
+          // the neighbour.
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 44),
+            child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(crossAxisAlignment: CrossAxisAlignment.center, children: [
               SizedBox(
                 width: 96,
                 child: Text(r.label, style: TextStyle(fontSize: 12, color: pal.textDim)),
@@ -132,6 +136,7 @@ class _PositionFormatsState extends State<PositionFormats> {
               ] else
                 Icon(Icons.content_copy, size: 14, color: pal.textFaint),
             ]),
+          ),
           ),
         ),
     ]);

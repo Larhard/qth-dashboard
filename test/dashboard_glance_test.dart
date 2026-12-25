@@ -83,8 +83,8 @@ DashboardVm _vm(bool day, PoiHit? poi,
   final pal = Palette.of(day);
   final cat = poi?.category ?? PoiCategory.cityLarge;
   final cat2 = second?.category;
-  // As HomeScreen: the second row's hue by day, the dimmer red at night.
-  final poi2 = cat2 == null ? pal.poiSub(cat) : (day ? pal.poi(cat2) : pal.poiSub(cat2));
+  // As HomeScreen: the second row in its category's colours.
+  final poi2 = pal.poi(cat2 ?? cat);
   return DashboardVm(
     dayMode: day,
     timeUtc: true,
@@ -157,15 +157,13 @@ Widget _poiSection(DashboardVm vm, PoiHit hit, CityVariant v,
         : CitySection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis);
 
 /// Mirror of HomeScreen._secondPoiSection.
-Widget _secondSection(DashboardVm vm, double scale) {
+Widget _secondSection(DashboardVm vm, double scale, {CityVariant variant = CityVariant.second}) {
   final hit = vm.secondPoi!;
   return KeyedSubtree(
     key: const ValueKey('dashSecondPoi'),
     child: hit.isRef
-        ? ReferenceSection(
-            hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact, secondary: true, compactScale: scale)
-        : CitySection(
-            hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact, secondary: true, compactScale: scale),
+        ? ReferenceSection(hit: hit, vm: vm, actions: _actions, variant: variant, secondary: true, compactScale: scale)
+        : CitySection(hit: hit, vm: vm, actions: _actions, variant: variant, secondary: true, compactScale: scale),
   );
 }
 
@@ -190,7 +188,7 @@ Widget _portrait(DashboardVm vm, {required bool driving, InZoneSummary inZone = 
             if (poi != null) _poiSection(vm, poi, CityVariant.portrait, emphasis: driving, inZone: inZone),
             if (vm.secondPoi != null) ...[
               const SizedBox(height: 6),
-              _secondSection(vm, driving ? 1.7 : 1.5),
+              _secondSection(vm, driving ? 1.15 : 1),
             ],
             if (nav != null) ...[
               const SizedBox(height: 8),
@@ -243,7 +241,7 @@ Widget _landscape(DashboardVm vm, {required bool driving, InZoneSummary inZone =
                 ],
                 if (vm.secondPoi != null) ...[
                   const SizedBox(height: 4),
-                  _secondSection(vm, driving ? 1.4 : 1.25),
+                  _secondSection(vm, driving ? 0.95 : 0.85),
                   _divider(pal, 6),
                 ],
                 NavWaypointCard(vm: vm, actions: _actions, landscape: true, emphasis: driving),
@@ -351,6 +349,13 @@ void main() {
                 if (second != null) {
                   // Every row stays on screen: the second row's distance and
                   // the nav card's are visible, above MOB.
+                  // The name keeps room to be read (UI review: the one-line
+                  // scaled row left 22 dp — "P…" — on the user's phone).
+                  final nameW = t.getSize(find.byKey(const ValueKey('poi2Name'))).width;
+                  final minName = landscape ? 70.0 : (size.width >= 360 ? 150.0 : 120.0);
+                  if (size.height >= DesignHeightFit.portraitMinHeight || landscape) {
+                    expect(nameW, greaterThanOrEqualTo(minName), reason: '$why name $nameW dp');
+                  }
                   final d2 = t.getRect(find.byKey(const ValueKey('poi2Distance')));
                   expect(d2.right, lessThanOrEqualTo(size.width + 0.01), reason: why);
                   expect(d2.bottom, lessThanOrEqualTo(t.getRect(find.byType(MobSection)).top + 0.01), reason: why);
@@ -646,10 +651,10 @@ void main() {
         await pump(t, _usable(360, 800, false), Column(children: [
           ReferenceSection(hit: _ref, vm: vm, actions: actions, variant: CityVariant.portrait),
           hit.isRef
-              ? ReferenceSection(hit: hit, vm: vm, actions: actions, variant: CityVariant.compact,
-                  secondary: true, compactScale: 1.5)
-              : CitySection(hit: hit, vm: vm, actions: actions, variant: CityVariant.compact,
-                  secondary: true, compactScale: 1.5),
+              ? ReferenceSection(hit: hit, vm: vm, actions: actions, variant: CityVariant.second,
+                  secondary: true, compactScale: 1.15)
+              : CitySection(hit: hit, vm: vm, actions: actions, variant: CityVariant.second,
+                  secondary: true, compactScale: 1.15),
         ]));
         expect(t.takeException(), isNull);
         final row = find.byType(hit.isRef ? ReferenceSection : CitySection).last;
@@ -657,8 +662,8 @@ void main() {
         expect(glyph.shape, MarkerShape.square);
         expect(glyph.color, vm.poi2Color);
         expect(find.descendant(of: row, matching: find.text(hit.category.tag)), findsOneWidget);
-        // Scaled: the arrow is 1.5 × the anchoring row's 22 dp.
-        expect(t.getSize(find.descendant(of: row, matching: find.byType(RelBearingArrow))).width, closeTo(33, 0.5));
+        // Scaled: the arrow is 1.15 × the row's 40 dp.
+        expect(t.getSize(find.descendant(of: row, matching: find.byType(RelBearingArrow))).width, closeTo(46, 0.5));
         await t.longPress(find.byKey(const ValueKey('poi2Distance')));
         await t.pump(const Duration(milliseconds: 400));
       }

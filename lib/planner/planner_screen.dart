@@ -696,11 +696,11 @@ class _PlannerScreenState extends State<PlannerScreen>
   }
 
   void _pickResult(SearchResult r) {
-    _showResult(r);
     if (r.hit != null) {
+      _showResult(r);
       _showPoi(r.hit!);
     } else {
-      _showPosition(r);
+      _showPosition(r); // moves the map itself (once), above its sheet
     }
   }
 
@@ -731,17 +731,30 @@ class _PlannerScreenState extends State<PlannerScreen>
     try {
       h = _map.camera.nonRotatedSize.height;
     } catch (_) {}
-    _showResult(r, bottomFree: h * 0.45); // the area stays above the sheet
+    // The sheet takes at most half the map (its content scrolls); the area is
+    // fitted in the half above it.
+    const sheetShare = 0.5;
+    _showResult(r, bottomFree: h * sheetShare);
     final p = Palette.of(c.dayMode);
+    void add(BuildContext ctx) {
+      Navigator.pop(ctx);
+      c.addWaypoint(r.lat, r.lon, name: r.kind == SearchKind.coordinates ? '' : r.title);
+      _openPanel();
+    }
+
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: p.sheetBg,
       isScrollControlled: true,
       useSafeArea: true,
-      constraints: const BoxConstraints(maxWidth: 600),
+      constraints: BoxConstraints(maxWidth: 600, maxHeight: h * sheetShare),
       barrierColor: Colors.black26,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
-      builder: (ctx) => SingleChildScrollView(
+      // Keyboard as the POI sheet: a adds it, Esc / q close.
+      builder: (ctx) => DialogKeys(
+        autofocus: true,
+        keys: {const KeyChord.char('a'): () => add(ctx)},
+        child: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(r.title,
@@ -762,18 +775,15 @@ class _PlannerScreenState extends State<PlannerScreen>
                 foregroundColor: p.textPrimary,
                 side: BorderSide(color: p.nav),
               ),
-              onPressed: () {
-                Navigator.pop(ctx);
-                c.addWaypoint(r.lat, r.lon, name: r.kind == SearchKind.coordinates ? '' : r.title);
-                _openPanel();
-              },
+              onPressed: () => add(ctx),
               icon: const Icon(Icons.add_location_alt_outlined, size: 18),
-              label: const Text('Add as waypoint'),
+              label: keyLabel('a', 'Add as waypoint', dayMode: c.dayMode),
             ),
           ]),
           const SizedBox(height: 4),
           PositionFormats(lat: r.lat, lon: r.lon, area: r.area, dayMode: c.dayMode),
         ]),
+      ),
       ),
     );
   }

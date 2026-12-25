@@ -123,13 +123,18 @@ String normaliseLocator(String u) {
 
 /// The 10-character locator of a point ("JO90xb29ab"), ~25 × 18 m.
 String maidenhead10(double lat, double lon) {
-  final m8 = maidenhead(lat, lon);
-  final a = locatorArea(m8)!;
+  lon = wrapLon(lon);
+  final m8 = maidenhead(lat, lon); // wraps / clamps the same way
+  final a = locatorArea(m8);
+  if (a == null) return m8; // cannot happen for a finite point
   final w = (a.east - a.west) / 24, h = (a.north - a.south) / 24;
   final i = ((lon - a.west) / w).floor().clamp(0, 23);
   final j = ((lat - a.south) / h).floor().clamp(0, 23);
   return '$m8${String.fromCharCode(97 + i)}${String.fromCharCode(97 + j)}';
 }
+
+/// [lon] in [−180, 180).
+double wrapLon(double lon) => ((lon + 180) % 360 + 360) % 360 - 180;
 
 // ── MGRS ────────────────────────────────────────────────────────────────────
 
@@ -172,8 +177,10 @@ GeoArea? mgrsArea(String input) {
   final bandSouth = -80.0 + bi * 8;
   final central = (zone - 1) * 6.0 - 180 + 3;
   final minNorth = utmNorthingAt(northern ? bandSouth : math.max(bandSouth, -80.0), central, zone);
-  // The band's southern edge lies at the central meridian's northing or above.
-  while (north0 + 100000 < minNorth - 1) {
+  // The band's southern edge lies at about the central meridian's northing
+  // (south of the equator up to ~4 km lower towards the zone's edges: the
+  // tolerance; the 2000 km cycle is far larger).
+  while (north0 + 100000 < minNorth - 5000) {
     north0 += 2000000;
   }
   LatLonPoint at(double de, double dn) => latLonFromUtm(zone, northern, east0 + de, north0 + dn);
@@ -185,7 +192,7 @@ GeoArea? mgrsArea(String input) {
     notation: AreaNotation.mgrs,
     label: '${zone.toString().padLeft(2, '0')}$band $col$row$grid',
     lat: c.lat,
-    lon: c.lon,
+    lon: wrapLon(c.lon), // a square across the antimeridian (corners stay continuous)
     corners: [at(0, 0), at(cell, 0), at(cell, cell), at(0, cell)],
     precision: '${_metres(cell)} square',
   );

@@ -40,6 +40,28 @@ void main() {
   final lists = ['assets/cities.tsv', 'assets/cities_precise.tsv', 'assets/cities_detailed.tsv', 'assets/ports.tsv'];
   final skip = lists.every((p) => File(p).existsSync()) ? false : 'city / port lists not generated';
 
+  group('pure rules (no data needed)', () {
+    const l = PoiCategory.cityLocal, r = PoiCategory.cityRegional, p = PoiCategory.pota, x = PoiCategory.sota;
+    test('secondOf: the saved one unless it is the first row\'s or inactive; else the first other', () {
+      expect(PoiService.secondOf([l, r, p], l, null), r);
+      expect(PoiService.secondOf([l, r, p], l, p), p);
+      expect(PoiService.secondOf([l, r, p], p, p), l, reason: 'never the first row\'s');
+      expect(PoiService.secondOf([l, r, p], l, x), r, reason: 'saved one disabled / no data');
+      expect(PoiService.secondOf([l], l, r), isNull);
+      expect(PoiService.secondOf([], null, r), isNull);
+    });
+    test('the second row\'s cycle skips the first row\'s category', () {
+      final cands = [for (final c in [l, r, p, x]) if (c != l) c];
+      var s = r;
+      final seen = <PoiCategory>[];
+      for (var i = 0; i < 3; i++) {
+        s = PoiService.nextActive(cands, s)!;
+        seen.add(s);
+      }
+      expect(seen, [p, x, r]);
+    });
+  });
+
   // One sequence: CityService / PoiService are process-wide singletons.
   test('second row: off by default; another category than the first; cycles, snaps, persists, preloads', () async {
     final store = GetStorage();
@@ -79,17 +101,19 @@ void main() {
         reason: 'wraps, never the first row\'s TOWN');
     expect(poi.current, PoiCategory.cityLocal, reason: 'the first row is untouched');
 
-    // The first row cycles onto the second's category: the second snaps away.
+    // The first row cycles onto the second's category: the rows swap (the
+    // second shows what the first just left).
     expect(poi.cycleSecond(), PoiCategory.cityRegional);
-    while (poi.current != PoiCategory.cityRegional) {
-      poi.cycle();
-    }
-    expect(poi.secondOrNull, isNot(PoiCategory.cityRegional));
-    expect(poi.secondOrNull, isNotNull);
-    // ... and comes back to the saved choice once the first row moves on.
+    expect(poi.cycle(), PoiCategory.port);
+    expect(poi.secondOrNull, PoiCategory.cityRegional, reason: 'not its category: unchanged');
+    expect(poi.cycle(), PoiCategory.cityLarge);
+    expect(poi.cycle(), PoiCategory.cityRegional);
+    expect(poi.secondOrNull, PoiCategory.cityLarge, reason: 'swapped with the first row');
+    expect(store.read<String>('poi_second'), PoiCategory.cityLarge.id);
     poi.cycle();
     expect(poi.current, PoiCategory.cityLocal);
-    expect(poi.secondOrNull, PoiCategory.cityRegional);
+    expect(poi.secondOrNull, PoiCategory.cityLarge);
+    expect(poi.cycleSecond(), PoiCategory.cityRegional);
 
     // A disabled category is never shown in the second row.
     await poi.setEnabled(PoiCategory.cityRegional, false);
@@ -113,6 +137,18 @@ void main() {
     expect(store.read<String>('poi_second'), PoiCategory.cityRegional.id);
     poi.init();
     expect(poi.secondEnabled, isTrue);
+    expect(poi.secondOrNull, PoiCategory.cityRegional);
+    // init() reads the store (not just keeps what is in memory).
+    await store.write('poi_second', PoiCategory.port.id);
+    poi.init();
+    expect(poi.secondOrNull, PoiCategory.port);
+    await store.write('poi_second_on', false);
+    poi.init();
+    expect(poi.secondEnabled, isFalse);
+    expect(poi.secondOrNull, isNull);
+    await store.write('poi_second_on', true);
+    await store.write('poi_second', PoiCategory.cityRegional.id);
+    poi.init();
     expect(poi.secondOrNull, PoiCategory.cityRegional);
 
     // Off again: the second row and its extra category go.

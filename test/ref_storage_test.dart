@@ -213,7 +213,15 @@ void main() {
             flags: PlaygroundFlags(restricted: i % 5 == 0)),
     ];
     final bytes = Uint8List.fromList(utf8.encode(_text(many)));
-    File derived(String name) => File('${tmp.path}/refs/derived/$name.qtbl');
+    File derived(String name) => File('${tmp.path}/refs-derived/$name.qtbl');
+    // An update rewrites its file later than the derived file was keyed: its
+    // modification time moves on. This host keeps file times to the second
+    // (the phone to the nanosecond), so the tests move it on explicitly.
+    void later(String path) {
+      final f = File(path);
+      f.setLastModifiedSync(f.lastModifiedSync().add(const Duration(seconds: 5)));
+    }
+
     List<String> refs(RefTable t) => [for (var i = 0; i < t.length; i++) t.row(i).ref];
 
     test('a load stores the table; the next one restores the same table and restricted rows', () async {
@@ -229,8 +237,53 @@ void main() {
       expect(t2.nearestK(10, 10, 5).map((h) => h.index), t1.nearestK(10, 10, 5).map((h) => h.index));
       expect(derived('playground').readAsBytesSync(), stored, reason: 'a restore rewrites nothing');
       // Without a cache id nothing is read or written.
+      final before = Directory('${tmp.path}/refs-derived').listSync().map((f) => f.path).toList();
       final (t3, _) = await storage.loadMerged(_asset(bytes), const [], cacheId: null);
       expect(t3.length, many.length);
+      expect(Directory('${tmp.path}/refs-derived').listSync().map((f) => f.path).toList(), before);
+    });
+
+    test('the index really comes from the derived file (same sources: not parsed again)', () async {
+      // Only a restore can give the OLD coordinates for the new bytes: the
+      // pack is rewritten with same-length content and its old modification
+      // time put back, so the key still matches.
+      await storage.installPack('playground', 'na', src('a.tsv', utf8.encode(_text([_ny]))).path);
+      final pack = File('${tmp.path}/refs/packs/na.tsv');
+      final (t1, _) = await storage.loadMerged(_asset(bytes), ['na'], playground: true, cacheId: 'playground');
+      final k = t1.length - 1;
+      expect(t1.lats[k], 40.7);
+      final mtime = pack.lastModifiedSync();
+      const nyMoved = Playground(type: OsmType.way, osmId: 3, lat: 40.8, lon: -74.0);
+      final moved = utf8.encode(_text([nyMoved]));
+      expect(moved.length, pack.lengthSync());
+      pack.writeAsBytesSync(moved);
+      pack.setLastModifiedSync(mtime);
+      final (t2, _) = await storage.loadMerged(_asset(bytes), ['na'], playground: true, cacheId: 'playground');
+      expect(t2.lats[k], 40.7, reason: 'restored from the derived file, not parsed');
+      later(pack.path);
+      final (t3, _) = await storage.loadMerged(_asset(bytes), ['na'], playground: true, cacheId: 'playground');
+      expect(t3.lats[k], 40.8, reason: 'a new modification time: parsed again');
+    });
+
+    test('derived files live in the cache directory; open() deletes temp files a killed write left', () async {
+      await storage.loadMerged(_asset(bytes), const [], playground: true, cacheId: 'playground');
+      expect(derived('playground').existsSync(), isTrue);
+      expect(Directory('${tmp.path}/refs/derived').existsSync(), isFalse, reason: 'not with the data (backed up)');
+      final leftovers = [
+        File('${tmp.path}/refs-derived/playground.qtbl.123.part'),
+        File('${tmp.path}/refs/bundled/playground.qcel.456.part'),
+        File('${tmp.path}/refs/sota.tsv.part'),
+      ];
+      for (final f in leftovers) {
+        f.parent.createSync(recursive: true);
+        f.writeAsBytesSync([1, 2, 3]);
+      }
+      final keep = File('${tmp.path}/refs-derived/playground.qtbl');
+      storage = (await RefStorage.open())!;
+      for (final f in leftovers) {
+        expect(f.existsSync(), isFalse, reason: f.path);
+      }
+      expect(keep.existsSync(), isTrue);
     });
 
     test('a damaged file is ignored and rewritten (same table)', () async {
@@ -243,17 +296,9 @@ void main() {
         expect(r, r1);
         expect(derived('playground').readAsBytesSync(), good);
       }
-      expect(Directory('${tmp.path}/refs/derived').listSync().map((f) => f.uri.pathSegments.last), ['playground.qtbl'],
+      expect(Directory('${tmp.path}/refs-derived').listSync().map((f) => f.uri.pathSegments.last), ['playground.qtbl'],
           reason: 'no .part files left');
     });
-
-    // An update rewrites its file later than the derived file was keyed: its
-    // modification time moves on. This host keeps file times to the second
-    // (the phone to the nanosecond), so the tests move it on explicitly.
-    void later(String path) {
-      final f = File(path);
-      f.setLastModifiedSync(f.lastModifiedSync().add(const Duration(seconds: 5)));
-    }
 
     test('never stale: new data stamp, a pack installed / updated / removed', () async {
       final other = Uint8List.fromList(utf8.encode(_text([_warsaw, _warsawPriv])));
@@ -314,6 +359,10 @@ void main() {
       later('${tmp.path}/refs/sota.tsv'); // past the previous update's moved time
       final t4 = await storage.load('sota');
       expect(t4.lats[0], 49.08, reason: 'same length, new content: parsed again');
+      // The bundled list's derived file is dropped once the download is used.
+      derived('sota').writeAsBytesSync([1]);
+      await storage.load('sota');
+      expect(derived('sota').existsSync(), isFalse);
       await storage.delete('sota');
       expect(derived('dl-sota').existsSync(), isFalse);
     });

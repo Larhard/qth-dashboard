@@ -117,6 +117,12 @@ class PoiService {
   PoiCategory? cycle() {
     final next = nextActive(active, _current);
     if (next == null) return null;
+    // Onto the second row's category: the rows swap (the second shows what
+    // the first just left, not some other category).
+    if (next == secondOrNull) {
+      _second = currentOrNull;
+      if (_second case final s?) _store.write(_secondKey, s.id);
+    }
     _current = next;
     _store.write(_currentKey, next.id);
     _shown(next);
@@ -153,13 +159,15 @@ class PoiService {
 
   /// The second row's category: null when the row is off or no other category
   /// is active. Snaps to the first candidate when the saved one is not.
-  PoiCategory? get secondOrNull {
-    if (!_secondOn) return null;
-    final cur = currentOrNull;
-    final a = [for (final c in active) if (c != cur) c];
+  PoiCategory? get secondOrNull => _secondOn ? secondOf(active, currentOrNull, _second) : null;
+
+  /// Pure rule of [secondOrNull] (unit-tested): [saved] when it is active and
+  /// not the first row's [current], else the first such category; null when
+  /// there is none.
+  static PoiCategory? secondOf(List<PoiCategory> active, PoiCategory? current, PoiCategory? saved) {
+    final a = [for (final c in active) if (c != current) c];
     if (a.isEmpty) return null;
-    final s = _second;
-    return s != null && a.contains(s) ? s : a.first;
+    return saved != null && a.contains(saved) ? saved : a.first;
   }
 
   /// Long-press on the second row: its next category (never the first row's).

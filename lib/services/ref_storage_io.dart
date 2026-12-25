@@ -19,17 +19,44 @@ export 'bundled_asset.dart';
 
 /// Directory holding downloaded `<id>.tsv` files, POI packs (`packs/`) and
 /// the extracted cell-sorted copies of bundled tables (`bundled/<id>.qcel`,
-/// see `refdata/cell_file.dart`).
+/// see `refdata/cell_file.dart`). The parsed tables kept between starts
+/// ([derived_file.dart]) live in the app's CACHE directory (`refs-derived/`):
+/// rebuilt on any miss, so Android may clear them, and auto-backup leaves
+/// them out.
 class RefStorage {
   final String _path;
-  RefStorage._(this._path);
+  final String _derivedDir;
+  RefStorage._(this._path, this._derivedDir);
 
   /// The storage, or null if the platform has none (never null on Android).
+  /// Temp files a killed write left behind are deleted first (no load runs
+  /// yet, so none of them is being written).
   static Future<RefStorage?> open() async {
     try {
-      return RefStorage._('${(await getApplicationSupportDirectory()).path}/refs');
+      final path = '${(await getApplicationSupportDirectory()).path}/refs';
+      String cache;
+      try {
+        cache = (await getApplicationCacheDirectory()).path;
+      } catch (_) {
+        cache = '$path/..'; // no cache directory: next to the data
+      }
+      final s = RefStorage._(path, '$cache/refs-derived');
+      await s._deleteLeftovers();
+      return s;
     } catch (_) {
       return null;
+    }
+  }
+
+  Future<void> _deleteLeftovers() async {
+    for (final dir in [_derivedDir, '$_path/bundled', '$_path/packs', _path]) {
+      try {
+        final d = Directory(dir);
+        if (!await d.exists()) continue;
+        await for (final f in d.list(followLinks: false)) {
+          if (f is File && f.path.endsWith('.part')) await f.delete();
+        }
+      } catch (_) {}
     }
   }
 
@@ -37,7 +64,18 @@ class RefStorage {
   /// of a 14 MB String between isolates).
   /// What was derived from the file is kept in `derived/<id>.qtbl`
   /// ([_derivedPath]) and restored next time while the file is unchanged.
-  Future<RefTable> load(String id) => compute(_tableFromFile, ('$_path/$id.tsv', _derivedPath('dl-$id')));
+  /// The bundled list's derived file is dropped then (no longer used).
+  Future<RefTable> load(String id) {
+    _deleteQuietly(_derivedPath(id));
+    return compute(_tableFromFile, ('$_path/$id.tsv', _derivedPath('dl-$id')));
+  }
+
+  static void _deleteQuietly(String path) {
+    try {
+      final f = File(path);
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {}
+  }
 
   /// Writes [text] as `<id>.tsv` atomically (temp file + rename).
   Future<void> write(String id, String text) async {
@@ -67,7 +105,7 @@ class RefStorage {
   /// Derived file of a loaded table ([readDerivedFile]): its binary index
   /// (and restricted playground rows), restored on the next load instead of
   /// parsing the list again (SOTA ~0.6 s, playgrounds ~2.3 s on an emulator).
-  String _derivedPath(String name) => '$_path/derived/$name.qtbl';
+  String _derivedPath(String name) => '$_derivedDir/$name.qtbl';
   String _packCellPath(String packId) => '$_path/packs/${packFileStem(packId)}.qcel';
 
   /// Whether the extracted copy of bundled table [id] exists and was built
@@ -276,15 +314,18 @@ String _packStamp(FileStat st) => 'pack:${st.size}:${st.modified.microsecondsSin
 /// what is parsed is stored there.
 (RefTable, Int32List?) _mergedTable((_BundledSrc?, List<String>, bool, String?) a) {
   final (src, packPaths, playground, derived) = a;
-  final bytes = _readMerged(src == null ? null : _bundledData(src), packPaths);
-  final key = derived == null
+  // The sources' stats BEFORE reading them: a pack replaced meanwhile only
+  // makes the stored key older than the data (a miss next time), never newer.
+  final sources = derived == null
       ? null
-      : _derivedKey([
+      : [
           if (src != null) 'b:${src.stamp}',
           for (final p in packPaths)
             if (File(p).statSync() case final st when st.type == FileSystemEntityType.file)
               '${p.substring(p.lastIndexOf('/') + 1)}=${_packStamp(st)}',
-        ], bytes.length, playground);
+        ];
+  final bytes = _readMerged(src == null ? null : _bundledData(src), packPaths);
+  final key = sources == null ? null : _derivedKey(sources, bytes.length, playground);
   return _restoreOrParse(bytes, derived, key, playground);
 }
 

@@ -38,11 +38,12 @@ class ReferenceSection extends StatelessWidget {
   /// The second dashboard POI row (Settings → Dashboard): its own colours
   /// ([DashboardVm.poi2Color]), a square marker glyph, the category tag, and
   /// long-press cycles the second row ([DashboardActions.cycleSecondPoi]).
-  /// Drawn as the one-line [CityVariant.compact] row scaled by [compactScale].
+  /// Drawn as [CityVariant.second] (or the one-line [CityVariant.compact]
+  /// row while anchoring).
   final bool secondary;
 
-  /// Size factor of the one-line [CityVariant.compact] row (1 = the anchoring
-  /// row); the second POI row is drawn larger when there is room.
+  /// Size factor of [CityVariant.compact] (1 = the anchoring row) and
+  /// [CityVariant.second] (1 = portrait).
   final double compactScale;
 
   const ReferenceSection({
@@ -66,7 +67,11 @@ class ReferenceSection extends StatelessWidget {
     Widget arrow(double heading) => RelBearingArrow(
         bearingDeg: hit.bearingDeg, heading: heading, color: _color, size: size, dayMode: vm.dayMode);
     final l = headingListenable;
-    return l == null ? arrow(vm.heading) : ValueListenableBuilder<double>(valueListenable: l, builder: (_, h, __) => arrow(h));
+    // Its own layer: a compass tick repaints the arrow, not the row's text.
+    return RepaintBoundary(
+        child: l == null
+            ? arrow(vm.heading)
+            : ValueListenableBuilder<double>(valueListenable: l, builder: (_, h, __) => arrow(h)));
   }
 
   /// The in-zone badge, at most [maxWidth] wide; nothing when not in a zone.
@@ -96,6 +101,7 @@ class ReferenceSection extends StatelessWidget {
             CityVariant.portrait => _portrait(),
             CityVariant.landscape => _landscape(),
             CityVariant.compact => _compact(),
+            CityVariant.second => _second(),
           },
           onTap: () => actions.showPoiDetails(hit),
           variant: variant,
@@ -247,6 +253,48 @@ class ReferenceSection extends StatelessWidget {
                 fontWeight: secondary ? FontWeight.w700 : null,
                 fontFeatures: const [FontFeature.tabularFigures()])),
         _info(14 * k),
+      ]),
+    );
+  }
+
+  // The second POI row (not anchoring): two lines beside the arrow — marker
+  // glyph, tag, the name across the row's width and ⓘ; then bearing and the
+  // distance — so the name never starves on a narrow phone.
+  Widget _second() {
+    final k = compactScale;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: 2 * k),
+      child: Row(children: [
+        _arrow(40 * k),
+        SizedBox(width: 10 * k),
+        Expanded(
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+            Row(children: [
+              MarkerGlyph(MarkerShape.square, color: _color, size: 11 * k),
+              SizedBox(width: 5 * k),
+              PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 9 * k),
+              SizedBox(width: 6 * k),
+              Expanded(
+                child: Text(hit.label,
+                    key: const ValueKey('poi2Name'),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 16 * k, fontWeight: FontWeight.w700, color: _color)),
+              ),
+              _info(16 * k),
+            ]),
+            Row(children: [
+              Text('${hit.bearingDeg.round()}°',
+                  style: TextStyle(fontSize: 15 * k, color: _subColor,
+                      fontFeatures: const [FontFeature.tabularFigures()])),
+              SizedBox(width: 12 * k),
+              Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
+                  key: const ValueKey('poi2Distance'),
+                  style: TextStyle(fontSize: 19 * k, color: _color, fontWeight: FontWeight.w800,
+                      fontFeatures: const [FontFeature.tabularFigures()])),
+            ]),
+          ]),
+        ),
       ]),
     );
   }

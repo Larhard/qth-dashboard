@@ -108,9 +108,11 @@ String maidenhead4(double lat, double lon) => maidenhead(lat, lon).substring(0, 
 String maidenhead6(double lat, double lon) => maidenhead(lat, lon).substring(0, 6);
 
 /// Calculates 8-character Maidenhead/IARU locator (e.g. JO62mm80).
+/// Longitude is wrapped into [−180, 180) and latitude kept below 90, so the
+/// antimeridian and the north pole give the last square, not a letter past R.
 String maidenhead(double lat, double lon) {
-  final normLon = lon + 180.0;
-  final normLat = lat + 90.0;
+  final normLon = ((lon + 180.0) % 360.0 + 360.0) % 360.0;
+  final normLat = lat.clamp(-90.0, 89.9999999999) + 90.0;
 
   final fLon = (normLon / 20).floor();
   final fLat = (normLat / 10).floor();

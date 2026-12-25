@@ -339,13 +339,9 @@ class _HomeScreenState extends State<HomeScreen>
       _nearestPoi?.category ?? _fallbackCategory.get(() => PoiService.instance.current);
   Color get _poiColor => _pal.poi(_poiCategory);
   Color get _poiSubColor => _pal.poiSub(_poiCategory);
-  // The second row: its category's hue by day; at night the dimmer red, so the
-  // two rows stay apart (the ring tells them apart by shape: circle / square).
-  Color get _poi2Color {
-    final c = _secondPoi?.category;
-    if (c == null) return _poiSubColor;
-    return _dayMode ? _pal.poi(c) : _pal.poiSub(c);
-  }
+  // The second row: its category's colours, as the first row's (at night the
+  // same reds — the rows differ by shape: circle / square, on the ring too).
+  Color get _poi2Color => _pal.poi(_secondPoi?.category ?? _poiCategory);
   Color get _poi2SubColor => _pal.poiSub(_secondPoi?.category ?? _poiCategory);
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -1739,7 +1735,7 @@ class _HomeScreenState extends State<HomeScreen>
                 _poiSection(vm, anchoring ? CityVariant.compact : CityVariant.portrait, emphasis: driving),
               if (_secondPoi != null) ...[
                 if (!anchoring) const SizedBox(height: 6),
-                _secondPoiSection(vm, anchoring ? 1 : (driving ? 1.7 : 1.5)),
+                _secondPoiSection(vm, anchoring ? CityVariant.compact : CityVariant.second, driving ? 1.15 : 1),
               ],
               if (anchoring) ...[
                 NavWaypointCompact(vm: vm, actions: _actions),
@@ -1832,7 +1828,8 @@ class _HomeScreenState extends State<HomeScreen>
                       ],
                       if (_secondPoi != null) ...[
                         if (!anchoring) const SizedBox(height: 4),
-                        _secondPoiSection(vm, anchoring ? 1 : (driving ? 1.4 : 1.25)),
+                        _secondPoiSection(vm, anchoring ? CityVariant.compact : CityVariant.second,
+                            anchoring ? 1 : (driving ? 0.95 : 0.85)),
                         _dividerCompact(),
                       ],
                       if (!anchoring)
@@ -1956,20 +1953,23 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  // The second POI row: the one-line row, scaled by [scale]. Memoised like
-  // [_poiSection] (the arrow follows [_headingNotifier] on its own).
-  Widget _secondPoiSection(DashboardVm vm, double scale) {
+  // The second POI row: [CityVariant.second] (two lines) sized by [scale], or
+  // the one-line [CityVariant.compact] row while anchoring. Memoised on what
+  // it shows — not the position (no rule chips here): it rebuilds when the
+  // throttled nearest lookup gives a new hit; the arrow follows
+  // [_headingNotifier] on its own.
+  Widget _secondPoiSection(DashboardVm vm, CityVariant variant, double scale) {
     final hit = _secondPoi!;
     return _poi2Memo.get(
-      [hit, scale, vm.dayMode, vm.speedUnit, vm.poi2Color, vm.poi2SubColor, vm.position],
+      [hit, variant, scale, vm.dayMode, vm.speedUnit, vm.poi2Color, vm.poi2SubColor],
       () => RepaintBoundary(
         key: const ValueKey('dashSecondPoi'),
         child: hit.isRef
             ? ReferenceSection(
-                hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact,
+                hit: hit, vm: vm, actions: _actions, variant: variant,
                 secondary: true, compactScale: scale, headingListenable: _headingNotifier)
             : CitySection(
-                hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact,
+                hit: hit, vm: vm, actions: _actions, variant: variant,
                 secondary: true, compactScale: scale, headingListenable: _headingNotifier),
       ),
     );
