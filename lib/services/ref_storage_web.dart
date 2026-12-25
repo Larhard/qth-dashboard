@@ -23,7 +23,8 @@ class RefStorage {
   Future<void> delete(String id) async {}
 
   Future<bool> hasBundledCopy(String id, String stamp) async => false;
-  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds, {bool playground = false}) =>
+  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds,
+          {bool playground = false, String? cacheId}) =>
       throw UnsupportedError('no POI packs on web');
   Future<List<PlaygroundNearHit>> scanPlaygroundsNear(
           BundledAsset? bundled, List<String> packIds, double lat, double lon, double radiusM) =>

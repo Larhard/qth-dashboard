@@ -517,6 +517,21 @@ void rememberRestrictedPlaygroundRows(RefTable table, Int32List rows) => _restri
 /// computed by the old rule are not reused for the same file.
 const restrictedRowsCacheFormat = 1;
 
+/// Restricted rows stored as raw Int32 bytes (web table cache, phone derived
+/// files): ascending and < [length], else null.
+Int32List? decodeRestrictedRows(Uint8List bin, int length) {
+  if (bin.lengthInBytes % 4 != 0) return null;
+  final rows = bin.offsetInBytes % 4 == 0
+      ? bin.buffer.asInt32List(bin.offsetInBytes, bin.lengthInBytes ~/ 4)
+      : Int32List.sublistView(Uint8List.fromList(bin));
+  var prev = -1;
+  for (final r in rows) {
+    if (r <= prev || r >= length) return null;
+    prev = r;
+  }
+  return rows;
+}
+
 /// A playground table and its restricted rows, built together (one isolate).
 typedef PlaygroundTableData = ({RefTable table, Int32List restricted});
 

@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/refdata/playgrounds.dart';
 import 'package:qth_dashboard/refdata/poi_pack.dart';
+import 'package:qth_dashboard/refdata/ref_table.dart';
 import 'package:qth_dashboard/services/ref_storage_io.dart';
 
 const _warsaw = Playground(type: OsmType.node, osmId: 1, lat: 52.2, lon: 21.0);
@@ -198,6 +199,123 @@ void main() {
           ['w3', 'w4']);
       await storage.deletePack('na');
       expect(packDir(), isEmpty);
+    });
+  });
+
+  group('derived files (parsed tables kept between starts)', () {
+    final many = [
+      for (var i = 0; i < 300; i++)
+        Playground(
+            type: OsmType.node,
+            osmId: 500 + i,
+            lat: -50 + (i * 41 % 1000) / 10,
+            lon: -170 + (i * 59 % 3400) / 10,
+            flags: PlaygroundFlags(restricted: i % 5 == 0)),
+    ];
+    final bytes = Uint8List.fromList(utf8.encode(_text(many)));
+    File derived(String name) => File('${tmp.path}/refs/derived/$name.qtbl');
+    List<String> refs(RefTable t) => [for (var i = 0; i < t.length; i++) t.row(i).ref];
+
+    test('a load stores the table; the next one restores the same table and restricted rows', () async {
+      final (t1, r1) = await storage.loadMerged(_asset(bytes), const [], playground: true, cacheId: 'playground');
+      expect(derived('playground').existsSync(), isTrue);
+      final stored = derived('playground').readAsBytesSync();
+      final (t2, r2) = await storage.loadMerged(_asset(bytes), const [], playground: true, cacheId: 'playground');
+      expect(refs(t2), refs(t1));
+      expect(t2.lats, t1.lats);
+      expect(t2.lons, t1.lons);
+      expect(t2.header?.count, t1.header?.count);
+      expect(r2, r1);
+      expect(t2.nearestK(10, 10, 5).map((h) => h.index), t1.nearestK(10, 10, 5).map((h) => h.index));
+      expect(derived('playground').readAsBytesSync(), stored, reason: 'a restore rewrites nothing');
+      // Without a cache id nothing is read or written.
+      final (t3, _) = await storage.loadMerged(_asset(bytes), const [], cacheId: null);
+      expect(t3.length, many.length);
+    });
+
+    test('a damaged file is ignored and rewritten (same table)', () async {
+      final (t1, r1) = await storage.loadMerged(_asset(bytes), const [], playground: true, cacheId: 'playground');
+      final good = derived('playground').readAsBytesSync();
+      for (final bad in [good.sublist(0, good.length ~/ 2), Uint8List.fromList(utf8.encode('junk')), Uint8List(0)]) {
+        derived('playground').writeAsBytesSync(bad);
+        final (t, r) = await storage.loadMerged(_asset(bytes), const [], playground: true, cacheId: 'playground');
+        expect(refs(t), refs(t1));
+        expect(r, r1);
+        expect(derived('playground').readAsBytesSync(), good);
+      }
+      expect(Directory('${tmp.path}/refs/derived').listSync().map((f) => f.uri.pathSegments.last), ['playground.qtbl'],
+          reason: 'no .part files left');
+    });
+
+    // An update rewrites its file later than the derived file was keyed: its
+    // modification time moves on. This host keeps file times to the second
+    // (the phone to the nanosecond), so the tests move it on explicitly.
+    void later(String path) {
+      final f = File(path);
+      f.setLastModifiedSync(f.lastModifiedSync().add(const Duration(seconds: 5)));
+    }
+
+    test('never stale: new data stamp, a pack installed / updated / removed', () async {
+      final other = Uint8List.fromList(utf8.encode(_text([_warsaw, _warsawPriv])));
+      await storage.loadMerged(_asset(bytes), const [], playground: true, cacheId: 'playground');
+      // Same file name, new data (app / data update → new stamp).
+      final (t1, r1) =
+          await storage.loadMerged(_asset(other, stamp: 'v2'), const [], playground: true, cacheId: 'playground');
+      expect(refs(t1), ['n1', 'n2']);
+      expect(r1, [1]);
+      await storage.installPack('playground', 'na', src('a.tsv', utf8.encode(_text([_ny]))).path);
+      final (t2, _) =
+          await storage.loadMerged(_asset(other, stamp: 'v2'), ['na'], playground: true, cacheId: 'playground');
+      expect(refs(t2), ['n1', 'n2', 'w3']);
+      await storage.installPack('playground', 'na', src('b.tsv', utf8.encode(_text([_ny, _ny2]))).path);
+      later('${tmp.path}/refs/packs/na.tsv');
+      final (t3, _) =
+          await storage.loadMerged(_asset(other, stamp: 'v2'), ['na'], playground: true, cacheId: 'playground');
+      expect(refs(t3), ['n1', 'n2', 'w3', 'w4']);
+      await storage.deletePack('na');
+      final (t4, _) =
+          await storage.loadMerged(_asset(other, stamp: 'v2'), ['na'], playground: true, cacheId: 'playground');
+      expect(refs(t4), ['n1', 'n2']);
+      // Same length, other content: only the key can tell them apart.
+      const moved = Playground(type: OsmType.node, osmId: 1, lat: 52.3, lon: 21.0);
+      final same = Uint8List.fromList(utf8.encode(_text([moved, _warsawPriv])));
+      expect(same.length, other.length);
+      final (t5, _) =
+          await storage.loadMerged(_asset(same, stamp: 'v3'), const [], playground: true, cacheId: 'playground');
+      expect(t5.lats[0], 52.3, reason: 'new stamp, same length: parsed again');
+      const nyMoved = Playground(type: OsmType.way, osmId: 3, lat: 40.8, lon: -74.0);
+      await storage.installPack('playground', 'na', src('c.tsv', utf8.encode(_text([_ny]))).path);
+      final (t6, _) =
+          await storage.loadMerged(_asset(same, stamp: 'v3'), ['na'], playground: true, cacheId: 'playground');
+      expect(t6.lats[2], 40.7);
+      await storage.installPack('playground', 'na', src('d.tsv', utf8.encode(_text([nyMoved]))).path);
+      later('${tmp.path}/refs/packs/na.tsv');
+      final (t7, _) =
+          await storage.loadMerged(_asset(same, stamp: 'v3'), ['na'], playground: true, cacheId: 'playground');
+      expect(t7.lats[2], 40.8, reason: 'updated pack of the same length: parsed again');
+    });
+
+    test('downloaded lists: restored while unchanged, re-parsed after an update, removed with the list', () async {
+      final sota = '#qth-ref\tsota\t2026-12-20\t2\nSP/BZ-001\tTarnica\t49.07\t22.72\t10\n'
+          'SP/BZ-002\tHalicz\t49.06\t22.76\t10\n';
+      await storage.write('sota', sota);
+      final t1 = await storage.load('sota');
+      expect(t1.length, 2);
+      expect(derived('dl-sota').existsSync(), isTrue);
+      final t2 = await storage.load('sota');
+      expect(refs(t2), refs(t1));
+      final three = '${sota}SP/BZ-003\tRozsypaniec\t49.06\t22.75\t8\n';
+      await storage.write('sota', three);
+      later('${tmp.path}/refs/sota.tsv');
+      final t3 = await storage.load('sota');
+      expect(t3.length, 3, reason: 'an updated download is parsed again, not restored');
+      await storage.write('sota', three.replaceFirst('49.07', '49.08'));
+      later('${tmp.path}/refs/sota.tsv');
+      later('${tmp.path}/refs/sota.tsv'); // past the previous update's moved time
+      final t4 = await storage.load('sota');
+      expect(t4.lats[0], 49.08, reason: 'same length, new content: parsed again');
+      await storage.delete('sota');
+      expect(derived('dl-sota').existsSync(), isFalse);
     });
   });
 }

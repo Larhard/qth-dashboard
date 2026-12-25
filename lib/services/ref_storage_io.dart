@@ -13,6 +13,7 @@ import '../refdata/playgrounds.dart';
 import '../refdata/poi_pack.dart';
 import '../refdata/ref_table.dart';
 import 'bundled_asset.dart';
+import 'derived_file.dart';
 
 export 'bundled_asset.dart';
 
@@ -34,7 +35,9 @@ class RefStorage {
 
   /// Reads and indexes a downloaded file in ONE background isolate (no copy
   /// of a 14 MB String between isolates).
-  Future<RefTable> load(String id) => compute(_tableFromFile, '$_path/$id.tsv');
+  /// What was derived from the file is kept in `derived/<id>.qtbl`
+  /// ([_derivedPath]) and restored next time while the file is unchanged.
+  Future<RefTable> load(String id) => compute(_tableFromFile, ('$_path/$id.tsv', _derivedPath('dl-$id')));
 
   /// Writes [text] as `<id>.tsv` atomically (temp file + rename).
   Future<void> write(String id, String text) async {
@@ -45,12 +48,14 @@ class RefStorage {
     await tmp.rename('$_path/$id.tsv'); // atomic swap
   }
 
-  /// Deletes `<id>.tsv` if present (errors ignored).
+  /// Deletes `<id>.tsv` and its derived file if present (errors ignored).
   Future<void> delete(String id) async {
-    try {
-      final f = File('$_path/$id.tsv');
-      if (await f.exists()) await f.delete();
-    } catch (_) {}
+    for (final p in ['$_path/$id.tsv', _derivedPath('dl-$id')]) {
+      try {
+        final f = File(p);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
   }
 
   // ── POI packs (<app-support>/refs/packs/<id>.tsv) ─────────────────────────
@@ -58,6 +63,11 @@ class RefStorage {
   String _packPath(String packId) => '$_path/packs/${packFileStem(packId)}.tsv';
 
   String _copyPath(String id) => '$_path/bundled/$id.qcel';
+
+  /// Derived file of a loaded table ([readDerivedFile]): its binary index
+  /// (and restricted playground rows), restored on the next load instead of
+  /// parsing the list again (SOTA ~0.6 s, playgrounds ~2.3 s on an emulator).
+  String _derivedPath(String name) => '$_path/derived/$name.qtbl';
   String _packCellPath(String packId) => '$_path/packs/${packFileStem(packId)}.qcel';
 
   /// Whether the extracted copy of bundled table [id] exists and was built
@@ -88,13 +98,17 @@ class RefStorage {
   /// the copy written by the worker. Missing pack files are skipped. With
   /// [playground], the restricted rows are computed in the same isolate (see
   /// `restrictedPlaygroundRows`).
-  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds, {bool playground = false}) =>
+  /// With [cacheId], what was derived from the merged data is kept in a
+  /// file and restored on the next load while the sources are unchanged.
+  Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds,
+          {bool playground = false, String? cacheId}) =>
       _withBundled(
           bundled,
           (src) => compute(_mergedTable, (
                 src,
                 [for (final id in packIds) _packPath(id)],
                 playground,
+                cacheId == null ? null : _derivedPath(cacheId),
               )));
 
   /// Playgrounds within [radiusM] of a point from the bundled table and the
@@ -257,12 +271,60 @@ List<Uint8List> _nearChunks(String path, String stamp, Uint8List Function() sour
 String _packStamp(FileStat st) => 'pack:${st.size}:${st.modified.microsecondsSinceEpoch}';
 
 /// Isolate entry: bundled table + pack files → one table (+ restricted rows
-/// for playgrounds).
-(RefTable, Int32List?) _mergedTable((_BundledSrc?, List<String>, bool) a) {
-  final bytes = _readMerged(a.$1 == null ? null : _bundledData(a.$1!), a.$2);
-  if (!a.$3) return (RefTable.fromBytes(bytes), null);
-  final d = playgroundTableFromBytes(bytes);
-  return (d.table, d.restricted);
+/// for playgrounds). With a derived-file path, the index (and rows) stored
+/// there for exactly these sources is restored instead of parsing; else
+/// what is parsed is stored there.
+(RefTable, Int32List?) _mergedTable((_BundledSrc?, List<String>, bool, String?) a) {
+  final (src, packPaths, playground, derived) = a;
+  final bytes = _readMerged(src == null ? null : _bundledData(src), packPaths);
+  final key = derived == null
+      ? null
+      : _derivedKey([
+          if (src != null) 'b:${src.stamp}',
+          for (final p in packPaths)
+            if (File(p).statSync() case final st when st.type == FileSystemEntityType.file)
+              '${p.substring(p.lastIndexOf('/') + 1)}=${_packStamp(st)}',
+        ], bytes.length, playground);
+  return _restoreOrParse(bytes, derived, key, playground);
+}
+
+/// Key of a derived file: the formats it depends on, the sources it was
+/// built from — the bundled data's version stamp (its copy is rebuilt when
+/// that changes), each pack file's size and modification time (a pack is
+/// renamed into place when installed or updated, so both change) — and the
+/// merged length. A source added, updated or removed is a miss. Not a hash
+/// of the data: hashing the ~1 M playground rows cost ~0.9 s per start on
+/// the phone, more than restoring saves.
+String _derivedKey(List<String> sources, int length, bool playground) =>
+    't${RefTable.binaryFormatVersion}${playground ? '|r$restrictedRowsCacheFormat' : ''}|$length|'
+    '${sources.join('|')}';
+
+/// [bytes]' table (+ restricted rows with [playground]): from the derived
+/// file at [path] when it holds [key], else parsed — and then stored there.
+(RefTable, Int32List?) _restoreOrParse(Uint8List bytes, String? path, String? key, bool playground) {
+  if (path != null && key != null) {
+    final s = readDerivedFile(path, key);
+    if (s != null && s.length == (playground ? 2 : 1)) {
+      final t = RefTable.fromBinary(s[0], bytes);
+      final r = t == null || !playground ? null : decodeRestrictedRows(s[1], t.length);
+      if (t != null && !t.isEmpty && (!playground || r != null)) return (t, r);
+    }
+  }
+  final RefTable table;
+  Int32List? restricted;
+  if (playground) {
+    final d = playgroundTableFromBytes(bytes);
+    (table, restricted) = (d.table, d.restricted);
+  } else {
+    table = RefTable.fromBytes(bytes);
+  }
+  if (path != null && key != null && !table.isEmpty) {
+    writeDerivedFile(path, key, [
+      table.binaryParts(),
+      if (restricted != null) [Uint8List.sublistView(restricted)],
+    ]);
+  }
+  return (table, restricted);
 }
 
 /// [bundled] and the existing [packPaths] in one buffer, as [concatRefFiles]
@@ -335,5 +397,12 @@ List<PlaygroundNearHit> _scanNear((_BundledSrc?, List<(String, String)>, double,
   return (h.categoryId, h.date.toIso8601String().substring(0, 10), h.count, PoiPackMeta.of(bytes)?.version ?? 0);
 }
 
-/// Isolate entry: read a downloaded reference file and index it.
-RefTable _tableFromFile(String path) => RefTable.fromBytes(File(path).readAsBytesSync());
+/// Isolate entry: read a downloaded reference file and index it (restored
+/// from / stored to the derived file at the second path).
+RefTable _tableFromFile((String, String) a) {
+  final (path, derived) = a;
+  final f = File(path);
+  final st = f.statSync(); // before reading: a later rewrite only makes it a miss
+  final bytes = f.readAsBytesSync();
+  return _restoreOrParse(bytes, derived, _derivedKey(['dl=${_packStamp(st)}'], bytes.length, false), false).$1;
+}

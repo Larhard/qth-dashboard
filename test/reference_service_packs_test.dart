@@ -36,7 +36,7 @@ class _FakeStorage implements RefStorage {
   /// storage does from its extracted copy.
   @override
   Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds,
-      {bool playground = false}) async {
+      {bool playground = false, String? cacheId}) async {
     final bytes = bundled == null ? null : await bundled.bytes();
     if (packIds.isEmpty && bytes != null) {
       // In a background isolate, as the real storage does (timing matters

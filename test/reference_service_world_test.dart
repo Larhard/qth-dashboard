@@ -27,7 +27,7 @@ class _FakeStorage implements RefStorage {
 
   @override
   Future<(RefTable, Int32List?)> loadMerged(BundledAsset? bundled, List<String> packIds,
-      {bool playground = false}) async {
+      {bool playground = false, String? cacheId}) async {
     if (packIds.isNotEmpty) mergedWith.add(packIds); // bundled-only loads come here too
     final bytes = bundled == null ? null : await bundled.bytes();
     return (RefTable.fromBytes(concatRefFiles([if (bytes != null) bytes])), null);

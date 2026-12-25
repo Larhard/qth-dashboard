@@ -237,7 +237,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
       if (usePacks) {
         (table, restricted) = await _storage!.loadMerged(
             sources.useBundled ? _bundledAsset(c) : null, [for (final p in sources.packs) p.id],
-            playground: playground);
+            playground: playground, cacheId: c.id);
       } else if (which.origin == RefOrigin.downloaded && c.isReference) {
         table = await _storage!.load(c.id);
       } else {
@@ -251,7 +251,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
           // (computed later in one go, it was a ~100 ms task on web).
           if (playground) restricted = await _webRestrictedRows(c, table);
         } else if (_storage != null) {
-          (table, restricted) = await _storage!.loadMerged(_bundledAsset(c), const [], playground: playground);
+          (table, restricted) = await _storage!.loadMerged(_bundledAsset(c), const [], playground: playground, cacheId: c.id);
         } else if (playground) {
           final bytes = await _bundledBytes(c);
           final d = await compute(playgroundTableFromBytes, bytes);
@@ -375,7 +375,7 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
   /// visit for this file, else scanned in slices and stored.
   Future<Int32List> _webRestrictedRows(PoiCategory c, RefTable table) async {
     final bin = _derivedBins[c]?.remove(_Derived.restrictedRows);
-    final stored = bin == null ? null : _decodeRows(bin, table.length);
+    final stored = bin == null ? null : decodeRestrictedRows(bin, table.length);
     if (stored != null) return stored;
     final rows = await scanRestrictedPlaygroundRowsSliced(table);
     final cache = _tableCache, hash = _tableHash[c];
@@ -384,20 +384,6 @@ class ReferenceService implements RefTableLoader, PoiPackRegistry {
         cache.write('${c.id}~${_Derived.restrictedRows.tag}', _derivedKey(c, _Derived.restrictedRows, hash),
             [rows.buffer.asUint8List(rows.offsetInBytes, rows.lengthInBytes)]);
       });
-    }
-    return rows;
-  }
-
-  /// Rows stored by [_webRestrictedRows] (ascending, < [length]), or null.
-  static Int32List? _decodeRows(Uint8List bin, int length) {
-    if (bin.lengthInBytes % 4 != 0) return null;
-    final rows = bin.offsetInBytes % 4 == 0
-        ? bin.buffer.asInt32List(bin.offsetInBytes, bin.lengthInBytes ~/ 4)
-        : Int32List.sublistView(Uint8List.fromList(bin));
-    var prev = -1;
-    for (final r in rows) {
-      if (r <= prev || r >= length) return null;
-      prev = r;
     }
     return rows;
   }
