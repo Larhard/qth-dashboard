@@ -35,7 +35,7 @@ class MapSearchPanel extends StatelessWidget {
 
   static IconData iconOf(SearchKind k) => switch (k) {
         SearchKind.coordinates => Icons.place_outlined,
-        SearchKind.locator => Icons.grid_on,
+        SearchKind.locator || SearchKind.mgrs => Icons.grid_on,
         SearchKind.poi => Icons.circle,
       };
 

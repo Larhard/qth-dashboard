@@ -25,6 +25,7 @@ import '../map/nav_layers.dart';
 import '../map/poi_activation.dart';
 import '../map/poi_source.dart';
 import '../map/qth_map.dart';
+import '../map/search_area_layer.dart';
 import '../map/tile_cache/platform_tile_cache.dart';
 import '../map/tile_cache/tile_cache_backend.dart' show TileCacheAdmin;
 import '../map/tile_cache/tile_cache_settings_tile.dart' show showTileCacheDialog;
@@ -48,6 +49,7 @@ import '../widgets/activation_filter_chip.dart'
 import '../widgets/pinned_zones_ui.dart';
 import '../widgets/bandplan_screen.dart' show openBandplan;
 import '../widgets/keyboard_nav.dart';
+import '../widgets/position_formats.dart';
 import '../widgets/program_guide_screen.dart' show openProgramList;
 import 'planner_activations.dart';
 import 'planner_controller.dart';
@@ -227,6 +229,10 @@ class _PlannerScreenState extends State<PlannerScreen>
   /// address bar keeps its old view (the position never goes into an address
   /// or the history).
   bool _atMyLocation = false;
+
+  /// What a searched locator / MGRS reference / coordinates cover (drawn
+  /// until the search is cleared or another result is shown).
+  GeoArea? _searchArea;
 
   void _onMyLoc() {
     if (mounted) setState(() {});
@@ -682,6 +688,7 @@ class _PlannerScreenState extends State<PlannerScreen>
 
   /// The search was cleared: the address becomes the map's again.
   void _onSearchCleared() {
+    if (_searchArea != null) setState(() => _searchArea = null);
     final nav = widget.nav;
     if (nav == null || nav.location is! SearchLocation) return;
     final v = c.currentView;
@@ -689,8 +696,86 @@ class _PlannerScreenState extends State<PlannerScreen>
   }
 
   void _pickResult(SearchResult r) {
-    _flyTo(r.lat, r.lon, r.zoom);
-    if (r.hit != null) _showPoi(r.hit!);
+    _showResult(r);
+    if (r.hit != null) {
+      _showPoi(r.hit!);
+    } else {
+      _showPosition(r);
+    }
+  }
+
+  /// Moves the map to [r]: a searched area (locator, MGRS, coordinates) is
+  /// drawn and fitted in view ([bottomFree]: room left below it for the
+  /// details sheet); a POI is flown to.
+  void _showResult(SearchResult r, {double bottomFree = 0}) {
+    final area = r.hit == null ? r.area : null;
+    if (area != _searchArea) setState(() => _searchArea = area);
+    if (area == null || area.isPointLike()) {
+      _flyTo(r.lat, r.lon, r.zoom);
+      return;
+    }
+    _atMyLocation = false;
+    try {
+      _map.fitCamera(CameraFit.bounds(
+        bounds: LatLngBounds(LatLng(area.south, area.west), LatLng(area.north, area.east)),
+        padding: EdgeInsets.fromLTRB(60, 60, 60, 60 + bottomFree),
+        maxZoom: 18,
+      ));
+    } catch (_) {}
+  }
+
+  /// A searched position's details: what the text covers and the point in
+  /// every notation (a tap copies), plus "Add as waypoint".
+  void _showPosition(SearchResult r) {
+    double h = 600;
+    try {
+      h = _map.camera.nonRotatedSize.height;
+    } catch (_) {}
+    _showResult(r, bottomFree: h * 0.45); // the area stays above the sheet
+    final p = Palette.of(c.dayMode);
+    showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: p.sheetBg,
+      isScrollControlled: true,
+      useSafeArea: true,
+      constraints: const BoxConstraints(maxWidth: 600),
+      barrierColor: Colors.black26,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
+      builder: (ctx) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(r.title,
+              key: const ValueKey('plannerPositionTitle'),
+              style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: p.textPrimary)),
+          const SizedBox(height: 4),
+          Text(r.subtitle, style: TextStyle(fontSize: 14, color: p.textSecondary)),
+          const SizedBox(height: 12),
+          Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 4, children: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Close', style: TextStyle(color: p.textDim)),
+            ),
+            FilledButton.icon(
+              key: const ValueKey('plannerPositionAdd'),
+              style: FilledButton.styleFrom(
+                backgroundColor: p.nav.withValues(alpha: 0.25),
+                foregroundColor: p.textPrimary,
+                side: BorderSide(color: p.nav),
+              ),
+              onPressed: () {
+                Navigator.pop(ctx);
+                c.addWaypoint(r.lat, r.lon, name: r.kind == SearchKind.coordinates ? '' : r.title);
+                _openPanel();
+              },
+              icon: const Icon(Icons.add_location_alt_outlined, size: 18),
+              label: const Text('Add as waypoint'),
+            ),
+          ]),
+          const SizedBox(height: 4),
+          PositionFormats(lat: r.lat, lon: r.lon, area: r.area, dayMode: c.dayMode),
+        ]),
+      ),
+    );
   }
 
   // ── GPX ───────────────────────────────────────────────────────────────────
@@ -1342,6 +1427,7 @@ class _PlannerScreenState extends State<PlannerScreen>
                   commonArea: _pins.visible ? _pins.common.polygons : const [],
                   pinnedPoints: _pinnedPoints,
                   children: [
+                    if (_searchArea != null) SearchAreaLayer(area: _searchArea!, dayMode: c.dayMode),
                     // Only this layer rebuilds on a new fix.
                     if (_myLoc.isOn) MyLocationLayer(fix: _myLoc.fix, dayMode: c.dayMode),
                   ],
@@ -1384,7 +1470,7 @@ class _PlannerScreenState extends State<PlannerScreen>
               onPick: _pickResult,
               onQuery: _onQuery,
               onCleared: _onSearchCleared,
-              onSelect: (r) => _flyTo(r.lat, r.lon, r.zoom),
+              onSelect: _showResult,
               onSubmitted: _mapFocus.requestFocus),
         ),
         Positioned(

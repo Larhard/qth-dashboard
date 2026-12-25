@@ -11,6 +11,7 @@ import 'package:flutter_map/flutter_map.dart' show MapCamera;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
+import 'package:qth_dashboard/map/search_area_layer.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
 import 'package:qth_dashboard/planner/planner_app.dart';
@@ -224,6 +225,47 @@ void main() {
       expect(find.byType(PlannerPoiDetails), findsOneWidget);
       await press(tester, LogicalKeyboardKey.escape);
       await settle(tester);
+    });
+
+    testWidgets('a locator: its square drawn and fitted, every format to copy, Add as waypoint; '
+        'cleared with the search', (tester) async {
+      await open(tester);
+      await type(tester, '/');
+      tester.testTextInput.enterText('jo90xb');
+      await tester.pump();
+      await enterKey(tester);
+      await settle(tester);
+      final layer = tester.widget<SearchAreaLayer>(find.byType(SearchAreaLayer));
+      final a = layer.area;
+      expect(a.label, 'JO90xb');
+      final vb = camera(tester).visibleBounds;
+      expect(vb.south <= a.south && vb.north >= a.north && vb.west <= a.west && vb.east >= a.east, isTrue,
+          reason: 'the whole subsquare in view');
+      expect(camera(tester).zoom, greaterThan(10), reason: 'fitted to ~6 × 5 km');
+      expect(find.byKey(const ValueKey('plannerPositionTitle')), findsOneWidget);
+      expect(find.textContaining('5′ × 2.5′'), findsWidgets);
+      for (final k in ['Lat, lon', 'Locator', 'Locator (10)', 'MGRS', 'Degrees', 'Deg min', 'Deg min sec']) {
+        expect(find.byKey(ValueKey('positionRow_$k')), findsOneWidget, reason: k);
+      }
+      await tester.tap(find.byKey(const ValueKey('plannerPositionAdd')));
+      await settle(tester);
+      expect(controller.waypoints.single.name, 'JO90xb');
+      expect(controller.waypoints.single.lat, closeTo(a.lat, 1e-9));
+      // Clearing the search removes the area.
+      box(tester).clear();
+      await settle(tester);
+      expect(find.byType(SearchAreaLayer), findsNothing);
+    });
+
+    testWidgets('coarse coordinates: the area of their precision (one result opens at once)', (tester) async {
+      await open(tester);
+      await type(tester, '/');
+      tester.testTextInput.enterText('49.5 N 20.1 E');
+      await tester.pump();
+      await enterKey(tester);
+      await settle(tester);
+      expect(find.byType(SearchAreaLayer), findsOneWidget);
+      expect(tester.widget<SearchAreaLayer>(find.byType(SearchAreaLayer)).area.precision, '±0.05°');
     });
   });
 

@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import '../config/tuning.dart';
 import '../map/activation_zone.dart' show ActivationZoneShape, ZoneSource;
+import '../map/search_area_layer.dart';
 import '../map/basemap_layer.dart' show BasemapStore;
 import '../map/map_projection.dart' show zoomToShowRadius;
 import '../map/map_tiles.dart';
@@ -49,6 +50,7 @@ import '../utils/geo_utils.dart';
 import '../widgets/activation_filter_chip.dart';
 import '../widgets/city_detail_sheet.dart';
 import '../widgets/map_search_panel.dart';
+import '../widgets/position_formats.dart';
 import '../widgets/pinned_zones_ui.dart';
 import '../widgets/ref_detail_sheet.dart';
 import 'offline_maps_screen.dart';
@@ -317,6 +319,8 @@ class _MapScreenState extends State<MapScreen> {
 
   /// Marker of a picked coordinate / locator result (until the next search).
   LatLng? _searchMark;
+  // What a searched locator / MGRS / coordinates cover (drawn; null: a pin).
+  GeoArea? _searchArea;
 
   late final LatLng _initialCenter;
   late final double _initialZoom;
@@ -793,12 +797,13 @@ class _MapScreenState extends State<MapScreen> {
   }
 
   /// Fits the camera to [b] (follow-me off).
-  void _showBounds(({double south, double west, double north, double east}) b) {
+  /// Fits [b] in view; [bottom]: room kept free below it (a sheet).
+  void _showBounds(({double south, double west, double north, double east}) b, {double bottom = 48}) {
     setState(() => _follow = false);
     try {
       _controller.fitCamera(CameraFit.bounds(
         bounds: LatLngBounds(LatLng(b.south, b.west), LatLng(b.north, b.east)),
-        padding: const EdgeInsets.all(48),
+        padding: EdgeInsets.fromLTRB(48, 48, 48, bottom),
         maxZoom: 17,
       ));
     } catch (_) {}
@@ -972,6 +977,7 @@ class _MapScreenState extends State<MapScreen> {
       _searchOpen = true;
       _results = null;
       _searchMark = null;
+      _searchArea = null;
     });
     // The last query stays, selected, so typing replaces it.
     _searchText.selection = TextSelection(baseOffset: 0, extentOffset: _searchText.text.length);
@@ -1048,13 +1054,21 @@ class _MapScreenState extends State<MapScreen> {
   void _pickResult(SearchResult r) {
     _closeSearch();
     final at = LatLng(r.lat, r.lon);
+    final area = r.hit == null ? r.area : null;
+    final drawn = area != null && !area.isPointLike();
     setState(() {
       _follow = false;
-      _searchMark = r.hit == null ? at : null;
+      _searchMark = r.hit == null && !drawn ? at : null;
+      _searchArea = drawn ? area : null;
     });
-    try {
-      _controller.move(at, r.zoom);
-    } catch (_) {}
+    if (drawn) {
+      // The whole area the notation covers, above the details sheet.
+      _showBounds(searchAreaBounds(area), bottom: 48 + MediaQuery.sizeOf(context).height * 0.5);
+    } else {
+      try {
+        _controller.move(at, r.zoom);
+      } catch (_) {}
+    }
     final h = r.hit;
     if (h == null) {
       _onSearchPoint(r);
@@ -1085,14 +1099,12 @@ class _MapScreenState extends State<MapScreen> {
                 style: TextStyle(fontSize: 20, fontWeight: FontWeight.w700, color: _pal.textPrimary)),
             const SizedBox(height: 4),
             Text(r.subtitle, style: TextStyle(fontSize: 14, color: _pal.textSecondary)),
-            Text('${formatLatF(r.lat, widget.coordFormat)}  ${formatLonF(r.lon, widget.coordFormat)}',
-                style: TextStyle(fontSize: 14, color: _pal.textSecondary)),
             if (p != null)
               Text(
                   '${bearing(p.latitude, p.longitude, r.lat, r.lon).round()}°  ·  '
                   '${formatDistanceUnit(haversineKm(p.latitude, p.longitude, r.lat, r.lon), widget.speedUnit)}',
                   style: TextStyle(fontSize: 14, color: _pal.textDim)),
-            const SizedBox(height: 16),
+            const SizedBox(height: 12),
             Wrap(alignment: WrapAlignment.end, spacing: 8, runSpacing: 4, children: [
               TextButton(
                 onPressed: () => Navigator.pop(sheetCtx),
@@ -1113,6 +1125,9 @@ class _MapScreenState extends State<MapScreen> {
                 label: const Text('Navigate here'),
               ),
             ]),
+            const SizedBox(height: 4),
+            // Every notation, a tap copies (the area: what the text covers).
+            PositionFormats(lat: r.lat, lon: r.lon, area: r.area, dayMode: widget.dayMode),
           ]),
         ),
       ),
@@ -1328,6 +1343,7 @@ class _MapScreenState extends State<MapScreen> {
                 commonArea: _pins.visible ? _pins.common.polygons : const [],
                 pinnedPoints: _pinnedPoints,
                 children: [
+                  if (_searchArea != null) SearchAreaLayer(area: _searchArea!, dayMode: widget.dayMode),
                   if (_searchMark != null)
                     MarkerLayer(markers: [
                       Marker(

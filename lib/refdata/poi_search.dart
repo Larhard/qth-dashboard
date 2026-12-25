@@ -21,9 +21,12 @@ import '../models/poi_hit.dart';
 import '../models/poi_user_data.dart';
 import 'playgrounds.dart' show isRestrictedExtra;
 import 'ref_table.dart';
-import '../utils/coordinate_utils.dart' show parseCoordValue, maidenhead;
+import '../utils/coordinate_utils.dart' show maidenhead;
+import '../utils/geo_area.dart';
 
-enum SearchKind { coordinates, locator, poi }
+export '../utils/geo_area.dart' show GeoArea, AreaNotation;
+
+enum SearchKind { coordinates, locator, mgrs, poi }
 
 class SearchResult {
   final SearchKind kind;
@@ -38,6 +41,10 @@ class SearchResult {
   /// Zoom to fly to (locators: depends on precision).
   final double zoom;
 
+  /// What coordinates / a locator / an MGRS reference cover (the precision
+  /// the notation suggests); the maps draw it and fit it in view.
+  final GeoArea? area;
+
   const SearchResult({
     required this.kind,
     required this.title,
@@ -46,6 +53,7 @@ class SearchResult {
     required this.lon,
     this.hit,
     this.zoom = PlannerTuning.flyToZoom,
+    this.area,
   });
 
   @override
@@ -189,26 +197,39 @@ class _Search {
         cities = cities.entries.toList(),
         q = query.trim() {
     if (q.isEmpty) return;
-    final ll = parseLatLon(q);
+    final ll = coordinateArea(q);
     if (ll != null) {
       out.add(SearchResult(
         kind: SearchKind.coordinates,
         title: '${ll.lat.toStringAsFixed(5)}, ${ll.lon.toStringAsFixed(5)}',
-        subtitle: 'Coordinates · ${maidenhead(ll.lat, ll.lon).substring(0, 6)}',
+        subtitle: 'Coordinates ${ll.precision} · ${maidenhead(ll.lat, ll.lon).substring(0, 6)}',
         lat: ll.lat,
         lon: ll.lon,
+        area: ll,
       ));
     }
-    final loc = locatorCenter(q);
+    final loc = locatorArea(q);
     if (loc != null) {
       final len = q.replaceAll(' ', '').length;
       out.add(SearchResult(
         kind: SearchKind.locator,
-        title: q.toUpperCase().replaceAll(' ', ''),
-        subtitle: 'Locator · ${loc.lat.toStringAsFixed(4)}, ${loc.lon.toStringAsFixed(4)}',
+        title: loc.label,
+        subtitle: 'Locator ${loc.precision} · ${loc.lat.toStringAsFixed(4)}, ${loc.lon.toStringAsFixed(4)}',
         lat: loc.lat,
         lon: loc.lon,
-        zoom: switch (len) { 2 => 4, 4 => 8, 6 => 12, _ => 15 },
+        zoom: switch (len) { 2 => 4, 4 => 8, 6 => 12, 8 => 15, _ => 17 },
+        area: loc,
+      ));
+    }
+    final grid = mgrsArea(q);
+    if (grid != null) {
+      out.add(SearchResult(
+        kind: SearchKind.mgrs,
+        title: grid.label,
+        subtitle: 'MGRS ${grid.precision} · ${grid.lat.toStringAsFixed(5)}, ${grid.lon.toStringAsFixed(5)}',
+        lat: grid.lat,
+        lon: grid.lon,
+        area: grid,
       ));
     }
     scans = q.length >= 2;
@@ -611,99 +632,19 @@ final Map<String, String> _fold = {
     for (final r in e.value.runes) String.fromCharCode(r): e.key,
 };
 
-final _dirLetter = RegExp(r'[NSEWnsew]');
-final _coordChars = RegExp('^[0-9NSEWnsew°\'"., ;+-]+\$');
-
 /// Parses "lat, lon" in decimal degrees, DDM or DMS, with N/S/E/W as prefix
 /// or suffix or a leading minus: "50.06, 19.94", "50.06 19.94",
 /// "N50 03.600 E019 56.400", "50°03.6'N 19°56.4'E". Null if not coordinates.
+/// ([coordinateArea] also gives the precision the notation suggests.)
 LatLon? parseLatLon(String input) {
-  final s = input.trim();
-  if (s.isEmpty || !_coordChars.hasMatch(s) || !RegExp(r'\d').hasMatch(s)) return null;
-
-  String a, b;
-  if (s.contains(',') && s.indexOf(',') == s.lastIndexOf(',')) {
-    // One comma = separator ("50.1, 19.9"); decimal commas aren't supported.
-    final i = s.indexOf(',');
-    a = s.substring(0, i);
-    b = s.substring(i + 1);
-  } else if (s.contains(';')) {
-    final i = s.indexOf(';');
-    a = s.substring(0, i);
-    b = s.substring(i + 1);
-  } else if (_dirLetter.hasMatch(s)) {
-    // Split at the hemisphere letters: prefix form "N50 03 E19 56" or suffix
-    // form "50 03 N 19 56 E".
-    final m = _dirLetter.allMatches(s).toList();
-    if (m.length != 2) return null;
-    if (m[0].start == 0) {
-      a = s.substring(0, m[1].start);
-      b = s.substring(m[1].start);
-    } else {
-      a = s.substring(0, m[0].end);
-      b = s.substring(m[0].end);
-    }
-  } else {
-    final parts = s.split(RegExp(r'\s+'));
-    if (parts.length != 2) return null;
-    a = parts[0];
-    b = parts[1];
-  }
-  var lat = _coord(a), lon = _coord(b);
-  if (lat == null || lon == null) return null;
-  // "E19 N50" — swap if the letters say so.
-  final la = a.toUpperCase(), lb = b.toUpperCase();
-  if ((la.contains('E') || la.contains('W')) && (lb.contains('N') || lb.contains('S'))) {
-    final t = lat;
-    lat = lon;
-    lon = t;
-  }
-  if (lat.abs() > 90 || lon.abs() > 180) return null;
-  return (lat: lat, lon: lon);
+  final a = coordinateArea(input);
+  return a == null ? null : (lat: a.lat, lon: a.lon);
 }
 
-double? _coord(String raw) {
-  var s = raw.trim();
-  if (s.isEmpty) return null;
-  // parseCoordValue understands suffix S/W and a leading minus; move a prefix
-  // letter to the end.
-  final first = s[0].toUpperCase();
-  if ('NSEW'.contains(first)) s = '${s.substring(1).trim()} $first';
-  if (s.startsWith('+')) s = s.substring(1);
-  if (!RegExp(r'\d').hasMatch(s)) return null;
-  return parseCoordValue(s);
-}
-
-final _locatorRe = RegExp(r'^[A-Ra-r]{2}([0-9]{2}([A-Xa-x]{2}([0-9]{2})?)?)?$');
-
-/// Centre of a 2/4/6/8-character Maidenhead locator ("JO90", "KO00aa", …),
+/// Centre of a 2/4/6/8/10-character Maidenhead locator ("JO90", "KO00aa", …),
 /// or null. Two-letter fields only match when the input is exactly 2 letters
 /// in upper case (so a name search for "ab" isn't mistaken for a field).
 LatLon? locatorCenter(String input) {
-  final s = input.trim().replaceAll(' ', '');
-  if (!_locatorRe.hasMatch(s)) return null;
-  if (s.length == 2 && s != s.toUpperCase()) return null;
-  final u = s.toUpperCase();
-  var lon = (u.codeUnitAt(0) - 65) * 20.0 - 180;
-  var lat = (u.codeUnitAt(1) - 65) * 10.0 - 90;
-  var w = 20.0, h = 10.0;
-  if (u.length >= 4) {
-    w = 2;
-    h = 1;
-    lon += (u.codeUnitAt(2) - 48) * w;
-    lat += (u.codeUnitAt(3) - 48) * h;
-  }
-  if (u.length >= 6) {
-    w = 2 / 24;
-    h = 1 / 24;
-    lon += (u.codeUnitAt(4) - 65) * w;
-    lat += (u.codeUnitAt(5) - 65) * h;
-  }
-  if (u.length >= 8) {
-    w = w / 10;
-    h = h / 10;
-    lon += (u.codeUnitAt(6) - 48) * w;
-    lat += (u.codeUnitAt(7) - 48) * h;
-  }
-  return (lat: lat + h / 2, lon: lon + w / 2);
+  final a = locatorArea(input);
+  return a == null ? null : (lat: a.lat, lon: a.lon);
 }

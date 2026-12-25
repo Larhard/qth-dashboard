@@ -24,6 +24,8 @@ import 'package:qth_dashboard/refdata/basemap.dart';
 import 'package:qth_dashboard/refdata/playgrounds.dart';
 import 'package:qth_dashboard/refdata/poi_search.dart';
 import 'package:qth_dashboard/refdata/ref_table.dart';
+import 'package:qth_dashboard/map/search_area_layer.dart';
+import 'package:qth_dashboard/utils/geo_area.dart' show locatorArea;
 import 'package:qth_dashboard/screens/map_screen.dart';
 import 'package:qth_dashboard/services/activation_service.dart';
 import 'package:qth_dashboard/services/pinned_zones_service.dart';
@@ -306,15 +308,24 @@ void main() {
     expect(find.text('Nothing found in the categories shown on the map'), findsOneWidget);
   });
 
-  testWidgets('locator → map moved (zoom by precision) + marker; Navigate here sets the target', (tester) async {
+  testWidgets('locator → its square drawn and fitted above the sheet, every format; Navigate here', (tester) async {
     final result = await open(tester);
     await search(tester, 'KN09');
     final c = locatorCenter('KN09')!;
+    final a = locatorArea('KN09')!;
     final cam = map(tester).controller!.camera;
-    expect(cam.center.latitude, closeTo(c.lat, 1e-6));
-    expect(cam.zoom, 8);
-    expect(find.byKey(const ValueKey('mapSearchMarker')), findsOneWidget);
+    final vb = cam.visibleBounds;
+    expect(vb.south <= a.south && vb.north >= a.north && vb.west <= a.west && vb.east >= a.east, isTrue,
+        reason: 'the whole square in view');
+    expect(cam.zoom, greaterThan(6), reason: 'fitted, not the world');
+    final layer = tester.widget<SearchAreaLayer>(find.byType(SearchAreaLayer));
+    expect(layer.area.label, 'KN09');
+    expect(find.byKey(const ValueKey('mapSearchMarker')), findsNothing, reason: 'the area, not a pin');
     expect(find.byKey(const ValueKey('mapSearchAddWaypoint')), findsOneWidget);
+    // The sheet: what it covers, and the point in every notation.
+    expect(find.textContaining('2° × 1°'), findsWidgets);
+    expect(find.byKey(const ValueKey('positionRow_MGRS')), findsOneWidget);
+    expect(find.byKey(const ValueKey('positionRow_Lat, lon')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('mapSearchNavigate')));
     await tester.pumpAndSettle();
     final active = WaypointService.instance.active!;
@@ -323,9 +334,24 @@ void main() {
     expect(result(), isTrue);
   });
 
-  testWidgets('coordinates → marker; Add waypoint goes through the name dialog', (tester) async {
+  testWidgets('coarse coordinates → the area they stand for (± half the last digit)', (tester) async {
     await open(tester);
     await search(tester, '49.5, 20.1');
+    final layer = tester.widget<SearchAreaLayer>(find.byType(SearchAreaLayer));
+    expect(layer.area.north - layer.area.south, closeTo(0.1, 1e-9));
+    expect(find.byKey(const ValueKey('mapSearchMarker')), findsNothing);
+    expect(find.textContaining('±0.05°'), findsWidgets);
+    // Reopening the search clears it.
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('mapSearchButton')));
+    await tester.pump();
+    expect(find.byType(SearchAreaLayer), findsNothing);
+  });
+
+  testWidgets('precise coordinates → marker; Add waypoint goes through the name dialog', (tester) async {
+    await open(tester);
+    await search(tester, '49.50000, 20.10000');
     expect(map(tester).controller!.camera.center.latitude, closeTo(49.5, 1e-6));
     expect(map(tester).controller!.camera.zoom, PlannerTuning.flyToZoom);
     expect(find.byKey(const ValueKey('mapSearchMarker')), findsOneWidget);
@@ -376,7 +402,7 @@ void main() {
 
     await tester.binding.handlePopRoute(); // close
     await tester.pumpAndSettle();
-    await search(tester, '49.5 20.1');
+    await search(tester, '49.50000 20.10000');
     final icon = tester.widget<Icon>(find.byKey(const ValueKey('mapSearchMarker')));
     expect(red(icon.color), isTrue);
   });

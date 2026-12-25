@@ -917,7 +917,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
                               Icon(
                                   switch (r.kind) {
                                     SearchKind.coordinates => Icons.place_outlined,
-                                    SearchKind.locator => Icons.grid_on,
+                                    SearchKind.locator || SearchKind.mgrs => Icons.grid_on,
                                     SearchKind.poi => Icons.circle,
                                   },
                                   size: r.kind == SearchKind.poi ? 10 : 16,
