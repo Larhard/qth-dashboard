@@ -180,7 +180,7 @@ class ServicePoiData implements MapPoiData {
 
   @override
   void unload(PoiCategory c) {
-    if (c.hasRefTable && c != PoiService.instance.current) ReferenceService.instance.unload(c);
+    if (c.hasRefTable && !PoiService.instance.dashboardCategories.contains(c)) ReferenceService.instance.unload(c);
   }
 
   /// Back to the dashboard's table alone, after a while (a table costs about

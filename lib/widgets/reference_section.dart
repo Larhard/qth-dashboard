@@ -35,6 +35,16 @@ class ReferenceSection extends StatelessWidget {
   /// digits; the layout is otherwise the same.
   final bool emphasis;
 
+  /// The second dashboard POI row (Settings → Dashboard): its own colours
+  /// ([DashboardVm.poi2Color]), a square marker glyph, the category tag, and
+  /// long-press cycles the second row ([DashboardActions.cycleSecondPoi]).
+  /// Drawn as the one-line [CityVariant.compact] row scaled by [compactScale].
+  final bool secondary;
+
+  /// Size factor of the one-line [CityVariant.compact] row (1 = the anchoring
+  /// row); the second POI row is drawn larger when there is room.
+  final double compactScale;
+
   const ReferenceSection({
     super.key,
     required this.hit,
@@ -45,10 +55,12 @@ class ReferenceSection extends StatelessWidget {
     this.onTapPinnedZone,
     this.headingListenable,
     this.emphasis = false,
+    this.secondary = false,
+    this.compactScale = 1,
   });
 
-  Color get _color => vm.poiColor;
-  Color get _subColor => vm.poiSubColor;
+  Color get _color => secondary ? vm.poi2Color : vm.poiColor;
+  Color get _subColor => secondary ? vm.poi2SubColor : vm.poiSubColor;
 
   Widget _arrow(double size) {
     Widget arrow(double heading) => RelBearingArrow(
@@ -77,7 +89,7 @@ class ReferenceSection extends StatelessWidget {
   @override
   Widget build(BuildContext context) => GestureDetector(
         onTap: () => actions.copy(hit.coordsText),
-        onLongPress: actions.cyclePoi,
+        onLongPress: secondary ? actions.cycleSecondPoi : actions.cyclePoi,
         behavior: HitTestBehavior.opaque,
         child: poiInfoTarget(
           switch (variant) {
@@ -203,28 +215,39 @@ class ReferenceSection extends StatelessWidget {
         ),
       ]);
 
-  // One-line row used while anchoring.
-  Widget _compact() => Padding(
-        padding: const EdgeInsets.symmetric(vertical: 3),
-        child: Row(children: [
-          _arrow(22),
-          const SizedBox(width: 6),
-          PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 8),
-          const SizedBox(width: 6),
-          Expanded(
-            child: Text(hit.label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: _color, fontWeight: FontWeight.w600)),
-          ),
-          _badge(8, 84),
-          Text('${hit.bearingDeg.round()}°',
-              style: TextStyle(fontSize: 12, color: _subColor,
-                  fontFeatures: const [FontFeature.tabularFigures()])),
-          const SizedBox(width: 6),
-          Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
-              style: TextStyle(fontSize: 12, color: _color,
-                  fontFeatures: const [FontFeature.tabularFigures()])),
-          _info(14),
-        ]),
-      );
+  // One-line row used while anchoring, and, scaled, the second POI row (with
+  // its marker glyph).
+  Widget _compact() {
+    final k = compactScale, fs = 12 * k;
+    return Padding(
+      padding: EdgeInsets.symmetric(vertical: 3 * k),
+      child: Row(children: [
+        _arrow(22 * k),
+        SizedBox(width: 6 * k),
+        if (secondary) ...[
+          MarkerGlyph(MarkerShape.square, color: _color, size: 10 * k),
+          SizedBox(width: 5 * k),
+        ],
+        PoiTag(hit.category, dayMode: vm.dayMode, fontSize: 8 * k),
+        SizedBox(width: 6 * k),
+        Expanded(
+          child: Text(hit.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: fs, color: _color, fontWeight: FontWeight.w600)),
+        ),
+        _badge(8 * k, 84),
+        Text('${hit.bearingDeg.round()}°',
+            style: TextStyle(fontSize: fs, color: _subColor,
+                fontFeatures: const [FontFeature.tabularFigures()])),
+        SizedBox(width: 6 * k),
+        Text(formatDistanceUnit(hit.distKm, vm.speedUnit),
+            key: secondary ? const ValueKey('poi2Distance') : null,
+            style: TextStyle(fontSize: fs, color: _color,
+                fontWeight: secondary ? FontWeight.w700 : null,
+                fontFeatures: const [FontFeature.tabularFigures()])),
+        _info(14 * k),
+      ]),
+    );
+  }
 }

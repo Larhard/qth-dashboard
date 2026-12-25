@@ -210,6 +210,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
         decoration: BoxDecoration(color: _pal.poi(c), shape: BoxShape.circle),
       );
 
+  /// The dashboard's second POI row (default off), e.g. the nearest town for
+  /// "where am I" plus the nearest POTA park as a possible detour.
+  Widget _secondPoiTile() {
+    final poi = PoiService.instance;
+    final on = poi.secondEnabled;
+    final cat = poi.secondOrNull;
+    return SwitchListTile(
+      key: const ValueKey('settingsSecondPoi'),
+      secondary: Icon(Icons.playlist_add, color: _pal.textSecondary),
+      title: Text('Second POI row', style: TextStyle(color: _pal.textPrimary)),
+      subtitle: Text(
+          'A smaller row under the first with the nearest point of another category, '
+          'e.g. the nearest town plus the nearest POTA park. Long-press it to change '
+          'its category.${on && cat != null ? ' Now: ${cat.label}.' : ''}',
+          style: TextStyle(fontSize: 12, color: _pal.textDim, height: 1.35)),
+      value: on,
+      onChanged: (v) async {
+        await poi.setSecondEnabled(v);
+        if (mounted) setState(() {});
+      },
+      thumbColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? _pal.textPrimary : _pal.textFaint),
+      trackColor: WidgetStateProperty.resolveWith(
+          (s) => s.contains(WidgetState.selected) ? _pal.textSecondary.withValues(alpha: 0.5) : _pal.tileBg),
+      trackOutlineColor: WidgetStateProperty.all(_pal.border),
+    );
+  }
+
   Widget _categoryTile(PoiCategory c) {
     final hasData = PoiService.instance.hasData(c);
     final on = PoiService.instance.isEnabled(c);
@@ -285,11 +313,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         children: [
           _section('Dashboard'),
           DrivingLayoutTile(dayMode: widget.dayMode),
+          _secondPoiTile(),
           Divider(color: _pal.divider, height: 32),
           _section('Nearby POI categories',
               'The dashboard shows the nearest point of the current category. '
               'Long-press it to cycle through the categories enabled here; tap it to '
-              'copy its coordinates. Categories without data are skipped.'),
+              'copy its coordinates. Categories without data are skipped. The second '
+              'row (Dashboard above) cycles the same way, skipping the first row\'s.'),
           _section('Places'),
           for (final c in places) ...[
             _categoryTile(c),

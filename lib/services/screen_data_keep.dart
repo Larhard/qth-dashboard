@@ -38,7 +38,8 @@ class ScreenDataKeep with WidgetsBindingObserver {
 
   /// Free every table but the dashboard's, later.
   void releaseLater() {
-    if (!PoiCategory.values.any((c) => c != PoiService.instance.current && ReferenceService.instance.isLoaded(c))) {
+    final keep = PoiService.instance.dashboardCategories;
+    if (!PoiCategory.values.any((c) => !keep.contains(c) && ReferenceService.instance.isLoaded(c))) {
       return; // nothing extra is loaded: no timer
     }
     if (!_observing) {
@@ -54,7 +55,7 @@ class ScreenDataKeep with WidgetsBindingObserver {
     if (_screens > 0 || !_pending) return;
     _timer?.cancel();
     _pending = false;
-    ReferenceService.instance.retainOnly({PoiService.instance.current});
+    ReferenceService.instance.retainOnly(PoiService.instance.dashboardCategories);
   }
 
   void _schedule() {

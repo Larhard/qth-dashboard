@@ -75,6 +75,8 @@ class _HomeScreenState extends State<HomeScreen>
   double? _lastValidGpsHeading;
   // Nearest POI of the current category (city / port / ham reference).
   PoiHit? _nearestPoi;
+  // The optional second dashboard POI row (Settings → Dashboard).
+  PoiHit? _secondPoi;
   // Last seen "Private playgrounds" setting, rating filter and ratings
   // revision: a change re-queries the nearest POI (other ActivationService
   // changes — activation dates, notes, the "Show" filter — don't).
@@ -113,6 +115,7 @@ class _HomeScreenState extends State<HomeScreen>
   // One one-shot fix request at a time (with GPS lost they would pile up).
   bool _fixInFlight = false;
   final _poiMemo = MemoWidget();
+  final _poi2Memo = MemoWidget();
   // Driving ("glance-and-go") layout: auto switch fed by the fixes and the
   // existing 1 Hz tick (no timer of its own); Settings can force it on/off.
   final _drivingDetector = DrivingDetector();
@@ -247,6 +250,9 @@ class _HomeScreenState extends State<HomeScreen>
         nearestPoi: _nearestPoi,
         poiColor: _poiColor,
         poiSubColor: _poiSubColor,
+        secondPoi: _secondPoi,
+        poi2Color: _poi2Color,
+        poi2SubColor: _poi2SubColor,
         latStr: _cachedLatStr,
         lonStr: _cachedLonStr,
         locStr: _cachedLocStr,
@@ -333,6 +339,14 @@ class _HomeScreenState extends State<HomeScreen>
       _nearestPoi?.category ?? _fallbackCategory.get(() => PoiService.instance.current);
   Color get _poiColor => _pal.poi(_poiCategory);
   Color get _poiSubColor => _pal.poiSub(_poiCategory);
+  // The second row: its category's hue by day; at night the dimmer red, so the
+  // two rows stay apart (the ring tells them apart by shape: circle / square).
+  Color get _poi2Color {
+    final c = _secondPoi?.category;
+    if (c == null) return _poiSubColor;
+    return _dayMode ? _pal.poi(c) : _pal.poiSub(c);
+  }
+  Color get _poi2SubColor => _pal.poiSub(_secondPoi?.category ?? _poiCategory);
 
   // ── Lifecycle ─────────────────────────────────────────────────────────────
   @override
@@ -360,6 +374,7 @@ class _HomeScreenState extends State<HomeScreen>
       toggleTimeZone: _toggleTimeZone,
       cycleSpeedUnit: _cycleSpeedUnit,
       cyclePoi: _cyclePoi,
+      cycleSecondPoi: _cycleSecondPoi,
       toggleGpsLock: _toggleGpsLock,
       togglePocketLock: _togglePocketLock,
       openWaypoints: _openWaypoints,
@@ -720,6 +735,7 @@ class _HomeScreenState extends State<HomeScreen>
         if (needsCity) {
           _lastCityCalcPos = pos;
           _nearestPoi = PoiService.instance.nearest(pos.latitude, pos.longitude);
+          _secondPoi = PoiService.instance.nearestSecond(pos.latitude, pos.longitude);
         }
         _pushOverlay();
       }
@@ -745,7 +761,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (needsCity) {
       _lastCityCalcPos = pos;
       final poi = PoiService.instance.nearest(pos.latitude, pos.longitude);
-      refresh(() { _position = pos; _nearestPoi = poi; });
+      final poi2 = PoiService.instance.nearestSecond(pos.latitude, pos.longitude);
+      refresh(() { _position = pos; _nearestPoi = poi; _secondPoi = poi2; });
     } else {
       refresh(() => _position = pos);
     }
@@ -1042,6 +1059,18 @@ class _HomeScreenState extends State<HomeScreen>
     _recomputePoi();
   }
 
+  // Long-press on the second POI row: its next category (never the first's).
+  void _cycleSecondPoi() {
+    final next = PoiService.instance.cycleSecond();
+    HapticFeedback.selectionClick();
+    if (next == null) {
+      _showSnack('No other POI categories enabled (Waypoints > menu > Settings)');
+      return;
+    }
+    _showSnack('2nd row: ${next.label}', duration: const Duration(milliseconds: 900));
+    _recomputePoi();
+  }
+
   // The "Private playgrounds" toggle (Settings, map, Nearby), the rating
   // filter (All / Default / Favourites) or a rating changed: the dashboard's
   // nearest POI may change with it.
@@ -1053,7 +1082,8 @@ class _HomeScreenState extends State<HomeScreen>
     _showRestricted = show;
     _ratingFilter = mode;
     _ratingsRev = rev;
-    if (ratingChanged || (restrictedChanged && PoiService.instance.currentOrNull == PoiCategory.playground)) {
+    if (ratingChanged ||
+        (restrictedChanged && PoiService.instance.dashboardCategories.contains(PoiCategory.playground))) {
       _recomputePoi();
     }
   }
@@ -1066,7 +1096,8 @@ class _HomeScreenState extends State<HomeScreen>
     final pos = _position;
     if (pos == null || !mounted) return;
     final poi = PoiService.instance.nearest(pos.latitude, pos.longitude);
-    refresh(() => _nearestPoi = poi); // tables load / unload under the map too
+    final poi2 = PoiService.instance.nearestSecond(pos.latitude, pos.longitude);
+    refresh(() { _nearestPoi = poi; _secondPoi = poi2; }); // tables load / unload under the map too
     InZoneService.instance.setCurrent(poi);
   }
 
@@ -1197,6 +1228,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (pos != null) {
       final poi = _nearestPoi;
       if (poi != null) addLine(poi.label, bd(poi.bearingDeg, poi.distKm), _poiColor);
+      final poi2 = _secondPoi;
+      if (poi2 != null) addLine(poi2.label, bd(poi2.bearingDeg, poi2.distKm), _poi2Color);
 
       final nav = WaypointService.instance.active;
       if (nav != null) {
@@ -1704,6 +1737,10 @@ class _HomeScreenState extends State<HomeScreen>
             plain: () => [
               if (_nearestPoi != null)
                 _poiSection(vm, anchoring ? CityVariant.compact : CityVariant.portrait, emphasis: driving),
+              if (_secondPoi != null) ...[
+                if (!anchoring) const SizedBox(height: 6),
+                _secondPoiSection(vm, anchoring ? 1 : (driving ? 1.7 : 1.5)),
+              ],
               if (anchoring) ...[
                 NavWaypointCompact(vm: vm, actions: _actions),
                 const SizedBox(height: 4),
@@ -1791,6 +1828,11 @@ class _HomeScreenState extends State<HomeScreen>
                       if (_nearestPoi != null) ...[
                         _poiSection(vm, anchoring
                             ? CityVariant.compact : CityVariant.landscape, emphasis: driving),
+                        if (_secondPoi == null) _dividerCompact(),
+                      ],
+                      if (_secondPoi != null) ...[
+                        if (!anchoring) const SizedBox(height: 4),
+                        _secondPoiSection(vm, anchoring ? 1 : (driving ? 1.4 : 1.25)),
                         _dividerCompact(),
                       ],
                       if (!anchoring)
@@ -1843,6 +1885,10 @@ class _HomeScreenState extends State<HomeScreen>
     // Nearest POI (city / port / ham reference)
     if (_nearestPoi != null) {
       result.add((bearingDeg: _nearestPoi!.bearingDeg, color: _poiColor, sizeScale: MarkerKind.poi.sizeScale, shape: MarkerKind.poi.shape));
+    }
+    // The second POI row: a square.
+    if (_secondPoi case final p2?) {
+      result.add((bearingDeg: p2.bearingDeg, color: _poi2Color, sizeScale: MarkerKind.poi2.sizeScale, shape: MarkerKind.poi2.shape));
     }
 
     // Navigation waypoint (non-emergency, selected from list)
@@ -1906,6 +1952,25 @@ class _HomeScreenState extends State<HomeScreen>
             : CitySection(
                 hit: hit, vm: vm, actions: _actions, variant: variant, emphasis: emphasis,
                 inZone: inZone, onTapPinnedZone: _showPinnedZone, headingListenable: _headingNotifier),
+      ),
+    );
+  }
+
+  // The second POI row: the one-line row, scaled by [scale]. Memoised like
+  // [_poiSection] (the arrow follows [_headingNotifier] on its own).
+  Widget _secondPoiSection(DashboardVm vm, double scale) {
+    final hit = _secondPoi!;
+    return _poi2Memo.get(
+      [hit, scale, vm.dayMode, vm.speedUnit, vm.poi2Color, vm.poi2SubColor, vm.position],
+      () => RepaintBoundary(
+        key: const ValueKey('dashSecondPoi'),
+        child: hit.isRef
+            ? ReferenceSection(
+                hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact,
+                secondary: true, compactScale: scale, headingListenable: _headingNotifier)
+            : CitySection(
+                hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact,
+                secondary: true, compactScale: scale, headingListenable: _headingNotifier),
       ),
     );
   }

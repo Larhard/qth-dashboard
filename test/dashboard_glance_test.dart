@@ -69,10 +69,22 @@ final _longCity = PoiHit.city(
 final _ref = PoiHit.ref(
     PoiCategory.sota, const HamRef(ref: 'SP/BZ-005', name: 'Turbacz long summit name', lat: 49.54, lon: 20.11), _lat, _lon);
 
+// The user's driving case for the second POI row: the town (first row) plus
+// the nearest POTA park (second row), a nav waypoint and MOB.
+final _town = PoiHit.city(
+    PoiCategory.cityLocal, const City(name: 'Nowy Targ', country: 'PL', lat: 49.48, lon: 20.03), _lat, _lon);
+final _pota = PoiHit.ref(PoiCategory.pota,
+    const HamRef(ref: 'PL-0910', name: 'Gorczański Park Narodowy with a long name', lat: 49.55, lon: 20.15),
+    _lat, _lon);
+
 DashboardVm _vm(bool day, PoiHit? poi,
-    {double speed = 0, double course = 0, double heading = 0, double? trk, DateTime? mobStaleSince}) {
+    {double speed = 0, double course = 0, double heading = 0, double? trk, DateTime? mobStaleSince,
+    PoiHit? second}) {
   final pal = Palette.of(day);
   final cat = poi?.category ?? PoiCategory.cityLarge;
+  final cat2 = second?.category;
+  // As HomeScreen: the second row's hue by day, the dimmer red at night.
+  final poi2 = cat2 == null ? pal.poiSub(cat) : (day ? pal.poi(cat2) : pal.poiSub(cat2));
   return DashboardVm(
     dayMode: day,
     timeUtc: true,
@@ -99,12 +111,16 @@ DashboardVm _vm(bool day, PoiHit? poi,
         (MarkerKind.poi, 100.0, pal.poi(cat)),
         (MarkerKind.nav, 10.0, pal.nav),
         (MarkerKind.mob, 200.0, pal.emergency),
+        if (second != null) (MarkerKind.poi2, 140.0, poi2),
       ])
         (bearingDeg: b, color: c, sizeScale: k.sizeScale, shape: k.shape),
     ],
     nearestPoi: poi,
     poiColor: pal.poi(cat),
     poiSubColor: pal.poiSub(cat),
+    secondPoi: second,
+    poi2Color: poi2,
+    poi2SubColor: pal.poiSub(cat2 ?? cat),
     latStr: "50° 04.800' N",
     lonStr: "019° 56.400' E",
     locStr: 'JO90xb29',
@@ -140,6 +156,19 @@ Widget _poiSection(DashboardVm vm, PoiHit hit, CityVariant v,
         ? ReferenceSection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis, inZone: inZone)
         : CitySection(hit: hit, vm: vm, actions: _actions, variant: v, emphasis: emphasis);
 
+/// Mirror of HomeScreen._secondPoiSection.
+Widget _secondSection(DashboardVm vm, double scale) {
+  final hit = vm.secondPoi!;
+  return KeyedSubtree(
+    key: const ValueKey('dashSecondPoi'),
+    child: hit.isRef
+        ? ReferenceSection(
+            hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact, secondary: true, compactScale: scale)
+        : CitySection(
+            hit: hit, vm: vm, actions: _actions, variant: CityVariant.compact, secondary: true, compactScale: scale),
+  );
+}
+
 Widget _divider(Palette pal, double v) =>
     Padding(padding: EdgeInsets.symmetric(vertical: v), child: Divider(color: pal.divider, height: 1));
 
@@ -159,6 +188,10 @@ Widget _portrait(DashboardVm vm, {required bool driving, InZoneSummary inZone = 
         AdaptiveMiddle(
           plain: () => [
             if (poi != null) _poiSection(vm, poi, CityVariant.portrait, emphasis: driving, inZone: inZone),
+            if (vm.secondPoi != null) ...[
+              const SizedBox(height: 6),
+              _secondSection(vm, driving ? 1.7 : 1.5),
+            ],
             if (nav != null) ...[
               const SizedBox(height: 8),
               NavWaypointCard(vm: vm, actions: _actions, landscape: false, emphasis: driving),
@@ -206,6 +239,11 @@ Widget _landscape(DashboardVm vm, {required bool driving, InZoneSummary inZone =
               plain: () => [
                 if (poi != null) ...[
                   _poiSection(vm, poi, CityVariant.landscape, emphasis: driving, inZone: inZone),
+                  if (vm.secondPoi == null) _divider(pal, 6),
+                ],
+                if (vm.secondPoi != null) ...[
+                  const SizedBox(height: 4),
+                  _secondSection(vm, driving ? 1.4 : 1.25),
                   _divider(pal, 6),
                 ],
                 NavWaypointCard(vm: vm, actions: _actions, landscape: true, emphasis: driving),
@@ -282,13 +320,16 @@ void main() {
 
   group('layout: no overflow, fixed zones full size, MOB reachable', () {
     // Scenarios: (label, poi, nav, mob)
-    final scenarios = <(String, PoiHit?, bool, bool)>[
-      ('long port + VHF', _longCity, false, false),
-      ('SOTA ref', _ref, false, false),
-      ('POI + nav', _longCity, true, false),
-      ('POI + nav + MOB card', _longCity, true, true),
-      ('MOB only', null, false, true),
-      ('nothing', null, false, false),
+    final scenarios = <(String, PoiHit?, bool, bool, PoiHit?)>[
+      ('town + POTA (2nd row) + nav + MOB card', _town, true, true, _pota),
+      ('long port + SOTA (2nd row) + nav + MOB card', _longCity, true, true, _ref),
+      ('SOTA ref + town (2nd row)', _ref, false, false, _town),
+      ('long port + VHF', _longCity, false, false, null),
+      ('SOTA ref', _ref, false, false, null),
+      ('POI + nav', _longCity, true, false, null),
+      ('POI + nav + MOB card', _longCity, true, true, null),
+      ('MOB only', null, false, true, null),
+      ('nothing', null, false, false, null),
     ];
     for (final (name, w, h) in _screens) {
       for (final landscape in [false, true]) {
@@ -296,17 +337,25 @@ void main() {
           addTearDown(t.view.reset);
           addTearDown(clearWaypoints);
           final size = _usable(w, h, landscape);
-          for (final (label, poi, nav, mob) in scenarios) {
+          for (final (label, poi, nav, mob, second) in scenarios) {
             clearWaypoints();
             final ws = WaypointService.instance;
             if (nav) ws.navigateTo('Nav target with a rather long name', 50.3, 20.2);
             if (mob) ws.addEmergency(50.079, 19.939);
             for (final driving in [false, true]) {
               for (final day in [true, false]) {
-                final vm = _vm(day, poi, speed: driving ? 16.7 : 0, course: 10);
+                final vm = _vm(day, poi, speed: driving ? 16.7 : 0, course: 10, second: second);
                 await pump(t, size, landscape ? _landscape(vm, driving: driving) : _portrait(vm, driving: driving));
                 final why = '$label driving=$driving day=$day';
                 expect(t.takeException(), isNull, reason: why);
+                if (second != null) {
+                  // Every row stays on screen: the second row's distance and
+                  // the nav card's are visible, above MOB.
+                  final d2 = t.getRect(find.byKey(const ValueKey('poi2Distance')));
+                  expect(d2.right, lessThanOrEqualTo(size.width + 0.01), reason: why);
+                  expect(d2.bottom, lessThanOrEqualTo(t.getRect(find.byType(MobSection)).top + 0.01), reason: why);
+                  if (nav) expect(find.byType(NavWaypointCard), findsOneWidget, reason: why);
+                }
                 final mobRect = t.getRect(find.byType(MobSection));
                 expect(mobRect.bottom, lessThanOrEqualTo(size.height + 0.01), reason: why);
                 // Fixed zones keep full size on every screen at or above the
@@ -572,6 +621,50 @@ void main() {
       expect(glyphIn(NavWaypointCard), MarkerShape.diamond);
       expect(glyphIn(MobSection), MarkerShape.diamond);
     });
+
+    test('the second POI row: a square, unlike the first row and the waypoints', () {
+      expect(MarkerKind.poi2.shape, MarkerShape.square);
+      for (final k in [MarkerKind.poi, MarkerKind.nav, MarkerKind.mob]) {
+        expect(MarkerKind.poi2.shape, isNot(k.shape), reason: '$k');
+      }
+      expect(MarkerKind.poi2.sizeScale, MarkerKind.poi.sizeScale);
+    });
+
+    testWidgets('second row: square glyph + tag next to it; long-press cycles it, not the first row', (t) async {
+      addTearDown(t.view.reset);
+      clearWaypoints();
+      var first = 0, second = 0;
+      final actions = DashboardActions(
+        toggleHeadingArrowMode: () {}, toggleHeadingSource: () {}, toggleCoordFormat: () {},
+        toggleLocatorType: () {}, toggleTimeZone: () {}, cycleSpeedUnit: () {},
+        cyclePoi: () => first++, cycleSecondPoi: () => second++,
+        toggleGpsLock: () {}, togglePocketLock: () {}, openWaypoints: () {}, addMob: () {},
+        copy: (_) {}, showPoiDetails: (_) {}, startClear: (_) {}, cancelClear: () {},
+      );
+      for (final hit in [_pota, _town]) {
+        final vm = _vm(true, _ref, second: hit);
+        await pump(t, _usable(360, 800, false), Column(children: [
+          ReferenceSection(hit: _ref, vm: vm, actions: actions, variant: CityVariant.portrait),
+          hit.isRef
+              ? ReferenceSection(hit: hit, vm: vm, actions: actions, variant: CityVariant.compact,
+                  secondary: true, compactScale: 1.5)
+              : CitySection(hit: hit, vm: vm, actions: actions, variant: CityVariant.compact,
+                  secondary: true, compactScale: 1.5),
+        ]));
+        expect(t.takeException(), isNull);
+        final row = find.byType(hit.isRef ? ReferenceSection : CitySection).last;
+        final glyph = t.widget<MarkerGlyph>(find.descendant(of: row, matching: find.byType(MarkerGlyph)));
+        expect(glyph.shape, MarkerShape.square);
+        expect(glyph.color, vm.poi2Color);
+        expect(find.descendant(of: row, matching: find.text(hit.category.tag)), findsOneWidget);
+        // Scaled: the arrow is 1.5 × the anchoring row's 22 dp.
+        expect(t.getSize(find.descendant(of: row, matching: find.byType(RelBearingArrow))).width, closeTo(33, 0.5));
+        await t.longPress(find.byKey(const ValueKey('poi2Distance')));
+        await t.pump(const Duration(milliseconds: 400));
+      }
+      expect(second, 2);
+      expect(first, 0);
+    });
   });
 
   group('colours', () {
@@ -584,8 +677,9 @@ void main() {
       ws.navigateTo('Hut', 50.3, 20.2);
       ws.addEmergency(50.079, 19.939);
       for (final driving in [false, true]) {
-        final vm = _vm(false, _ref, speed: driving ? 16.7 : 0);
+        final vm = _vm(false, _ref, speed: driving ? 16.7 : 0, second: _town);
         await pump(t, size, _portrait(vm, driving: driving));
+        expect(find.byKey(const ValueKey('dashSecondPoi')), findsOneWidget);
         final leaks = <String>[];
         for (final e in find.byType(Text).evaluate()) {
           final c = (e.widget as Text).style?.color;

@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show ValueListenable, immutable;
 import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart' show Colors;
 import 'package:geolocator/geolocator.dart';
 import '../models/poi_hit.dart';
 import '../settings/display_settings.dart';
@@ -35,6 +36,8 @@ class DashboardActions {
   final VoidCallback cycleSpeedUnit;
   /// Long-press on the POI section: next active category.
   final VoidCallback cyclePoi;
+  /// Long-press on the second POI row: its next category.
+  final VoidCallback cycleSecondPoi;
   final VoidCallback toggleGpsLock;
   final VoidCallback togglePocketLock;
   final VoidCallback openWaypoints;
@@ -52,6 +55,7 @@ class DashboardActions {
     required this.toggleTimeZone,
     required this.cycleSpeedUnit,
     required this.cyclePoi,
+    this.cycleSecondPoi = _noop,
     required this.toggleGpsLock,
     required this.togglePocketLock,
     required this.openWaypoints,
@@ -61,6 +65,8 @@ class DashboardActions {
     required this.startClear,
     required this.cancelClear,
   });
+
+  static void _noop() {}
 }
 
 @immutable
@@ -97,6 +103,12 @@ class DashboardVm {
   final PoiHit? nearestPoi;
   final Color poiColor;
   final Color poiSubColor;
+
+  // The optional second POI row (Settings → Dashboard): nearest POI of another
+  // category, shown smaller below the first; null when off or loading.
+  final PoiHit? secondPoi;
+  final Color poi2Color;
+  final Color poi2SubColor;
 
   // Coordinate / locator / clock display caches.
   final String latStr;
@@ -145,6 +157,9 @@ class DashboardVm {
     required this.nearestPoi,
     required this.poiColor,
     required this.poiSubColor,
+    this.secondPoi,
+    this.poi2Color = Colors.transparent, // set whenever [secondPoi] is
+    this.poi2SubColor = Colors.transparent,
     required this.latStr,
     required this.lonStr,
     required this.locStr,

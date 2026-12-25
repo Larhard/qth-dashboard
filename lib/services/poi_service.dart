@@ -27,6 +27,8 @@ class PoiService {
   static const _disabledKey = 'poi_disabled';
   static const _currentKey = 'poi_current';
   static const _listKey = 'poi_list_selection';
+  static const _secondOnKey = 'poi_second_on';
+  static const _secondKey = 'poi_second';
 
   static CityMode? cityModeOf(PoiCategory c) => switch (c) {
         PoiCategory.cityLarge => CityMode.large,
@@ -38,6 +40,8 @@ class PoiService {
 
   late Set<PoiCategory> _enabled;
   late PoiCategory _current;
+  bool _secondOn = false;
+  PoiCategory? _second;
 
   void init() {
     final disabled = {...?_store.read<List>(_disabledKey)?.map((e) => '$e')};
@@ -53,8 +57,11 @@ class PoiService {
           CityMode.detailed => PoiCategory.cityLocal,
           CityMode.port => PoiCategory.port,
         };
-    // Warm up the shown category so the dashboard isn't empty on start.
+    _secondOn = _store.read<bool>(_secondOnKey) ?? false;
+    _second = PoiCategory.byId(_store.read<String>(_secondKey) ?? '');
+    // Warm up the shown categories so the dashboard isn't empty on start.
     if (_current.hasRefTable) ReferenceService.instance.load(_current);
+    if (secondOrNull case final s? when s.hasRefTable) ReferenceService.instance.load(s);
     // Phone: only the shown category's city / port list loads now (in the
     // background); a finished list refreshes the dashboard and lists like a
     // finished reference table does. The other lists load on demand — the
@@ -64,6 +71,9 @@ class PoiService {
     cs.revision.removeListener(_cityListLoaded);
     cs.revision.addListener(_cityListLoaded);
     if (cityModeOf(_current) case final m?) cs.preload([m]);
+    if (secondOrNull case final s?) {
+      if (cityModeOf(s) case final m?) cs.preload([m]);
+    }
   }
 
   static void _cityListLoaded() => ReferenceService.instance.revision.value++;
@@ -82,7 +92,7 @@ class PoiService {
   Future<void> setEnabled(PoiCategory c, bool on) async {
     on ? _enabled.add(c) : _enabled.remove(c);
     await _store.write(_disabledKey, [for (final e in PoiCategory.values) if (!_enabled.contains(e)) e.id]);
-    if (!on && c.hasRefTable && c != _current) ReferenceService.instance.unload(c);
+    if (!on && c.hasRefTable && !dashboardCategories.contains(c)) ReferenceService.instance.unload(c);
     if (!on && c == _current) _current = current; // re-snap via getter
     ReferenceService.instance.revision.value++; // let listeners refresh
   }
@@ -109,12 +119,65 @@ class PoiService {
     if (next == null) return null;
     _current = next;
     _store.write(_currentKey, next.id);
-    ReferenceService.instance.retainOnly({next}); // free the table cycled away from
-    if (next.hasRefTable) ReferenceService.instance.load(next);
-    // A city / port list not loaded yet starts loading now (background).
-    if (cityModeOf(next) case final m?) CityService.instance.preload([m]);
+    _shown(next);
     return next;
   }
+
+  /// [c] became shown on the dashboard: free the tables cycled away from (the
+  /// dashboard's categories stay), start loading [c] (background).
+  void _shown(PoiCategory c) {
+    ReferenceService.instance.retainOnly(dashboardCategories);
+    if (c.hasRefTable) ReferenceService.instance.load(c);
+    // A city / port list not loaded yet starts loading now (background).
+    if (cityModeOf(c) case final m?) CityService.instance.preload([m]);
+  }
+
+  // ── Second dashboard row ───────────────────────────────────────────────────
+  // An optional second POI row (Settings → Dashboard, default off): e.g. the
+  // nearest town for "where am I" plus the nearest POTA park for a detour.
+  // It shows another category than the first row; long-press cycles it
+  // through the active categories except the first row's.
+
+  bool get secondEnabled => _secondOn;
+
+  Future<void> setSecondEnabled(bool on) async {
+    _secondOn = on;
+    await _store.write(_secondOnKey, on);
+    if (on) {
+      if (secondOrNull case final s?) _shown(s);
+    } else {
+      ReferenceService.instance.retainOnly(dashboardCategories);
+    }
+    ReferenceService.instance.revision.value++; // let the dashboard refresh
+  }
+
+  /// The second row's category: null when the row is off or no other category
+  /// is active. Snaps to the first candidate when the saved one is not.
+  PoiCategory? get secondOrNull {
+    if (!_secondOn) return null;
+    final cur = currentOrNull;
+    final a = [for (final c in active) if (c != cur) c];
+    if (a.isEmpty) return null;
+    final s = _second;
+    return s != null && a.contains(s) ? s : a.first;
+  }
+
+  /// Long-press on the second row: its next category (never the first row's).
+  PoiCategory? cycleSecond() {
+    if (!_secondOn) return null;
+    final cur = currentOrNull;
+    final a = [for (final c in active) if (c != cur) c];
+    final from = secondOrNull;
+    if (a.length < 2 || from == null) return null;
+    final next = nextActive(a, from)!;
+    _second = next;
+    _store.write(_secondKey, next.id);
+    _shown(next);
+    return next;
+  }
+
+  /// The categories the dashboard shows (their tables stay loaded).
+  Set<PoiCategory> get dashboardCategories => {current, if (secondOrNull case final s?) s};
 
   /// Pure cycling rule (unit-tested): the entry after [current] in [active],
   /// wrapping; the first entry if [current] isn't active.
@@ -133,6 +196,13 @@ class PoiService {
     final c = currentOrNull;
     if (c == null) return null;
     return nearestIn(c, lat, lon);
+  }
+
+  /// Nearest POI of the second row's category ([secondOrNull]); null when the
+  /// row is off, nothing else is active, or its table is still loading.
+  PoiHit? nearestSecond(double lat, double lon) {
+    final c = secondOrNull;
+    return c == null ? null : nearestIn(c, lat, lon);
   }
 
   /// Nearest POI of [c] the rating filter shows ([ActivationService.ratingFilter]:

@@ -21,11 +21,15 @@ import '../utils/anchor_math.dart';
 enum MarkerShape { circle, square, diamond }
 
 /// What a compass-ring marker stands for; fixes its shape and size.
-enum MarkerKind { poi, nav, mob }
+///
+/// [poi2] is the second dashboard POI row: a square, so it stays told apart
+/// from the first row's circle at night, when every POI is the same red.
+enum MarkerKind { poi, poi2, nav, mob }
 
 extension MarkerKindStyle on MarkerKind {
   MarkerShape get shape => switch (this) {
         MarkerKind.poi => MarkerShape.circle,
+        MarkerKind.poi2 => MarkerShape.square,
         MarkerKind.nav => MarkerShape.diamond,
         MarkerKind.mob => MarkerShape.diamond,
       };
@@ -33,6 +37,7 @@ extension MarkerKindStyle on MarkerKind {
   /// Size multiplier: waypoints (nav and MOB) share the MOB size.
   double get sizeScale => switch (this) {
         MarkerKind.poi => 1.0,
+        MarkerKind.poi2 => 1.0,
         MarkerKind.nav => 1.45,
         MarkerKind.mob => 1.45,
       };
