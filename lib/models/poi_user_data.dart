@@ -54,6 +54,49 @@ String poiRefId(String ref) => normalizePoiId(ref);
 String poiPlaceId(String name, double lat, double lon) =>
     normalizePoiId('${name.trim()}@${_coord(lat)},${_coord(lon)}');
 
+/// Rows (ascending; the first one per id) of a list of [n] places whose
+/// [poiPlaceId] is in [ids]
+/// — without an id per row: the latitude in each id picks the candidate rows
+/// in one pass over [lat] (an int key per row), and only those few get their
+/// real [poiPlaceId] compared, so the answer equals a full id → row map's.
+/// ~2–5 ms for 169 k towns instead of 0.3–0.6 s and 10–15 MB for the map
+/// (2026-12-26). The last answer per [memoOwner] is reused while [ids] has
+/// the same contents (the dashboard asks again on every fix).
+List<int> rowsWithPlaceIds(Set<String> ids, int n, double Function(int row) lat, double Function(int row) lon,
+    String Function(int row) name, {Object? memoOwner}) {
+  if (ids.isEmpty || n == 0) return const [];
+  if (memoOwner != null) {
+    final m = _placeMemo[memoOwner];
+    if (m != null && m.$1.length == ids.length && m.$1.containsAll(ids)) return m.$2;
+  }
+  // Latitude key of each asked id (4 decimals → integer); ids that aren't
+  // place ids can't match anything.
+  final keys = <int>{};
+  for (final id in ids) {
+    final at = id.lastIndexOf('@');
+    if (at < 0) continue;
+    final comma = id.indexOf(',', at);
+    final v = comma < 0 ? null : double.tryParse(id.substring(at + 1, comma));
+    if (v != null) keys.add((v * 1e4).round());
+  }
+  final out = <int>[];
+  final found = <String>{};
+  if (keys.isNotEmpty) {
+    for (var i = 0; i < n; i++) {
+      final k = (lat(i) * 1e4).round();
+      // ±1: toStringAsFixed and round may differ on a half.
+      if (!keys.contains(k) && !keys.contains(k - 1) && !keys.contains(k + 1)) continue;
+      final id = poiPlaceId(name(i), lat(i), lon(i));
+      // The first row of an id only (two identical rows: as an id map did).
+      if (ids.contains(id) && found.add(id)) out.add(i);
+    }
+  }
+  if (memoOwner != null) _placeMemo[memoOwner] = (Set.of(ids), out);
+  return out;
+}
+
+final _placeMemo = Expando<(Set<String>, List<int>)>('placeIdRows');
+
 String _coord(double v) {
   final s = v.toStringAsFixed(4);
   return s == '-0.0000' ? '0.0000' : s;

@@ -366,17 +366,15 @@ class PoiService {
     return out;
   }
 
-  static final _placeIds = Expando<Map<String, City>>('poiPlaceIds');
-
   /// The [k] places of [all] whose [poiPlaceId] is in [ids], nearest first.
-  /// The id map is built once per list (only when favourites are filtered).
+  /// Found by latitude ([rowsWithPlaceIds]; the rows are remembered while
+  /// [ids] stays the same — asked on every fix in "favourites only").
   static List<PoiHit> nearestOfIds(
       PoiCategory c, List<City> all, Set<String> ids, double lat, double lon, int k) {
-    final byId = _placeIds[all] ??= {for (final x in all) poiPlaceId(x.name, x.lat, x.lon): x};
-    final out = [
-      for (final id in ids)
-        if (byId[id] case final city?) PoiHit.city(c, city, lat, lon),
-    ]..sort((a, b) => a.distKm.compareTo(b.distKm));
+    final rows = rowsWithPlaceIds(ids, all.length, (i) => all[i].lat, (i) => all[i].lon, (i) => all[i].name,
+        memoOwner: all);
+    final out = [for (final i in rows) PoiHit.city(c, all[i], lat, lon)]
+      ..sort((a, b) => a.distKm.compareTo(b.distKm));
     return out.length > k ? out.sublist(0, k) : out;
   }
 

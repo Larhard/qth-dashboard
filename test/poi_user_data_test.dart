@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +12,52 @@ import 'package:qth_dashboard/models/ham_ref.dart';
 import 'package:qth_dashboard/models/poi_user_data.dart';
 
 void main() {
+  group('rowsWithPlaceIds (no id map over the list)', () {
+    final rnd = math.Random(7);
+    final pts = <(String, double, double)>[
+      for (var i = 0; i < 3000; i++)
+        ('Town ${i % 500}', -89 + rnd.nextDouble() * 178, -179 + rnd.nextDouble() * 358),
+      ('Zero', -0.00001, -0.00004), // '-0.0000' → '0.0000'
+      ('Half', 50.00005, 19.99995), // rounding on a half
+      ('Dup', 10.5, 20.5),
+      ('Dup', 10.50001, 20.50001), // the same id as the row before
+      ('kraków', 50.0614, 19.9366),
+    ];
+    String idOf(int i) => poiPlaceId(pts[i].$1, pts[i].$2, pts[i].$3);
+    List<int> viaMap(Set<String> ids) {
+      final m = <String, int>{};
+      for (var i = pts.length - 1; i >= 0; i--) {
+        m[idOf(i)] = i;
+      }
+      return ([for (final id in ids) m[id]].whereType<int>().toList()..sort());
+    }
+
+    List<int> run(Set<String> ids, {Object? memo}) =>
+        rowsWithPlaceIds(ids, pts.length, (i) => pts[i].$2, (i) => pts[i].$3, (i) => pts[i].$1, memoOwner: memo);
+
+    test('same rows as a full id → row map (negatives, -0, halves, duplicates, case)', () {
+      for (var trial = 0; trial < 30; trial++) {
+        final ids = {for (var k = 0; k < 12; k++) idOf(rnd.nextInt(pts.length))};
+        expect(run(ids), viaMap(ids));
+      }
+      final special = {for (var i = 3000; i < pts.length; i++) idOf(i), poiPlaceId('KRAKÓW', 50.0614, 19.9366)};
+      expect(run(special), viaMap(special));
+      expect(run(special), containsAll([3000, 3001, 3002, 3004]));
+      expect(run({idOf(3003)}), [3002], reason: 'two identical rows: the first');
+      expect(run({'SP/BZ-005', 'NOWHERE@1.0000,2.0000', 'BAD@x,y'}), isEmpty);
+      expect(run(const {}), isEmpty);
+    });
+
+    test('the last answer is reused for the same ids, recomputed for others', () {
+      final owner = Object();
+      final a = {idOf(1), idOf(2)};
+      final r1 = run(a, memo: owner);
+      expect(identical(run({...a}, memo: owner), r1), isTrue, reason: 'same contents: cached');
+      final b = {idOf(3)};
+      expect(run(b, memo: owner), viaMap(b));
+    });
+  });
+
   group('POI ids', () {
     test('normalised: trimmed, ASCII upper case, Unicode kept', () {
       expect(normalizePoiId(' llro-0156 '), 'LLRO-0156');

@@ -151,7 +151,7 @@ class CityBinaryDecoder {
     String t(int k, int i) => cols[k]?[i] ?? '';
     while (_i < n) {
       final i = _i++;
-      final c = City(
+      final c = PortCity.of(
         name: t(0, i),
         country: t(1, i),
         lat: nums[i],

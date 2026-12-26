@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:get_storage/get_storage.dart';
@@ -379,9 +380,35 @@ class CityService {
   static int _cellKey(int latBin, int lonBin) =>
       (latBin + 100) * 1000 + (lonBin + 200);
 
+  /// Grid columns per turn of the globe.
+  static const _lonBins = 360 ~/ 3;
+
+  /// [_cellKey] with the column wrapped across ±180° (a box around a point
+  /// near the antimeridian reaches the cells on the other side).
+  static int _wrappedKey(int latBin, int lonBin) =>
+      _cellKey(latBin, (lonBin + _lonBins ~/ 2) % _lonBins - _lonBins ~/ 2);
+
+  /// The least distance (km) from ([lat], [lon]) to any point outside the
+  /// box of cells within [ring] of its own: the nearer of the box's
+  /// latitude edges and its edge meridians — the latter by the great-circle
+  /// distance to a meridian, asin(cos φ · sin Δλ)·R, so it is exact at any
+  /// latitude (the old 55 km/° held only below ~60°).
+  static double boxBoundKm(double lat, double lon, int ring) {
+    const r = 6371.0, rad = math.pi / 180;
+    final latBin = (lat / _cellDeg).floor(), lonBin = (lon / _cellDeg).floor();
+    final south = (latBin - ring) * _cellDeg, north = (latBin + ring + 1) * _cellDeg;
+    var latKm = math.min(lat - south, north - lat) * rad * r;
+    if (south <= -90 && north >= 90) latKm = double.infinity;
+    final dLon = math.min(lon - (lonBin - ring) * _cellDeg, (lonBin + ring + 1) * _cellDeg - lon);
+    final lonKm = dLon >= 90 || 2 * ring + 1 >= _lonBins
+        ? double.infinity
+        : r * math.asin(math.min(1.0, math.cos(lat * rad) * math.sin(dLon * rad)));
+    return math.min(latKm, lonKm) * (1 - 1e-9);
+  }
+
   /// The grid cell of [city].
   static int cellKeyOf(City city) =>
-      _cellKey((city.lat / _cellDeg).floor(), (city.lon / _cellDeg).floor());
+      _wrappedKey((city.lat / _cellDeg).floor(), (city.lon / _cellDeg).floor());
 
   static Map<int, List<City>> buildGrid(List<City> cities) {
     final grid = <int, List<City>>{};
@@ -424,8 +451,11 @@ class CityService {
   }
 
   /// The [k] nearest entries of [mode], nearest first (nearby-POI list).
-  List<NearestCity> nearestKForMode(double lat, double lon, CityMode mode, int k) {
-    final grid = _gridFor(mode);
+  List<NearestCity> nearestKForMode(double lat, double lon, CityMode mode, int k) =>
+      nearestKInGrid(_gridFor(mode), lat, lon, k);
+
+  /// The [k] nearest of [grid] ([buildGrid]), nearest first.
+  static List<NearestCity> nearestKInGrid(Map<int, List<City>> grid, double lat, double lon, int k) {
     if (grid.isEmpty || k <= 0) return const [];
     final latBin = (lat / _cellDeg).floor();
     final lonBin = (lon / _cellDeg).floor();
@@ -434,23 +464,43 @@ class CityService {
       for (int dlat = -ring; dlat <= ring; dlat++) {
         for (int dlon = -ring; dlon <= ring; dlon++) {
           if (ring > 0 && dlat.abs() < ring && dlon.abs() < ring) continue;
-          for (final c in grid[_cellKey(latBin + dlat, lonBin + dlon)] ?? const <City>[]) {
+          for (final c in grid[_wrappedKey(latBin + dlat, lonBin + dlon)] ?? const <City>[]) {
             cand.add((city: c, d: haversineKm(lat, lon, c.lat, c.lon)));
           }
         }
       }
       if (cand.length >= k) {
         cand.sort((a, b) => a.d.compareTo(b.d));
-        // Same 55 km/° bound as nearest(): exact below ~60° latitude.
-        if (cand[k - 1].d < ring * _cellDeg * 55.0) break;
+        if (cand[k - 1].d < boxBoundKm(lat, lon, ring)) return _hits(cand, k, lat, lon);
       }
     }
+    // Not proven within the rings (open sea, polar): an exact scan, rows
+    // farther in latitude alone than the k-th found skipped cheaply.
     cand.sort((a, b) => a.d.compareTo(b.d));
+    final cut = cand.length >= k ? cand[k - 1].d : double.infinity;
+    final all = <({City city, double d})>[];
+    for (final cell in grid.values) {
+      for (final c in cell) {
+        if ((c.lat - lat).abs() * _kmPerDegLat > cut) continue;
+        all.add((city: c, d: haversineKm(lat, lon, c.lat, c.lon)));
+      }
+    }
+    all.sort((a, b) => a.d.compareTo(b.d));
+    return _hits(all, k, lat, lon);
+  }
+
+  /// km per degree of latitude, a hair low (a lower bound).
+  static const _kmPerDegLat = 6371.0 * math.pi / 180 * (1 - 1e-9);
+
+  static List<NearestCity> _hits(List<({City city, double d})> sorted, int k, double lat, double lon) {
     return [
-      for (final c in cand.take(k))
+      for (final c in sorted.take(k))
         (city: c.city, distKm: c.d, bearingDeg: bearing(lat, lon, c.city.lat, c.city.lon)),
     ];
   }
+
+  /// The nearest of [grid] ([buildGrid]); null when none within the rings.
+  static NearestCity? nearestInGrid(Map<int, List<City>> grid, double lat, double lon) => _nearestInGrid(grid, lat, lon);
 
   static NearestCity? _nearestInGrid(
       Map<int, List<City>> grid, double lat, double lon) {
@@ -461,15 +511,14 @@ class CityService {
     double bestKm = double.infinity;
 
     // Expand outward one ring at a time. The perimeter of ring N consists of
-    // all cells whose Chebyshev distance from (latBin, lonBin) equals N.
-    // Early-exit threshold: 55 km/degree is safe up to ~60° latitude, covering
-    // virtually all inhabited areas on Earth.
+    // all cells whose Chebyshev distance from (latBin, lonBin) equals N; stop
+    // once nothing outside the visited box can be closer ([boxBoundKm]).
     for (int ring = 0; ring <= 8; ring++) {
       for (int dlat = -ring; dlat <= ring; dlat++) {
         for (int dlon = -ring; dlon <= ring; dlon++) {
           // Skip cells already checked in previous rings.
           if (ring > 0 && dlat.abs() < ring && dlon.abs() < ring) continue;
-          final key = _cellKey(latBin + dlat, lonBin + dlon);
+          final key = _wrappedKey(latBin + dlat, lonBin + dlon);
           for (final city in grid[key] ?? const <City>[]) {
             final d = haversineKm(lat, lon, city.lat, city.lon);
             if (d < bestKm) {
@@ -479,9 +528,20 @@ class CityService {
           }
         }
       }
-      // Minimum possible distance to the nearest edge of the next ring.
-      // Using 55 km/° guarantees correctness below ~60° latitude.
-      if (best != null && bestKm < ring * _cellDeg * 55.0) break;
+      if (best != null && bestKm < boxBoundKm(lat, lon, ring)) break;
+      if (ring == 8) {
+        // Not proven within the rings (open sea, polar): an exact scan.
+        for (final cell in grid.values) {
+          for (final city in cell) {
+            if ((city.lat - lat).abs() * _kmPerDegLat > bestKm) continue;
+            final d = haversineKm(lat, lon, city.lat, city.lon);
+            if (d < bestKm) {
+              bestKm = d;
+              best = city;
+            }
+          }
+        }
+      }
     }
 
     if (best == null) return null;
@@ -624,7 +684,8 @@ City? cityFromTsvLine(String raw, String Function(String) intern) {
   double gd(int idx) => double.tryParse(g(idx)) ?? 0.0;
   final isPort = p.length >= 8;
 
-  return City(
+  // A town row (no port columns) becomes a lean City.
+  return PortCity.of(
     name:               p[0].trim(),
     country:            intern(p[1].trim()),
     lat:                lat,

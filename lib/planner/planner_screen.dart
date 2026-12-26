@@ -129,6 +129,18 @@ class _PlannerScreenState extends State<PlannerScreen>
     implements PlannerCommandHost {
   final _map = MapController();
 
+  /// The page's scaffold: non-modal POI details from the search results.
+  final _scaffold = GlobalKey<ScaffoldState>();
+
+  /// The non-modal POI details sheet while open (Esc / Back close it).
+  PersistentBottomSheetController? _nonModalSheet;
+
+  void _closeNonModal() {
+    final s = _nonModalSheet;
+    _nonModalSheet = null;
+    s?.close();
+  }
+
   /// The map legend folded to a chip (null: not chosen — folded on a phone,
   /// open on a desktop). Remembered across visits.
   static const legendFoldedKey = 'planner_legend_folded';
@@ -467,6 +479,7 @@ class _PlannerScreenState extends State<PlannerScreen>
   /// Pops the POI details (and anything opened from them) down to the map page.
   void _closeSheet() {
     _sheetHit = null;
+    _closeNonModal();
     Navigator.of(context).popUntil((r) => r.settings is Page);
   }
 
@@ -534,7 +547,9 @@ class _PlannerScreenState extends State<PlannerScreen>
   /// The phone's detail sheet (rules, points, reference link) + "Add as
   /// waypoint". A reference gets its address (/poi/<ref>, a history entry;
   /// [at]: already there); closing the sheet goes back.
-  void _showPoi(PoiHit hit, {PoiLocation? at}) {
+  /// [nonModal]: from the search results — the sheet takes at most
+  /// [nonModalShare] of the map and leaves the map and the result list usable.
+  void _showPoi(PoiHit hit, {PoiLocation? at, bool nonModal = false}) {
     hit = _myLoc.fromHere(hit); // distance / bearing from "my location" (when on)
     final nav = widget.nav;
     PoiLocation? loc = at;
@@ -547,6 +562,14 @@ class _PlannerScreenState extends State<PlannerScreen>
     showPlannerPoiDetails(context,
         hit: hit,
         dayMode: c.dayMode,
+        scaffold: nonModal ? _scaffold.currentState : null,
+        maxHeight: nonModal ? _mapHeight() * nonModalShare : null,
+        onSheet: (s) {
+          _nonModalSheet = s;
+          s.closed.whenComplete(() {
+            if (identical(_nonModalSheet, s)) _nonModalSheet = null; // dragged / replaced
+          });
+        },
         position: _myLoc.position,
         zone: _zone,
         zoneActions: hit.isRef
@@ -705,10 +728,37 @@ class _PlannerScreenState extends State<PlannerScreen>
     _replace(nav, MapLocation.at(v.lat, v.lon, v.zoom) ?? const MapLocation());
   }
 
-  void _pickResult(SearchResult r) {
+  /// Share of the map the non-modal details sheet may take.
+  static const nonModalShare = 0.45;
+
+  double _mapHeight() {
+    try {
+      return _map.camera.nonRotatedSize.height;
+    } catch (_) {
+      return 600;
+    }
+  }
+
+  /// The only result of a search opens on its own (no list to click
+  /// through): the full details sheet, as from the map.
+  void _openSingleResult(SearchResult r) {
     if (r.hit != null) {
       _showResult(r);
       _showPoi(r.hit!);
+    } else {
+      _showPosition(r);
+    }
+  }
+
+  /// A clicked search result: the map centres it (in the part above the
+  /// details sheet), its details open without covering the result list, and
+  /// the list stays — the next result is one click away.
+  void _pickResult(SearchResult r) {
+    if (r.hit != null) {
+      if (_searchArea != null) setState(() => _searchArea = null);
+      _atMyLocation = false;
+      _map.move(LatLng(r.lat, r.lon), r.zoom, offset: Offset(0, -_mapHeight() * nonModalShare / 2));
+      _showPoi(r.hit!, nonModal: true);
     } else {
       _showPosition(r); // moves the map itself (once), above its sheet
     }
@@ -904,6 +954,11 @@ class _PlannerScreenState extends State<PlannerScreen>
     }
     if (c.addMode) {
       c.setAddMode(false);
+      return;
+    }
+    // A result's details (non-modal, over the map) first.
+    if (_nonModalSheet != null) {
+      _closeNonModal();
       return;
     }
     // The search: the highlight first, then the results and the text.
@@ -1245,6 +1300,7 @@ class _PlannerScreenState extends State<PlannerScreen>
         focusNode: _mapFocus,
         autofocus: true,
         child: Scaffold(
+          key: _scaffold,
           appBar: AppBar(
             titleSpacing: 12,
             title: Text('QTH Planner',
@@ -1492,6 +1548,7 @@ class _PlannerScreenState extends State<PlannerScreen>
               onSearch: _search,
               onWarmUp: _warmSearch,
               onPick: _pickResult,
+              onOpenSingle: _openSingleResult,
               onQuery: _onQuery,
               onCleared: _onSearchCleared,
               onSelect: _showResult,

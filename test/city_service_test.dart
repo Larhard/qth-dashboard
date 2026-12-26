@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -7,6 +8,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/models/city.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
+import 'package:qth_dashboard/refdata/city_binary.dart';
+import 'package:qth_dashboard/utils/geo_utils.dart';
 import 'package:qth_dashboard/planner/planner_data.dart';
 import 'package:qth_dashboard/services/city_service.dart';
 
@@ -17,6 +20,93 @@ final requested = <String>[];
 final failing = <String>{};
 
 void main() {
+  group('grid lookup: exact at any latitude and across ±180° (2026-12-26)', () {
+    // Towns placed so that the old 55 km/° stop or the unwrapped columns
+    // gave a wrong (farther) town: high north, and both sides of 180°.
+    final rnd = math.Random(5);
+    final towns = <City>[
+      for (var i = 0; i < 600; i++)
+        City(name: 't$i', country: 'XX', lat: -75 + rnd.nextDouble() * 155, lon: -180 + rnd.nextDouble() * 360,
+            population: 1000, timezone: 'UTC'),
+      const City(name: 'east', country: 'FJ', lat: -17.0, lon: 179.9, population: 1, timezone: 'UTC'),
+      const City(name: 'west', country: 'FJ', lat: -17.0, lon: -179.95, population: 1, timezone: 'UTC'),
+      const City(name: 'at180', country: 'FJ', lat: -16.5, lon: 180.0, population: 1, timezone: 'UTC'),
+      const City(name: 'north1', country: 'NO', lat: 78.2, lon: 15.6, population: 1, timezone: 'UTC'),
+      const City(name: 'north2', country: 'NO', lat: 78.9, lon: 11.9, population: 1, timezone: 'UTC'),
+      const City(name: 'north3', country: 'RU', lat: 77.0, lon: 25.0, population: 1, timezone: 'UTC'),
+    ];
+    final grid = CityService.buildGrid(towns);
+    List<String> brute(double lat, double lon, int k) =>
+        ([...towns]..sort((a, b) => haversineKm(lat, lon, a.lat, a.lon).compareTo(haversineKm(lat, lon, b.lat, b.lon))))
+            .take(k)
+            .map((c) => c.name)
+            .toList();
+
+    test('nearest and nearestK = brute force', () {
+      final queries = [
+        (-17.0, -179.99), (-17.0, 179.99), (-16.6, -179.9), (78.5, 14.0), (77.5, 20.0), (72.0, -60.0),
+        for (var q = 0; q < 200; q++) (-70 + rnd.nextDouble() * 145, -180 + rnd.nextDouble() * 360),
+      ];
+      for (final (lat, lon) in queries) {
+        final want = brute(lat, lon, 4);
+        final one = CityService.nearestInGrid(grid, lat, lon);
+        expect(one!.city.name, want.first, reason: '($lat, $lon)');
+        final k = CityService.nearestKInGrid(grid, lat, lon, 4).map((h) => h.city.name).toList();
+        expect(k, want, reason: 'k ($lat, $lon)');
+      }
+      expect(CityService.nearestInGrid(grid, -17.0, -179.99)!.city.name, 'west');
+      expect(CityService.nearestInGrid(grid, -16.5, -179.99)!.city.name, 'at180', reason: 'stored at 180° is found');
+    });
+
+    test('the box bound never exceeds the real distance to points outside the box', () {
+      for (var q = 0; q < 300; q++) {
+        final lat = -85 + rnd.nextDouble() * 170, lon = -180 + rnd.nextDouble() * 360;
+        for (final ring in [0, 1, 3]) {
+          final b = CityService.boxBoundKm(lat, lon, ring);
+          final latBin = (lat / 3).floor(), lonBin = (lon / 3).floor();
+          for (var t = 0; t < 40; t++) {
+            final pLat = -89 + rnd.nextDouble() * 178, pLon = -180 + rnd.nextDouble() * 360;
+            final dLatBin = (pLat / 3).floor() - latBin;
+            var dLonBin = ((pLon / 3).floor() - lonBin) % 120;
+            if (dLonBin > 60) dLonBin -= 120;
+            if (dLatBin.abs() <= ring && dLonBin.abs() <= ring) continue; // inside
+            expect(haversineKm(lat, lon, pLat, pLon), greaterThanOrEqualTo(b), reason: '($lat,$lon) r$ring → ($pLat,$pLon)');
+          }
+        }
+      }
+    });
+  });
+
+  group('lean towns (memory)', () {
+    final pool = <String, String>{};
+    String intern(String x) => pool[x] ??= x;
+    test('a town row is a plain City; a port row a PortCity with every field', () {
+      final town = cityFromTsvLine('Kraków\tPL\t50.06\t19.94\t800000\tEurope/Warsaw', intern)!;
+      expect(town.runtimeType, City);
+      expect((town.name, town.population, town.timezone, town.portType, town.tidalRangeM), ('Kraków', 800000, 'Europe/Warsaw', '', 0.0));
+      final port = cityFromTsvLine(
+          ['Hel', 'PL', '54.6', '18.8', 'HBR', 'S', '12;16', '+48 1', 'HEL', '123', 'FUEL', 'Coastal', 'Public', 'G', '0.1', '5', '60', 'PL-1', 'I', 'Pilot', 'http://x', 'Advisable', 'Ice', 'Y'].join('\t'),
+          intern)!;
+      expect(port, isA<PortCity>());
+      expect([port.portType, port.harbourSize, port.vhf, port.phone, port.callSign, port.wpiIndex, port.facilities, port.harborType, port.harborUse, port.shelter, port.chart, port.navarea, port.publication, port.publicationLink, port.pilotage, port.entryRestrictions, port.firstPortEntry],
+          ['HBR', 'S', '12;16', '+48 1', 'HEL', '123', 'FUEL', 'Coastal', 'Public', 'G', 'PL-1', 'I', 'Pilot', 'http://x', 'Advisable', 'Ice', 'Y']);
+      expect((port.tidalRangeM, port.channelDepthM, port.maxVesselLengthM), (0.1, 5.0, 60.0));
+      expect(port.hasPortComms && port.hasNavDetails, isTrue);
+
+      // The binary copy (web cache) rebuilds the same kinds and values.
+      final parts = encodeCityList([town, port])!;
+      final bin = Uint8List.fromList([for (final p in parts) ...p]);
+      final back = <City>[];
+      final d = CityBinaryDecoder(bin, onCity: back.add);
+      expect(d.ok, isTrue);
+      d.run();
+      expect(back[0].runtimeType, City);
+      expect(back[1], isA<PortCity>());
+      expect((back[1].vhf, back[1].firstPortEntry, back[1].channelDepthM), ('12;16', 'Y', 5.0));
+      expect((back[0].name, back[0].lat, back[0].population), ('Kraków', 50.06, 800000));
+    });
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async {
     await initPlannerStorage();

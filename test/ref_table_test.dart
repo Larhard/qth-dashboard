@@ -65,6 +65,23 @@ void main() {
       }
     });
 
+    test('far from everything (the brute-force fallback with its latitude cut) = brute force', () {
+      // Only a dense blob and a few far points: open-sea queries leave the
+      // 60-ring search and take the fallback, with and without k found.
+      final r2 = Random(7);
+      final sparse = <(double, double)>[
+        for (var i = 0; i < 3000; i++) (50 + r2.nextDouble(), 19 + r2.nextDouble()),
+        for (var i = 0; i < 12; i++) (-70 + r2.nextDouble() * 140, -180 + r2.nextDouble() * 360),
+      ];
+      final ts = _table(sparse);
+      for (final (lat, lon) in [(-40.0, -120.0), (0.0, -30.0), (-80.0, 100.0), (85.0, -170.0), (10.0, 170.0)]) {
+        for (final k in [1, 3, 20]) {
+          expect(ts.nearestK(lat, lon, k).map((h) => h.index).toList(), _brute(sparse, lat, lon, k),
+              reason: '($lat, $lon) k=$k');
+        }
+      }
+    });
+
     test('finds neighbours across the antimeridian', () {
       // Query just west of 180°: the closest point is just east of it (lon -179.9).
       final hit = t.nearest(-17.1, 179.95)!;

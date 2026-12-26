@@ -27,7 +27,7 @@ void main() {
 
   final svc = ActivationService.instance;
   const ref = 'llro-0156'; // a lower-case table code
-  const hel = City(name: 'Hel', country: 'PL', lat: 54.6, lon: 18.8, portType: 'HBR');
+  const hel = PortCity(name: 'Hel', country: 'PL', lat: 54.6, lon: 18.8, portType: 'HBR');
   final helId = poiPlaceId('Hel', 54.6, 18.8);
 
   setUpAll(() async {

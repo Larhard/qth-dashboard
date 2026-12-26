@@ -58,7 +58,7 @@ Position _pos({double speed = 0, double course = 0}) => Position(
 
 final _longCity = PoiHit.city(
     PoiCategory.port,
-    const City(
+    const PortCity(
         name: 'Port of Szczecin-Świnoujście Very Long Harbour Name',
         country: 'PL',
         lat: 50.2,

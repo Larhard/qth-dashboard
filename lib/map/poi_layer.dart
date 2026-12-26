@@ -126,14 +126,20 @@ class PoiScene {
     final area = view.padded(MapTuning.poiQueryPadFraction);
     final parts = <List<PointCluster>>[];
     var n = 0;
+    // Bubbles of neighbouring grid cells that would overlap are merged
+    // (mergeOverlapping): one number per bubble, biggest drawn on top.
+    final worldPx = 256 * math.pow(2, zoom).toDouble();
     for (final (_, ix) in data) {
-      final q = ix.query(
-          south: area.south,
-          west: area.west,
-          north: area.north,
-          east: area.east,
-          zoom: zoom,
-          cellPx: cellPx);
+      final q = mergeOverlapping(
+          ix.query(
+              south: area.south,
+              west: area.west,
+              north: area.north,
+              east: area.east,
+              zoom: zoom,
+              cellPx: cellPx),
+          worldPx: worldPx,
+          radiusPx: radiusPx);
       parts.add(q);
       n += q.length;
     }

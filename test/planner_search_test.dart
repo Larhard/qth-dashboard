@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -18,6 +19,70 @@ RefTable _table(List<(String, String, double, double)> rows) => RefTable.fromCol
     );
 
 void main() {
+  group('one-string search (2026-12-26)', () {
+    final rnd = math.Random(11);
+    const alphabet = 'abk/-0\t ąĉ中文é';
+    String rndStr(int n) => String.fromCharCodes([for (var i = 0; i < n; i++) alphabet.codeUnitAt(rnd.nextInt(alphabet.length))]);
+
+    test('Horspool finder = indexOf (incl. characters sharing a table slot)', () {
+      // 'Ā' (0x100) and 'ā'... share the low byte with control / Latin-1 chars.
+      final hay = '${rndStr(4000)}\u0100x\u0200y${rndStr(4000)}';
+      for (var t = 0; t < 400; t++) {
+        final needle = t % 50 == 0 ? '\u0100x' : rndStr(1 + rnd.nextInt(4));
+        final f = KeyFinder(needle, horspool: true), g = KeyFinder(needle, horspool: false);
+        for (final from in [0, 1, rnd.nextInt(hay.length), hay.length - 1, hay.length]) {
+          expect(f.find(hay, from), hay.indexOf(needle, from), reason: '"$needle" from $from');
+          expect(g.find(hay, from), hay.indexOf(needle, from));
+        }
+      }
+    });
+
+    test('same results as a key-by-key scan (buckets, order, caps)', () {
+      // Codes and names that hold the needle in every position: code only
+      // (not as a prefix), name only, both, exact.
+      final rows = <(String, String, double, double)>[
+        for (var i = 0; i < 1500; i++)
+          ('${['SP', 'XKA', 'KA', 'OK'][i % 4]}/${['KA', 'BZ', 'AK'][i % 3]}-${i.toString().padLeft(3, '0')}',
+              ['Kapusta', 'Babka', 'Rak', 'Góra ka', 'Kraków', ''][i % 6], 49.0 + i * 1e-3, 19.0 + i * 1e-3),
+        ('KA', 'Exact', 50, 20),
+      ];
+      final t = _table(rows);
+      final keys = searchKeys(t);
+      List<String> expected(String needle, int cap) {
+        final ex = <int>[], rp = <int>[], np = <int>[], ns = <int>[];
+        for (var j = 0; j < keys.length; j++) {
+          final k = keys[j], tab = k.indexOf('\t');
+          if (ex.length >= cap) break;
+          final List<int> b;
+          if (tab == needle.length && k.startsWith(needle)) {
+            b = ex;
+          } else if (k.startsWith(needle) && needle.length <= tab) {
+            b = rp;
+          } else if (k.startsWith(needle, tab + 1)) {
+            b = np;
+          } else if (k.indexOf(needle, tab + 1) >= 0) {
+            b = ns;
+          } else {
+            continue;
+          }
+          if (b.length < cap) b.add(j);
+        }
+        return [for (final j in [...ex, ...rp, ...np, ...ns].take(cap)) t.row(j).ref];
+      }
+
+      for (final q in ['ka', 'KA', 'ak', 'bz', 'rak', 'góra', 'zz', '-1', 'kapusta', 'sp/ka']) {
+        for (final cap in [5, 30, 4000]) {
+          final all = poiSearch(q, tables: {PoiCategory.sota: t}, limit: cap);
+          // Locator / coordinate readings of the text come first and take slots.
+          final other = all.where((r) => r.hit == null).length;
+          final got = [for (final r in all) if (r.hit case final h?) h.ref!.ref];
+          expect(got, expected(q.toLowerCase().replaceAll('ó', 'o'), cap).take(cap - other).toList(),
+              reason: '"$q" cap $cap');
+        }
+      }
+    });
+  });
+
   group('parseLatLon', () {
     test('decimal pair with comma or space', () {
       expect(parseLatLon('50.06, 19.94'), (lat: 50.06, lon: 19.94));

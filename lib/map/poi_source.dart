@@ -279,8 +279,6 @@ class CityPoiSource extends PoiSource {
   PoiHit hit(int index, double fromLat, double fromLon) =>
       PoiHit.city(category, cities[index], fromLat, fromLon);
 
-  static final _ids = Expando<Map<String, int>>('cityUserIds');
-
   @override
   String userId(int index) {
     final c = cities[index];
@@ -290,10 +288,11 @@ class CityPoiSource extends PoiSource {
   @override
   Int32List rowsWithUserIds(Set<String> ids) {
     if (ids.isEmpty) return Int32List(0);
-    // id → row, built once per list (only for categories with favourites).
-    final m = _ids[cities] ??= {for (var i = cities.length - 1; i >= 0; i--) userId(i): i};
-    final rows = [for (final id in ids) m[id]].whereType<int>().toList()..sort();
-    return Int32List.fromList(rows);
+    // No id → row map over the whole list (10–15 MB for the towns): found
+    // by latitude, see [rowsWithPlaceIds].
+    final la = lats, lo = lons, list = cities;
+    return Int32List.fromList(
+        rowsWithPlaceIds(ids, list.length, (i) => la[i], (i) => lo[i], (i) => list[i].name, memoOwner: list));
   }
 }
 

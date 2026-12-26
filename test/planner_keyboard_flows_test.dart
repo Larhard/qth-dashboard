@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart' show kSecondaryButton;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart' show MapCamera;
+import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/map/qth_map.dart';
@@ -108,6 +109,32 @@ void main() {
       t.widget<Text>(find.descendant(of: find.byKey(ValueKey('search_result_$i')), matching: find.byType(Text)).first).data!;
 
   group('search', () {
+    testWidgets('clicking results one after another: each centres the map and opens its details, the list stays',
+        (tester) async {
+      await open(tester);
+      await type(tester, '/');
+      tester.testTextInput.enterText('kraków');
+      await tester.pump();
+      await enterKey(tester);
+      await tester.pump();
+      final second = rowTitle(tester, 1);
+      await tester.tap(find.byKey(const ValueKey('search_result_0')));
+      await settle(tester);
+      expect(find.byKey(const ValueKey('poi_details_nonmodal')), findsOneWidget);
+      final c0 = camera(tester).center;
+      await tester.tap(find.byKey(const ValueKey('search_result_1')));
+      await settle(tester);
+      expect(find.byKey(const ValueKey('poi_details_nonmodal')), findsOneWidget, reason: 'replaced, not stacked');
+      expect(controller.selectedPoi!.label, contains(second.split(' ').last));
+      expect(camera(tester).center, isNot(c0), reason: 'centred on the second');
+      expect(find.byKey(const ValueKey('search_result_2')), findsOneWidget, reason: 'the list stays');
+      // Esc: the details first, the list still there.
+      await press(tester, LogicalKeyboardKey.escape);
+      await settle(tester);
+      expect(find.byKey(const ValueKey('poi_details_nonmodal')), findsNothing);
+      expect(find.byKey(const ValueKey('search_result_0')), findsOneWidget);
+    });
+
     testWidgets('/kraków Enter ↓ Enter opens the first result (fly-to + details), the map never pans; Esc, ↓ Enter '
         'opens the next; Esc: highlight, then the results', (tester) async {
       await open(tester);
@@ -127,7 +154,14 @@ void main() {
       expect(find.byType(PlannerPoiDetails), findsOneWidget, reason: 'Enter opened its details');
       expect(controller.selectedPoi!.label, contains(first.split(' ').last));
       expect(camera(tester).center, isNot(before));
-      expect(camera(tester).center.latitude, closeTo(controller.selectedPoi!.lat, 1e-3), reason: 'flew to it');
+      // Flew to it: centred in the part of the map above the details sheet
+      // (non-modal, the result list stays usable).
+      final cam = camera(tester);
+      final at = cam.latLngToScreenOffset(LatLng(controller.selectedPoi!.lat, controller.selectedPoi!.lon));
+      expect(at.dx, closeTo(cam.nonRotatedSize.width / 2, 2), reason: 'flew to it');
+      expect(at.dy, closeTo(cam.nonRotatedSize.height * (1 - 0.45) / 2, 2), reason: 'above the sheet');
+      expect(find.byKey(const ValueKey('poi_details_nonmodal')), findsOneWidget);
+      expect(find.byKey(const ValueKey('search_result_1')), findsOneWidget, reason: 'the list stays');
       // Details closed: ↓ Enter opens the next result.
       await press(tester, LogicalKeyboardKey.escape);
       await settle(tester);

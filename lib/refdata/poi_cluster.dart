@@ -46,6 +46,90 @@ class PointCluster {
   String toString() => 'PointCluster($lat, $lon, n=$count, #$index)';
 }
 
+/// Merges clusters of one query whose drawn bubbles would overlap on screen.
+///
+/// The index groups points by grid cell, and each group is drawn at its
+/// centroid — so points either side of a cell edge make two bubbles almost
+/// on top of each other ("a dot with several numbers", user report
+/// 2026-12-26), while points far apart inside one cell make one. This
+/// greedy pass, biggest first, folds every cluster into an already kept one
+/// it would overlap ([radiusPx] of each + [gapPx]): counts add up, the
+/// position becomes the count-weighted mean, the bigger one's
+/// representative stays. Two single points are never merged (at the finest
+/// zoom that would make a "2" that can't be zoomed apart). [worldPx]: the
+/// map's width in px at the zoom drawn. O(k log k) for k clusters (the
+/// visible ones, not all points), via a uniform screen grid.
+List<PointCluster> mergeOverlapping(List<PointCluster> cs,
+    {required double worldPx, required double Function(int count) radiusPx, double gapPx = 1}) {
+  final n = cs.length;
+  if (n < 2) return cs;
+  final order = List<int>.generate(n, (i) => i)
+    ..sort((a, b) {
+      final d = cs[b].count - cs[a].count;
+      return d != 0 ? d : a - b; // deterministic
+    });
+  var total = 0;
+  for (final c in cs) {
+    total += c.count;
+  }
+  // No two bubbles further apart than this can touch.
+  final cell = 2 * radiusPx(total) + gapPx;
+  final kx = Float64List(n), ky = Float64List(n), kLat = Float64List(n), kLon = Float64List(n);
+  final kCount = Int32List(n), kIndex = Int32List(n);
+  final grid = <int, List<int>>{};
+  int keyOf(int cx, int cy) => cx * 1048576 + cy;
+  var m = 0;
+  var merged = false;
+  for (final i in order) {
+    final c = cs[i];
+    final x = ClusterIndex._mercX(c.lon) * worldPx, y = ClusterIndex._mercY(c.lat) * worldPx;
+    final cx = (x / cell).floor(), cy = (y / cell).floor();
+    final r = radiusPx(c.count);
+    var best = -1;
+    var bestD = double.infinity;
+    // A kept bubble moves when it absorbs others (at most half a cell): ±2 cells.
+    for (var dx = -2; dx <= 2; dx++) {
+      for (var dy = -2; dy <= 2; dy++) {
+        final list = grid[keyOf(cx + dx, cy + dy)];
+        if (list == null) continue;
+        for (final k in list) {
+          if (c.count == 1 && kCount[k] == 1) continue;
+          final ddx = kx[k] - x, ddy = ky[k] - y;
+          final d = math.sqrt(ddx * ddx + ddy * ddy);
+          if (d < r + radiusPx(kCount[k]) + gapPx && d < bestD) {
+            best = k;
+            bestD = d;
+          }
+        }
+      }
+    }
+    if (best >= 0) {
+      final a = kCount[best], b = c.count, t = a + b;
+      kx[best] = (kx[best] * a + x * b) / t;
+      ky[best] = (ky[best] * a + y * b) / t;
+      kLat[best] = (kLat[best] * a + c.lat * b) / t;
+      kLon[best] = (kLon[best] * a + c.lon * b) / t;
+      kCount[best] = t;
+      merged = true;
+      continue;
+    }
+    kx[m] = x;
+    ky[m] = y;
+    kLat[m] = c.lat;
+    kLon[m] = c.lon;
+    kCount[m] = c.count;
+    kIndex[m] = c.index;
+    (grid[keyOf(cx, cy)] ??= []).add(m);
+    m++;
+  }
+  if (!merged) return cs;
+  // Smallest first, biggest last: a big bubble is drawn on top of the dots
+  // that touch it, never under them.
+  final out = [for (var k = 0; k < m; k++) PointCluster(kLat[k], kLon[k], kCount[k], kIndex[k])]
+    ..sort((a, b) => a.count - b.count);
+  return out;
+}
+
 class ClusterIndex {
   /// Finest grid level (2^24 Web-Mercator cells per axis).
   static const maxLevel = 24;

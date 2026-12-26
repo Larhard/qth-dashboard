@@ -28,8 +28,46 @@ Future<void> showPlannerPoiDetails(
   ValueListenable<ZoneState>? zone,
   Widget? zoneActions,
   double maxWidth = 600,
+  ScaffoldState? scaffold,
+  double? maxHeight,
+  ValueChanged<PersistentBottomSheetController>? onSheet,
 }) {
   final p = Palette.of(dayMode);
+  // Non-modal (from the search results): a persistent sheet of [scaffold],
+  // at most [maxHeight] — the map and the result list above it stay usable,
+  // so the next result can be clicked right away (it replaces this sheet).
+  if (scaffold != null) {
+    late final PersistentBottomSheetController ctrl;
+    ctrl = scaffold.showBottomSheet(
+      (ctx) => ConstrainedBox(
+        constraints: BoxConstraints(maxWidth: maxWidth, maxHeight: maxHeight ?? double.infinity),
+        child: PlannerPoiDetails(
+          key: const ValueKey('poi_details_nonmodal'),
+          hit: hit,
+          dayMode: dayMode,
+          position: position,
+          zone: zone,
+          zoneActions: zoneActions,
+          autofocus: false, // the keyboard stays in the search box / on the map
+          onAddWaypoint: () {
+            ctrl.close();
+            onAddWaypoint();
+          },
+          onShowPlaygrounds: onShowPlaygrounds == null
+              ? null
+              : (hits, r) {
+                  ctrl.close();
+                  onShowPlaygrounds(hits, r);
+                },
+        ),
+      ),
+      backgroundColor: p.sheetBg,
+      constraints: BoxConstraints(maxWidth: maxWidth),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(12))),
+    );
+    onSheet?.call(ctrl);
+    return ctrl.closed;
+  }
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: p.sheetBg,
@@ -75,8 +113,12 @@ class PlannerPoiDetails extends StatelessWidget {
 
   /// The browser's position ("Use my location"); null: none.
   final Position? position;
+
+  /// Takes the keyboard when shown (a modal sheet); not a non-modal one.
+  final bool autofocus;
   const PlannerPoiDetails(
       {super.key,
+      this.autofocus = true,
       required this.hit,
       required this.dayMode,
       required this.onAddWaypoint,
@@ -111,7 +153,7 @@ class PlannerPoiDetails extends StatelessWidget {
     // Keyboard: a adds it as a waypoint; j k / Tab reach the sheet's buttons
     // (the app shell); Esc / q close.
     return DialogKeys(
-      autofocus: true,
+      autofocus: autofocus,
       keys: {const KeyChord.char('a'): onAddWaypoint},
       child: Stack(
       children: [

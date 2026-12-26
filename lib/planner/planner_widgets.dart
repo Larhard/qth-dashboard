@@ -562,6 +562,9 @@ class PlannerSearchBox extends StatefulWidget {
   /// The box was cleared.
   final VoidCallback? onCleared;
 
+  /// The only result of a search, opened on its own (default [onPick]).
+  final ValueChanged<SearchResult>? onOpenSingle;
+
   /// A result was selected with n / N (the planner centres it).
   final ValueChanged<SearchResult>? onSelect;
 
@@ -585,6 +588,7 @@ class PlannerSearchBox extends StatefulWidget {
       this.onQuery,
       this.onCleared,
       this.onSelect,
+      this.onOpenSingle,
       this.onSubmitted});
 
   @override
@@ -852,7 +856,7 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
     _pendingOpen = false;
     if (r.length == 1) {
       // One result: opened directly (keys kept for it change nothing).
-      widget.onPick(r.first);
+      (widget.onOpenSingle ?? widget.onPick)(r.first);
       setState(() {
         _results = null;
         _sel = null;
@@ -872,15 +876,26 @@ class PlannerSearchBoxState extends State<PlannerSearchBox> {
     }
   }
 
+  /// A clicked result opens; the list stays (with that row highlighted) so
+  /// the next one can be clicked — a position result (sheet with "Add as
+  /// waypoint") also keeps it.
   void _pick(SearchResult r) {
-    _gen++; // a search still running stops
     _pendingSteps = 0;
     _pendingOpen = false;
+    final i = _results?.indexOf(r) ?? -1;
     widget.onPick(r);
     setState(() {
-      _busy = false;
-      _results = null;
-      _sel = null;
+      if (i >= 0) {
+        _sel = i;
+      } else if (_busy) {
+        // A row of a running search's partial list: the search stops there
+        // and what it found so far becomes the list.
+        _gen++;
+        _busy = false;
+        _results = _partial;
+        final j = _partial.indexOf(r);
+        _sel = j < 0 ? null : j;
+      }
     });
   }
 

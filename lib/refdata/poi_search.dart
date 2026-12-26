@@ -10,6 +10,7 @@
 /// planner: when the search box gets focus).
 library;
 
+import 'dart:collection' show ListBase;
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -250,8 +251,13 @@ class _Search {
   final exact = <SearchResult>[], refPrefix = <SearchResult>[];
   final namePrefix = <SearchResult>[], nameSub = <SearchResult>[];
 
-  // Resume position of [run].
+  // Resume position of [run]: program, offset in its key blob.
   var _ti = 0, _j = 0, _ci = 0, _cj = 0;
+
+  /// A hit already found beyond the key being classified (-1: none) — the
+  /// next search starts from it instead of scanning that stretch again.
+  var _ahead = -1;
+  late final _finder = KeyFinder(needle);
 
   int get cap => limit; // per bucket; merged and trimmed at the end
   bool full() => exact.length >= cap;
@@ -274,30 +280,50 @@ class _Search {
   bool run(bool Function()? timeUp, {int? end}) {
     if (!scans) return true;
     final stopAt = end ?? tables.length + cities.length;
+    final nd = needle, len = nd.length;
+    if (nd.contains('\n')) return true; // no key holds one (it would span keys)
     var n = 0;
-    for (; _ti < tables.length && _ti < stopAt; _ti++, _j = 0) {
+    // Each program's keys are one string ([KeyBlob]): indexOf jumps to the
+    // next key holding the needle anywhere; that key is then classified
+    // exactly as a key-by-key scan would (same buckets, same row order).
+    for (; _ti < tables.length && _ti < stopAt; _ti++, _j = 0, _ahead = -1) {
       final e = tables[_ti];
       final t = e.value;
       final sk = searchKeyIndex(t, namedOnly: searchNamedOnly(e.key));
-      final keys = sk.keys;
-      for (; _j < keys.length && !full(); _j++) {
-        if (timeUp != null && (++n & 1023) == 0 && timeUp()) return false;
-        final k = keys[_j];
-        final tab = k.indexOf('\t');
+      final kb = sk.keys, blob = kb.blob, starts = kb.starts;
+      while (!full()) {
+        if (timeUp != null && (++n & 63) == 0 && timeUp()) return false;
+        final hit = _ahead >= _j ? _ahead : _finder.find(blob, _j);
+        _ahead = -1;
+        if (hit < 0) {
+          _j = blob.length;
+          break;
+        }
+        final j = kb.keyAt(hit);
+        final s = starts[j], end = starts[j + 1] - 1; // key = blob[s, end)
+        _j = end + 1; // next key
+        final tab = blob.indexOf('\t', s);
         final List<SearchResult> bucket;
-        if (_eqAt(k, 0, tab, needle)) {
+        if (tab - s == len && blob.startsWith(nd, s)) {
           bucket = exact;
-        } else if (k.startsWith(needle) && needle.length <= tab) {
+        } else if (len <= tab - s && blob.startsWith(nd, s)) {
           bucket = refPrefix;
-        } else if (k.startsWith(needle, tab + 1)) {
+        } else if (blob.startsWith(nd, tab + 1)) {
           bucket = namePrefix;
-        } else if (k.indexOf(needle, tab + 1) >= 0) {
-          bucket = nameSub;
+        } else if (hit > tab) {
+          bucket = nameSub; // the first hit in this key is in its name
         } else {
-          continue;
+          // Only inside the code so far: the name may hold it too.
+          final h = _finder.find(blob, tab + 1);
+          if (h < 0 || h + len > end) {
+            _ahead = h; // beyond this key: where the next search would land
+            if (h < 0) _j = blob.length;
+            continue;
+          }
+          bucket = nameSub;
         }
         if (bucket.length < cap) {
-          final r = t.row(sk.rowOf(_j));
+          final r = t.row(sk.rowOf(j));
           if (hidden(e.key, r)) continue;
           bucket.add(poi(PoiHit.ref(e.key, r, r.lat, r.lon)));
         }
@@ -307,21 +333,26 @@ class _Search {
     for (; _ci < cities.length && tables.length + _ci < stopAt; _ci++, _cj = 0) {
       final e = cities[_ci];
       final list = e.value;
-      final names = cityKeys(list);
-      for (; _cj < list.length && !full(); _cj++) {
-        if (timeUp != null && (++n & 1023) == 0 && timeUp()) return false;
-        final name = names[_cj];
-        final List<SearchResult> bucket;
-        if (name == needle) {
-          bucket = exact;
-        } else if (name.startsWith(needle)) {
-          bucket = namePrefix;
-        } else if (name.contains(needle)) {
-          bucket = nameSub;
-        } else {
-          continue;
+      final kb = cityKeys(list), blob = kb.blob, starts = kb.starts;
+      while (!full()) {
+        if (timeUp != null && (++n & 63) == 0 && timeUp()) return false;
+        final hit = _finder.find(blob, _cj);
+        if (hit < 0) {
+          _cj = blob.length;
+          break;
         }
-        final c = list[_cj];
+        final j = kb.keyAt(hit);
+        final s = starts[j], end = starts[j + 1] - 1;
+        _cj = end + 1;
+        final List<SearchResult> bucket;
+        if (end - s == len && hit == s) {
+          bucket = exact;
+        } else if (blob.startsWith(nd, s)) {
+          bucket = namePrefix;
+        } else {
+          bucket = nameSub;
+        }
+        final c = list[j];
         if (bucket.length < cap) bucket.add(poi(PoiHit.city(e.key, c, c.lat, c.lon)));
       }
     }
@@ -390,8 +421,12 @@ List<SearchResult> _searchNotes(String needle, PoiUserData notes, Map<PoiCategor
     if (out.length >= cap) break;
     final m = matching(e.key);
     if (m.isEmpty) continue;
-    final byId = _cityIds[e.value] ??= {
-      for (var i = e.value.length - 1; i >= 0; i--) poiPlaceId(e.value[i].name, e.value[i].lat, e.value[i].lon): i,
+    // Only the noted places' rows (no id map over the whole list).
+    final list = e.value;
+    final byId = {
+      for (final i in rowsWithPlaceIds(m.keys.toSet(), list.length, (i) => list[i].lat, (i) => list[i].lon,
+          (i) => list[i].name))
+        poiPlaceId(list[i].name, list[i].lat, list[i].lon): i,
     };
     for (final n in m.entries) {
       final i = byId[n.key];
@@ -406,8 +441,6 @@ List<SearchResult> _searchNotes(String needle, PoiUserData notes, Map<PoiCategor
   return out;
 }
 
-final _cityIds = Expando<Map<String, int>>('plannerCityIds');
-
 /// One-line excerpt of [note] around the first match of [needle] (folded),
 /// with "…" where it is cut.
 String noteSnippet(String note, String needle, {int before = 20, int after = 50}) {
@@ -419,9 +452,6 @@ String noteSnippet(String note, String needle, {int before = 20, int after = 50}
   return '${from > 0 ? '…' : ''}${flat.substring(from, to)}${to < flat.length ? '…' : ''}';
 }
 
-bool _eqAt(String k, int from, int to, String needle) =>
-    to - from == needle.length && k.startsWith(needle, from);
-
 /// Whether [c]'s table is searched by name only (amenities: a playground's
 /// "reference" is an OSM id and ~97 % have no name — 560 k useless keys
 /// would cost 25–40 MB of browser memory, P2-8).
@@ -430,7 +460,7 @@ bool searchNamedOnly(PoiCategory c) => c.kind == PoiKind.amenity;
 /// The search keys of a table and, when only some rows have keys
 /// ([searchNamedOnly]), which row each key belongs to.
 class SearchKeyIndex {
-  final List<String> keys;
+  final KeyBlob keys;
 
   /// Row of key j; null = key j is row j.
   final Int32List? rows;
@@ -441,25 +471,140 @@ class SearchKeyIndex {
 
 final _tableKeys = Expando<SearchKeyIndex>('plannerSearchKeys');
 final _namedKeys = Expando<SearchKeyIndex>('plannerSearchKeysNamed');
-final _cityKeys = Expando<List<String>>('plannerCityKeys');
+final _cityKeys = Expando<KeyBlob>('plannerCityKeys');
 
 /// Folded names of a city list ([foldText]), built once per list object and
 /// cached (a new list — e.g. reloaded — gets new keys).
-List<String> cityKeys(List<City> list) =>
-    _cityKeys[list] ??= List<String>.generate(list.length, (i) => foldText(list[i].name), growable: false);
+KeyBlob cityKeys(List<City> list) {
+  final cached = _cityKeys[list];
+  if (cached != null) return cached;
+  final b = KeyBlobBuilder(list.length);
+  for (var i = 0; i < list.length; i++) {
+    b.add(foldText(list[i].name));
+  }
+  return _cityKeys[list] = b.build();
+}
 
 /// [cityKeys] built in slices of [b]'s budget.
 Future<void> _prepareCityKeys(List<City> list, _Budget b) async {
   if (_cityKeys[list] != null) return;
-  final keys = List<String>.filled(list.length, '');
+  final kb = KeyBlobBuilder(list.length);
   for (var i = 0; i < list.length; i++) {
     if ((i & 255) == 255 && b.timeUp()) {
       await b.pause();
       if (_cityKeys[list] != null) return; // built meanwhile (a sync search)
     }
-    keys[i] = foldText(list[i].name);
+    kb.add(foldText(list[i].name));
   }
-  _cityKeys[list] ??= keys;
+  _cityKeys[list] ??= kb.build();
+}
+
+/// The search keys of one list as ONE string, each key followed by `\n`
+/// (keys never contain one): key j is `blob[starts[j] .. starts[j+1] - 1)`.
+/// A search is a native `indexOf` hopping from one hit to the next — the
+/// cost follows the matches, not the number of keys — and there is no
+/// String object per key (≈ 16–24 B each × ~1 M keys). 2026-12-26.
+/// Read as a `List<String>` (a key's substring) for tests / tools.
+class KeyBlob extends ListBase<String> {
+  final String blob;
+
+  /// Start of each key, plus the end sentinel (`length + 1` entries).
+  final Int32List starts;
+  KeyBlob(this.blob, this.starts);
+
+  @override
+  int get length => starts.length - 1;
+  @override
+  set length(int _) => throw UnsupportedError('read-only');
+  @override
+  String operator [](int j) => blob.substring(starts[j], starts[j + 1] - 1);
+  @override
+  void operator []=(int j, String v) => throw UnsupportedError('read-only');
+
+  /// The key holding offset [p] of [blob] (binary search).
+  int keyAt(int p) {
+    var lo = 0, hi = starts.length - 2;
+    while (lo < hi) {
+      final mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= p) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+}
+
+/// Finds a needle in a [KeyBlob]'s string. Measured on the real keys (466 k
+/// keys, 14 M chars, 2026-12-26): in the browser the native `indexOf` is
+/// 5–20× faster than a key-by-key scan; in the Dart VM (the phone) `indexOf`
+/// is a plain loop — there a Boyer-Moore-Horspool search (skips up to the
+/// needle's length per step) is 2–4× faster than the key scan.
+class KeyFinder {
+  /// [horspool]: force the VM path (tests); default: native `indexOf` on the web.
+  KeyFinder(this.needle, {bool? horspool}) : _shift = (horspool ?? !_isWeb) ? _table(needle) : null;
+
+  static const _isWeb = bool.fromEnvironment('dart.library.js_interop');
+  final String needle;
+  final Int32List? _shift;
+
+  /// Horspool's bad-character shifts; characters share a slot by their low
+  /// byte (the smallest shift wins, so no match is ever skipped).
+  static Int32List _table(String nd) {
+    final m = nd.length;
+    final t = Int32List(256)..fillRange(0, 256, m);
+    for (var i = 0; i < m - 1; i++) {
+      t[nd.codeUnitAt(i) & 0xFF] = m - 1 - i;
+    }
+    return t;
+  }
+
+  /// First index of [needle] in [s] at or after [from], or -1.
+  int find(String s, int from) {
+    final shift = _shift;
+    if (shift == null) return s.indexOf(needle, from);
+    final nd = needle, m = nd.length, n = s.length;
+    if (m == 0) return from <= n ? from : -1;
+    final last = nd.codeUnitAt(m - 1);
+    var i = from + m - 1;
+    while (i < n) {
+      final c = s.codeUnitAt(i);
+      if (c == last) {
+        var k = 1;
+        while (k < m && s.codeUnitAt(i - k) == nd.codeUnitAt(m - 1 - k)) {
+          k++;
+        }
+        if (k == m) return i - m + 1;
+      }
+      i += shift[c & 0xFF];
+    }
+    return -1;
+  }
+}
+
+/// Appends keys one by one into a [KeyBlob].
+class KeyBlobBuilder {
+  KeyBlobBuilder([int expected = 1024]) : _starts = Int32List(expected + 1);
+  final _sb = StringBuffer();
+  Int32List _starts;
+  int _n = 0, _off = 0;
+
+  int get length => _n;
+
+  void add(String key) {
+    if (_n + 1 >= _starts.length) _starts = Int32List(_starts.length * 2 + 1024)..setAll(0, _starts);
+    _starts[_n++] = _off;
+    _sb
+      ..write(key)
+      ..writeCharCode(0x0A);
+    _off += key.length + 1;
+  }
+
+  KeyBlob build() {
+    _starts[_n] = _off;
+    return KeyBlob(_sb.toString(), Int32List.fromList(Int32List.sublistView(_starts, 0, _n + 1)));
+  }
 }
 
 Expando<SearchKeyIndex> _keysFor(bool namedOnly) => namedOnly ? _namedKeys : _tableKeys;
@@ -520,13 +665,13 @@ class _KeyBuilder {
   _KeyBuilder(this.t, this.namedOnly);
   final RefTable t;
   final bool namedOnly;
-  final keys = <String>[];
+  late final keys = KeyBlobBuilder(namedOnly ? 1024 : t.length);
   var _rows = Int32List(0);
   var _next = 0; // next row to look at
   var _buf = Uint8List(256);
 
-  SearchKeyIndex index() =>
-      SearchKeyIndex(keys, namedOnly ? Int32List.fromList(Int32List.sublistView(_rows, 0, keys.length)) : null);
+  SearchKeyIndex index() => SearchKeyIndex(
+      keys.build(), namedOnly ? Int32List.fromList(Int32List.sublistView(_rows, 0, keys.length)) : null);
 
   /// Builds until done (true) or [timeUp] — asked every 64 rows — says stop.
   bool run(bool Function()? timeUp) {
