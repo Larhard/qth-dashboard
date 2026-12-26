@@ -186,7 +186,7 @@ class Palette {
   Color get trk        => day ? kDTrk   : kN2;
   Color get emergency  => day ? kDEmg   : kN0;
   Color get nav        => day ? kDNav   : kN1;
-  Color get navLabel   => day ? kDNavL  : kN3;
+  Color get navLabel   => day ? kDNavL  : kN2; // night: kN3 read as disabled (2026-12-26)
   Color get stale      => day ? kDStale : kN1;
   Color get amber      => day ? kDAmb   : kN2;
   Color get amberLabel => day ? kDAmbs  : kN3;

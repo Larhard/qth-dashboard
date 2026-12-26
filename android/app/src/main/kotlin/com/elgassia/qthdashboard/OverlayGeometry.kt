@@ -34,7 +34,7 @@ object OverlayGeometry {
     fun markerExtent(shape: Int, r: Double) = when (shape) {
         SQUARE -> r * 0.9 * sqrt(2.0)
         DIAMOND -> r * 1.25
-        TRIANGLE -> r * 1.4
+        TRIANGLE -> r * 1.55
         else -> r
     }
 

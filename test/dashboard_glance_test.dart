@@ -574,6 +574,9 @@ void main() {
       expect(px(tri, 20, 17), lessThan(60), reason: 'the "!" bar is black inside the triangle');
       expect(px(dia, 20, 17), greaterThan(200), reason: 'the diamond is solid there');
       expect(px(tri, 20, 26), greaterThan(200), reason: 'triangle base filled');
+      // MOB and waypoint the same size: equal filled area (± the "!").
+      int area(List<int> b) => [for (var i = 0; i < b.length; i += 4) b[i]].where((v) => v > 128).length;
+      expect(area(tri) / area(dia), inInclusiveRange(0.8, 1.05), reason: 'triangle area vs diamond');
     });
 
     group('markers at (nearly) the same bearing stay visible', () {
@@ -639,7 +642,7 @@ void main() {
       expect(BearingRingPainter.markerRadius(96) * MarkerKind.mob.sizeScale, greaterThanOrEqualTo(11));
     });
 
-    testWidgets('the same shape sits next to each row: POI circle, nav and MOB diamond', (t) async {
+    testWidgets('the same shape sits next to each row (POI circle, nav diamond, MOB triangle); both waypoints the same size', (t) async {
       addTearDown(t.view.reset);
       addTearDown(clearWaypoints);
       clearWaypoints();
@@ -653,6 +656,21 @@ void main() {
       expect(glyphIn(CitySection), MarkerShape.circle);
       expect(glyphIn(NavWaypointCard), MarkerShape.diamond);
       expect(glyphIn(MobSection), MarkerShape.triangle);
+      // Both waypoints look the same size (user report 2026-12-26): glyph,
+      // name, bearing and distance text, and the dial.
+      Size glyphSize(Type row) =>
+          t.getSize(find.descendant(of: find.byType(row), matching: find.byType(MarkerGlyph)));
+      expect(glyphSize(NavWaypointCard), glyphSize(MobSection));
+      List<double?> fonts(Type row) => [
+            for (final w in t.widgetList<Text>(find.descendant(of: find.byType(row), matching: find.byType(Text))))
+              if (w.key != const ValueKey('holdToClearHint')) w.style?.fontSize
+          ];
+      final navF = fonts(NavWaypointCard), mobF = fonts(MobSection);
+      expect(mobF.sublist(0, 3), navF.sublist(0, 3), reason: 'name, bearing, distance sizes');
+      Size dial(Type row) => t.getSize(find
+          .descendant(of: find.byType(row), matching: find.byType(CustomPaint))
+          .at(1)); // [0]: the hold-to-clear border
+      expect(dial(NavWaypointCard), dial(MobSection));
     });
 
     test('the second POI row: a square, unlike the first row and the waypoints', () {

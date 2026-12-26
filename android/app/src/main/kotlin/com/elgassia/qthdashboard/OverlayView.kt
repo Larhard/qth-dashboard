@@ -91,7 +91,8 @@ class OverlayView(context: Context) : View(context) {
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val regular = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+    // Names in medium weight: thin regular strokes in a night red read dim.
+    private val regular = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val bold = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     private val text = Paint(Paint.ANTI_ALIAS_FLAG)
     private val letter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -182,15 +183,17 @@ class OverlayView(context: Context) : View(context) {
                 val gy = y - lineText * 0.36f
                 if (shape == ANCHOR) drawAnchor(canvas, lx + glyphR, gy, glyphR * 1.15f, color)
                 else {
-                    // Sized to fit the glyph box as on the dashboard (MarkerGlyph).
-                    val r = glyphR * 1.25f / max(1.25f, G.markerExtent(shape, 1.0).toFloat())
+                    // One r for every shape, as on the dashboard (MarkerGlyph).
+                    val r = glyphR
                     fill.color = color; shapePath(lx + glyphR, gy, r, shape); canvas.drawPath(path, fill)
                     if (shape == G.TRIANGLE) drawBang(canvas, lx + glyphR, gy, r)
                 }
                 lx += glyphR * 2 + dp(5f)
             }
-            // Stale fix: the figures are old — drawn dimmed.
-            text.color = if (gpsStale && shape != ANCHOR) withAlpha(color, 110) else color
+            // Stale fix: only the figures are old — they are drawn dimmed (not
+            // the name, which stays readable; "GPS?" says why).
+            val nameColor = color
+            text.color = if (gpsStale && shape != ANCHOR) withAlpha(color, 150) else color
             // The value flush-right FIRST (always visible), bold like the dashboard's
             // distance; then the label cropped to the room that is left.
             val value = if (i < lineValues.size) lineValues[i] else ""
@@ -201,6 +204,7 @@ class OverlayView(context: Context) : View(context) {
             // one): it changes only on re-layout, so the ellipsis is cached.
             text.typeface = regular; text.textSize = lineText
             text.textAlign = Paint.Align.LEFT
+            text.color = nameColor
             canvas.drawText(fitted(i, lineLabels[i], rightX - lx - valueTemplateW - dp(6f)), lx, y, text)
         }
     }
@@ -332,7 +336,7 @@ class OverlayView(context: Context) : View(context) {
                 path.moveTo(x, y - dd); path.lineTo(x + dd, y); path.lineTo(x, y + dd); path.lineTo(x - dd, y); path.close()
             }
             G.TRIANGLE -> {
-                val t = r * 1.4f // circumradius, centred on the centroid
+                val t = r * 1.55f // circumradius (= the diamond's area), centred on the centroid
                 path.moveTo(x, y - t); path.lineTo(x + t * 0.866f, y + t * 0.5f); path.lineTo(x - t * 0.866f, y + t * 0.5f)
                 path.close()
             }
@@ -378,7 +382,7 @@ class OverlayView(context: Context) : View(context) {
 
     /** The black "!" in the MOB triangle of "radius" r (as paintMarkerShape). */
     private fun drawBang(c: Canvas, x: Float, y: Float, r: Float) {
-        val t = r * 1.4f
+        val t = r * 1.55f
         stroke.color = Color.BLACK; stroke.strokeWidth = t * 0.17f; stroke.strokeCap = Paint.Cap.ROUND
         c.drawLine(x, y - t * 0.42f, x, y + t * 0.02f, stroke)
         fill.color = Color.BLACK; c.drawCircle(x, y + t * 0.25f, t * 0.095f, fill)

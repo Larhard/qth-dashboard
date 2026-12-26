@@ -46,7 +46,7 @@ class OverlayGeometryTest {
         assertEquals(1.0, G.markerExtent(G.CIRCLE, 1.0), 1e-9)
         assertEquals(0.9 * Math.sqrt(2.0), G.markerExtent(G.SQUARE, 1.0), 1e-9)
         assertEquals(1.25, G.markerExtent(G.DIAMOND, 1.0), 1e-9)
-        assertEquals(1.4, G.markerExtent(G.TRIANGLE, 1.0), 1e-9)
+        assertEquals(1.55, G.markerExtent(G.TRIANGLE, 1.0), 1e-9)
         // Codes = Dart MarkerShape.index (circle, square, diamond, triangle).
         assertEquals(listOf(0, 1, 2, 3), listOf(G.CIRCLE, G.SQUARE, G.DIAMOND, G.TRIANGLE))
     }

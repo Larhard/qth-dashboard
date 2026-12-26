@@ -21,6 +21,28 @@ Widget _relArrow(DashboardVm vm, double bearingDeg, Color color, double size) =>
 
 /// The small dim "hold 3 s to clear" hint on the MOB / nav cards: a tap does
 /// nothing there (§5.8 deliberate gesture), so say what does.
+/// Sizes shared by the nav-waypoint card and the MOB card, so the two
+/// waypoints look alike (dial, name, figures, hint, padding — user report
+/// 2026-12-26: they looked like different sizes). They differ by colour,
+/// marker shape and MOB's extra position block only.
+class _WptMetrics {
+  final double arrow, name, data, hint, gap;
+  final EdgeInsets padding;
+  const _WptMetrics._(this.arrow, this.name, this.data, this.hint, this.gap, this.padding);
+  static const portrait = _WptMetrics._(56, 18, 22, 10, 12, EdgeInsets.fromLTRB(12, 8, 12, 8));
+  static const landscape = _WptMetrics._(42, 14, 17, 9, 10, EdgeInsets.fromLTRB(10, 5, 10, 5));
+  static _WptMetrics of(bool landscape) => landscape ? _WptMetrics.landscape : _WptMetrics.portrait;
+
+  TextStyle nameStyle(Color c) => TextStyle(fontSize: name, fontWeight: FontWeight.w800, color: c, letterSpacing: 1.2);
+  TextStyle bearingStyle(Color c) =>
+      TextStyle(fontSize: data, color: c, fontFeatures: const [FontFeature.tabularFigures()]);
+  TextStyle distStyle(Color c, {double scale = 1, bool emphasis = false}) => TextStyle(
+      fontSize: data * scale,
+      color: c,
+      fontWeight: emphasis ? FontWeight.w800 : FontWeight.w600,
+      fontFeatures: const [FontFeature.tabularFigures()]);
+}
+
 Widget _holdHint(Palette pal, double fontSize) => Text(
       'hold ${DisplayTuning.holdToClearMs ~/ 1000} s to clear',
       key: const ValueKey('holdToClearHint'),
@@ -90,9 +112,11 @@ class NavWaypointCard extends StatelessWidget {
     final d = haversineKm(pos.latitude, pos.longitude, wp.lat, wp.lon);
     final navColor = pal.nav;
     final navSub = pal.navLabel;
-    final arrowSz = (landscape ? 36.0 : 50.0) * (emphasis ? 1.4 : 1);
-    final dataFz = landscape ? 16.0 : 22.0;
-    final distFz = dataFz * (emphasis ? 1.35 : 1);
+    // The name is the row's identity: as bright as the POI / MOB names at
+    // night (kN1), not the sub-text red.
+    final navName = pal.pick(kDNavL, kN1);
+    final m = _WptMetrics.of(landscape);
+    final arrowSz = m.arrow * (emphasis ? 1.4 : 1);
     return Padding(
       padding: const EdgeInsets.all(3),
       child: Listener(
@@ -104,40 +128,32 @@ class NavWaypointCard extends StatelessWidget {
               vm.holdTarget == WptHoldTarget.nav ? vm.clearProgress : 0.0,
               dayMode: vm.dayMode),
           child: Padding(
-            padding: landscape
-                ? const EdgeInsets.fromLTRB(10, 5, 10, 5)
-                : const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            padding: m.padding,
             child: Row(children: [
               _relArrow(vm, b, navColor, arrowSz),
-              const SizedBox(width: 10),
+              SizedBox(width: m.gap),
               Expanded(child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(children: [
-                    // Same shape as the nav (= MOB) marker on the compass ring.
-                    MarkerGlyph(MarkerKind.nav.shape, color: navColor, size: 12),
+                    // Same shape as the nav marker on the compass ring.
+                    MarkerGlyph(MarkerKind.nav.shape, color: navColor, size: m.name * 0.8),
                     const SizedBox(width: 6),
                     Flexible(
-                      child: Text(wp.name,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 14, color: navSub, letterSpacing: 1.2)),
+                      child: Text(wp.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: m.nameStyle(navName)),
                     ),
                     const SizedBox(width: 8),
-                    _holdHint(pal, landscape ? 9 : 10),
+                    _holdHint(pal, m.hint),
                   ]),
                   FittedBox(
                     fit: BoxFit.scaleDown,
                     alignment: Alignment.centerLeft,
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Text('${b.round()}°',
-                          style: TextStyle(fontSize: dataFz, color: navSub,
-                              fontFeatures: const [FontFeature.tabularFigures()])),
-                      const SizedBox(width: 12),
+                      Text('${b.round()}°', style: m.bearingStyle(navSub)),
+                      SizedBox(width: m.gap),
                       Text(formatDistanceUnit(d, vm.speedUnit),
                           key: const ValueKey('navDistance'),
-                          style: TextStyle(fontSize: distFz, color: navColor,
-                              fontWeight: emphasis ? FontWeight.w800 : FontWeight.w600,
-                              fontFeatures: const [FontFeature.tabularFigures()])),
+                          style: m.distStyle(navColor, scale: emphasis ? 1.35 : 1, emphasis: emphasis)),
                     ]),
                   ),
                 ],
@@ -193,9 +209,7 @@ class MobSection extends StatelessWidget {
     final cName = pal.pick(kDEmg, kN1);
     final cData = pal.pick(kDEmg, kN2);
     final cCoords = pal.pick(kDEmgS, kN2);
-    final arrowSize = portrait ? 60.0 : 46.0;
-    final nameFontSize = portrait ? 20.0 : 14.0;
-    final dataFontSize = portrait ? 22.0 : 17.0;
+    final m = _WptMetrics.of(!portrait);
     final coordFontSize = portrait ? 14.0 : 11.0;
 
     Widget dataRow(String left, String right, {Color? rightColor, Key? rightKey}) {
@@ -233,17 +247,14 @@ class MobSection extends StatelessWidget {
               vm.holdTarget == WptHoldTarget.emergency ? vm.clearProgress : 0.0,
               dayMode: vm.dayMode),
           child: Padding(
-            padding: portrait
-                ? const EdgeInsets.fromLTRB(14, 12, 14, 14)
-                : const EdgeInsets.fromLTRB(10, 5, 10, 5),
+            padding: m.padding,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    _relArrow(vm, b, cName, arrowSize),
-                    const SizedBox(width: 14),
+                  children: [ // dial centred on the name + figures, as in the nav card
+                    _relArrow(vm, b, cName, m.arrow),
+                    SizedBox(width: m.gap),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -255,29 +266,19 @@ class MobSection extends StatelessWidget {
                                 alignment: Alignment.centerLeft,
                                 child: Row(mainAxisSize: MainAxisSize.min, children: [
                                   // Same shape as the MOB marker on the compass ring.
-                                  MarkerGlyph(MarkerKind.mob.shape, color: cName, size: nameFontSize * 0.8),
+                                  MarkerGlyph(MarkerKind.mob.shape, color: cName, size: m.name * 0.8),
                                   const SizedBox(width: 6),
-                                  Text(mob.name,
-                                    style: TextStyle(
-                                        fontSize: nameFontSize, fontWeight: FontWeight.w900,
-                                        color: cName, letterSpacing: 1.5)),
+                                  Text(mob.name, style: m.nameStyle(cName)),
                                 ]),
                               ),
                             ),
                             const SizedBox(width: 8),
-                            _holdHint(pal, portrait ? 11 : 9),
+                            _holdHint(pal, m.hint),
                           ]),
                           Row(children: [
-                            Text('${b.round()}°',
-                                style: TextStyle(
-                                    fontSize: dataFontSize, color: cData,
-                                    fontFeatures: const [FontFeature.tabularFigures()])),
-                            const SizedBox(width: 14),
-                            Text(formatDistanceUnit(d, vm.speedUnit),
-                                style: TextStyle(
-                                    fontSize: dataFontSize, color: cName,
-                                    fontWeight: FontWeight.w600,
-                                    fontFeatures: const [FontFeature.tabularFigures()])),
+                            Text('${b.round()}°', style: m.bearingStyle(cData)),
+                            SizedBox(width: m.gap),
+                            Text(formatDistanceUnit(d, vm.speedUnit), style: m.distStyle(cName)),
                           ]),
                         ],
                       ),
