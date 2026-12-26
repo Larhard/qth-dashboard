@@ -34,9 +34,8 @@ void main() {
           if (ca.count == 1 && cb.count == 1) continue;
           final dx = (unitX(ca.lon) - unitX(cb.lon)) * worldPx, dy = (unitY(ca.lat) - unitY(cb.lat)) * worldPx;
           final d = math.sqrt(dx * dx + dy * dy);
-          // A kept bubble may grow after absorbing others: allow that slack
-          // only for bubbles that absorbed some (greedy single pass).
-          expect(d, greaterThan((r(ca.count) + r(cb.count)) * 0.75), reason: 'z$zoom: $ca vs $cb');
+          // Drawn sizes are those of the merged counts; none overlap.
+          expect(d, greaterThanOrEqualTo(r(ca.count) + r(cb.count) + 1 - 1e-9), reason: 'z$zoom: $ca vs $cb');
         }
       }
       for (var k = 1; k < out.length; k++) {
@@ -54,6 +53,7 @@ void main() {
     expect(m.single.count, 59);
     expect(m.single.index, 1, reason: 'the bigger one represents it');
     expect(m.single.lon, closeTo(8 * px * 12 / 59, 1e-12));
+    expect(PoiScene.radiusPx(m.single.count), PoiScene.radiusPx(59), reason: 'sized by its total, like any 59');
     final far = PointCluster(0, 200 * px, 3, 3);
     expect(mergeOverlapping([a, far], worldPx: w, radiusPx: r), hasLength(2));
     final d1 = PointCluster(0, 0, 1, 4), d2 = PointCluster(0, 2 * px, 1, 5);

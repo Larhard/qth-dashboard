@@ -61,6 +61,21 @@ class PointCluster {
 /// visible ones, not all points), via a uniform screen grid.
 List<PointCluster> mergeOverlapping(List<PointCluster> cs,
     {required double worldPx, required double Function(int count) radiusPx, double gapPx = 1}) {
+  // A bubble that absorbs others moves to their weighted middle and grows
+  // (its size is that of its total count, as if grouped so at once), so it
+  // may now touch one checked before: repeat until nothing overlaps
+  // (normally one or two passes over the visible bubbles).
+  var out = cs;
+  for (var pass = 0; pass < 8; pass++) {
+    final next = _mergePass(out, worldPx: worldPx, radiusPx: radiusPx, gapPx: gapPx);
+    if (identical(next, out)) break;
+    out = next;
+  }
+  return out;
+}
+
+List<PointCluster> _mergePass(List<PointCluster> cs,
+    {required double worldPx, required double Function(int count) radiusPx, required double gapPx}) {
   final n = cs.length;
   if (n < 2) return cs;
   final order = List<int>.generate(n, (i) => i)
