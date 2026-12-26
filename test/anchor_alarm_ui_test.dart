@@ -249,6 +249,43 @@ void main() {
       expect(svc.isMuted, isTrue);
     });
 
+    testWidgets('"Remove animations" on: a short press still does not mute; the hold is 3 real seconds', (t) async {
+      // Field report 2026-12-26: the alarm was dismissed at once. With
+      // animations disabled Flutter ran the 3 s hold at 5 % (~150 ms).
+      t.platformDispatcher.accessibilityFeaturesTestValue = const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(t.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      await pumpApp(t);
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(level: 2, drag: 2, dist: 70));
+      await t.pump();
+      nativeSnapshot = _snap(level: 2, drag: 2, dist: 70);
+      afterMute = _snap(level: 0, drag: 2, dist: 70, mutedDrag: true);
+
+      final hold = find.byKey(const ValueKey('anchorMuteHold'));
+      var g = await t.startGesture(t.getCenter(hold));
+      for (var i = 0; i < 30; i++) {
+        await t.pump(const Duration(milliseconds: 16)); // ~0.5 s of frames
+      }
+      await g.up();
+      for (var i = 0; i < 60; i++) {
+        await t.pump(const Duration(milliseconds: 16)); // the sweep runs back
+      }
+      expect(calls, isNot(contains('muteAnchor')), reason: 'half a second is not a mute');
+      expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
+
+      g = await t.startGesture(t.getCenter(hold));
+      for (var i = 0; i < 100; i++) {
+        await t.pump(const Duration(milliseconds: 16)); // 1.6 s
+      }
+      expect(calls, isNot(contains('muteAnchor')), reason: 'still holding, not 3 s yet');
+      for (var i = 0; i < 100; i++) {
+        await t.pump(const Duration(milliseconds: 16)); // 3.2 s in all
+      }
+      await g.up();
+      await t.pump();
+      expect(calls, contains('muteAnchor'));
+    });
+
     testWidgets('a hold restarts when the shown causes change under the finger', (t) async {
       await pumpApp(t);
       svc.debugSetActive();

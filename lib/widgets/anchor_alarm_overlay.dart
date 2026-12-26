@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show Ticker;
 import '../services/anchor_service.dart';
 import '../theme/palette.dart';
 
@@ -37,12 +38,34 @@ class _AnchorAlarmHostState extends State<AnchorAlarmHost>
     with TickerProviderStateMixin, WidgetsBindingObserver {
   /// Snapshot poll period while anchored (foreground only).
   static const pollEvery = Duration(seconds: 1);
+  /// The deliberate hold that mutes.
+  static const muteHold = Duration(seconds: 3);
+
+  // Both run in real time: AnimationBehavior.preserve. With the default, a
+  // phone set to "Remove animations" (some turn it on in battery saver) runs
+  // every animation at 5 % of its length — the 3 s hold became ~150 ms, a tap
+  // muted the alarm (field report 2026-12-26), and the strobe would flicker.
   // Strobe runs only while the alarm splash is shown — zero cost otherwise.
-  late final AnimationController _strobe =
-      AnimationController(vsync: this, duration: const Duration(milliseconds: 700));
+  late final AnimationController _strobe = AnimationController(
+      vsync: this, duration: const Duration(milliseconds: 700), animationBehavior: AnimationBehavior.preserve);
   late final AnimationController _mute =
-      AnimationController(vsync: this, duration: const Duration(seconds: 3))
+      AnimationController(vsync: this, duration: muteHold, animationBehavior: AnimationBehavior.preserve)
         ..addStatusListener(_onMuteStatus);
+
+  /// Time the finger has been down in the current hold (frame clock: real
+  /// time on the phone, never scaled by the animation setting) — a mute also
+  /// needs [muteHold] of it, whatever the animation did.
+  late final Ticker _holdTicker = createTicker((e) => _heldFor = e);
+  Duration _heldFor = Duration.zero;
+
+  /// Sweep position when the current press began (a quick re-press resumes
+  /// a partly reversed sweep: only the rest of the 3 s is then needed).
+  double _holdFrom = 0;
+
+  void _resetHeld() {
+    if (_holdTicker.isActive) _holdTicker.stop();
+    _heldFor = Duration.zero;
+  }
 
   final _svc = AnchorService.instance;
   Timer? _poll;
@@ -66,6 +89,7 @@ class _AnchorAlarmHostState extends State<AnchorAlarmHost>
     WidgetsBinding.instance.removeObserver(this);
     _poll?.cancel();
     _svc.revision.removeListener(_onAnchor);
+    _holdTicker.dispose();
     _strobe.dispose();
     _mute.dispose();
     super.dispose();
@@ -95,13 +119,28 @@ class _AnchorAlarmHostState extends State<AnchorAlarmHost>
     // Remember what was on screen when the hold started.
     if (_mute.value > 0 && _holdKey == null) _holdKey = _svc.shownKey;
     if (_mute.value == 0) _holdKey = null;
+    // The real-time clock of the hold: runs while the sweep moves forward.
+    if (_mute.status == AnimationStatus.forward) {
+      if (!_holdTicker.isActive) {
+        _holdFrom = _mute.value;
+        _holdTicker.start();
+      }
+    } else if (_mute.status != AnimationStatus.completed) {
+      _resetHeld();
+    }
   }
 
   void _onMuteStatus(AnimationStatus s) {
+    if (s == AnimationStatus.reverse || s == AnimationStatus.dismissed) _resetHeld();
     if (s != AnimationStatus.completed) return;
+    // The real time held must match the sweep made — never shorter.
+    final heldLongEnough =
+        _heldFor >= muteHold * (1 - _holdFrom) - const Duration(milliseconds: 100);
     final sameAsShown = _holdKey == null || _holdKey == _svc.shownKey;
     _mute.reset();
     _holdKey = null;
+    _resetHeld();
+    if (!heldLongEnough) return; // never shorter than the deliberate hold
     if (!sameAsShown) return; // the alarm changed under the finger: hold again
     _svc.mute(shownLevels: _svc.shownLevels, shownState: _svc.level.index);
   }

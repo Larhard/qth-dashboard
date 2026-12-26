@@ -299,14 +299,34 @@ class AnchorControllerTest {
         assertEquals(State.ALARM, c.state)
     }
 
-    @Test fun clearedCauseForgetsItsMute() {
+    @Test fun clearedCauseForgetsItsMuteOnlyAfterStayingClear() {
         drop()
         hold(45.0, 5)
         c.mute()
-        hold(10.0, 2)                          // back inside: DRAG cleared
-        assertFalse(c.isMuted(Cause.DRAG))
+        hold(10.0, 2)                          // back inside briefly: still muted
+        assertTrue(c.mutedLevelsForTest()[Cause.DRAG.ordinal] > 0)
+        hold(10.0, 60)                         // clear for a minute: forgotten
+        assertEquals(0, c.mutedLevelsForTest()[Cause.DRAG.ordinal])
         hold(45.0, 5)
-        assertEquals(State.WARNING, c.state)   // rings again
+        assertEquals(State.WARNING, c.state)   // a new drag rings
+    }
+
+    @Test fun jitterAcrossTheRadiusAfterAMuteDoesNotReRing() {
+        // Field report 2026-12-26: mute, then the alarm came back seconds later
+        // as GPS jitter took the boat in and out across the radius.
+        drop()
+        hold(60.0, 9)
+        assertEquals(State.ALARM, c.state)
+        c.mute()
+        assertEquals(State.SAFE, c.state)
+        repeat(6) {
+            hold(30.0, 3)                      // a few fixes back inside (cleared)
+            hold(62.0, 9)                      // outside again, same level
+            assertEquals(State.SAFE, c.state)
+            assertEquals(HwMode.NONE, hw.mode)
+        }
+        hold(90.0, 2)                          // really worse (beyond the margin): rings
+        assertEquals(State.ALARM, c.state)
     }
 
     @Test fun batteryLevels() {
@@ -375,8 +395,11 @@ class AnchorControllerTest {
         assertEquals(State.WARNING, c.state)   // inside the hysteresis band
         hold(2.0, 1)
         assertEquals(State.SAFE, c.state)
-        // …and a mute at warning is forgotten once clear, so it rings again.
+        // …and a mute at warning is forgotten once clear for a minute, so it
+        // rings again (a shorter return keeps it: GPS jitter).
         hold(6.0, 5); c.mute(); hold(1.0, 1); hold(6.0, 5)
+        assertEquals(State.SAFE, c.state)
+        hold(1.0, 65); hold(6.0, 5)
         assertEquals(State.WARNING, c.state)
     }
 
@@ -505,7 +528,9 @@ class AnchorControllerTest {
         assertEquals(2, c.level(Cause.GPS))
         assertTrue(c.isMuted(Cause.GPS))
         assertEquals(State.SAFE, c.state)
-        second(5.0)                                // a GPS fix: positive evidence
+        second(5.0)                                // a GPS fix: positive evidence…
+        assertEquals(2, store.saved!!.mutedLevels[Cause.GPS.ordinal])
+        hold(5.0, 60)                              // …kept for a minute of it
         assertEquals(0, store.saved!!.mutedLevels[Cause.GPS.ordinal])
     }
 

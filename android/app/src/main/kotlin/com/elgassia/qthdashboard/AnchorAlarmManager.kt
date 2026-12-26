@@ -203,6 +203,7 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) : Anch
         cur = Mode.NONE
         handler.removeCallbacks(warningRunnable)
         handler.removeCallbacks(flashRunnable)
+        handler.removeCallbacks(vibrateRunnable)
         handler.removeCallbacks(testAutoStop)
         stopAudio()
         try { vibrator.cancel() } catch (_: Exception) {}
@@ -450,20 +451,48 @@ class AnchorAlarmManager private constructor(private val appCtx: Context) : Anch
     // Vibration / flashlight / wake lock
     // ─────────────────────────────────────────────────────────────────────────
 
-    private fun vibrateShort() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 80L, 60L, 80L), -1))
-        } else {
-            @Suppress("DEPRECATION") vibrator.vibrate(longArrayOf(0L, 80L, 60L, 80L), -1)
+    /**
+     * Vibrates [pattern] once, as an ALARM.  Without the alarm usage Android 10+
+     * silently drops vibrations from a background process ("Ignoring incoming
+     * vibration as process is background") — and the anchor alarm normally
+     * rings from the background service: no vibration at all (field report
+     * 2026-12-26).  The alarm usage also passes DND and "touch vibration off".
+     */
+    private fun vibrateAlarm(pattern: LongArray) {
+        try {
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> vibrator.vibrate(
+                    VibrationEffect.createWaveform(pattern, -1),
+                    android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_ALARM))
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O -> @Suppress("DEPRECATION") vibrator.vibrate(
+                    VibrationEffect.createWaveform(pattern, -1),
+                    AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+                else -> @Suppress("DEPRECATION") vibrator.vibrate(pattern, -1)
+            }
+        } catch (_: Exception) {}
+    }
+
+    private fun vibrateShort() = vibrateAlarm(longArrayOf(0L, 80L, 60L, 80L))
+
+    private val alarmVibration = longArrayOf(0L, 600L, 200L, 600L, 200L)
+    private val alarmVibrationMs = alarmVibration.sum()
+
+    /** The alarm pattern, re-issued every cycle while ringing (not one
+     *  repeating vibration): any other vibration — a touch haptic, a
+     *  notification — replaces a running one, and a repeat would never come
+     *  back after that. */
+    private val vibrateRunnable = object : Runnable {
+        override fun run() {
+            if (cur != Mode.ALARM) return
+            vibrateAlarm(alarmVibration)
+            handler.postDelayed(this, alarmVibrationMs)
         }
     }
 
     private fun vibrateContinuous() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 600L, 200L, 600L, 200L), 0))
-        } else {
-            @Suppress("DEPRECATION") vibrator.vibrate(longArrayOf(0L, 600L, 200L, 600L, 200L), 0)
-        }
+        handler.removeCallbacks(vibrateRunnable)
+        handler.post(vibrateRunnable)
     }
 
     private fun setTorch(on: Boolean) {

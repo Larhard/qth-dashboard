@@ -161,12 +161,21 @@ object AnchorController {
     private var muteDragDistM = 0.0
     /** clock() when each cause was muted (reminder for muted ALARM-level causes). */
     private val mutedAtMs = LongArray(CAUSES)
+    /** clock() since when each muted cause has been continuously clear (0 = not
+     *  clear).  Its mute is forgotten only after MUTE_FORGET_CLEAR_MS of that —
+     *  GPS jitter across the radius must not re-ring a muted alarm a few
+     *  seconds later (field report 2026-12-26).  Not persisted: after a
+     *  restart the wait simply starts again. */
+    private val clearSinceMs = LongArray(CAUSES)
     /** Battery % when BATTERY was muted (re-rings at the final step below it). */
     private var muteBattPct = 100
     /** ALARM latched (until mute() or lift). */
     private var latched = false
 
     fun level(c: Cause): Int = levels[c.ordinal]
+
+    /** Muted level per cause (tests). */
+    internal fun mutedLevelsForTest(): IntArray = mutedLevels.copyOf()
     /** A cause is muted: it is active and its mute still covers it. */
     fun isMuted(c: Cause): Boolean = levels[c.ordinal] > 0 && mutedLevels[c.ordinal] > 0
     /** Muted while at least one cause is still active ("muted and outside"). */
@@ -237,6 +246,9 @@ object AnchorController {
                 // evidence of clearing); one now inside forgets it.
                 rawPosLevel = rawPositionLevel()
                 levels[Cause.DRAG.ordinal] = 0
+                // A deliberate change, not jitter: inside now → the mute goes at
+                // once (no MUTE_FORGET_CLEAR_MS wait).
+                if (hasFix && rawPosLevel == 0) clearMute(Cause.DRAG)
                 evaluate()
             } else {
                 onStateChanged?.invoke()
@@ -311,13 +323,13 @@ object AnchorController {
     }
 
     private fun clearMutes() {
-        levels.fill(0); mutedLevels.fill(0); mutedAtMs.fill(0L)
+        levels.fill(0); mutedLevels.fill(0); mutedAtMs.fill(0L); clearSinceMs.fill(0L)
         muteDragDistM = 0.0; muteBattPct = 100
     }
 
     private fun clearMute(c: Cause) {
         val i = c.ordinal
-        mutedLevels[i] = 0; mutedAtMs[i] = 0L
+        mutedLevels[i] = 0; mutedAtMs[i] = 0L; clearSinceMs[i] = 0L
         if (c == Cause.DRAG) muteDragDistM = 0.0
         if (c == Cause.BATTERY) muteBattPct = 100
     }
@@ -511,9 +523,15 @@ object AnchorController {
             val i = c.ordinal
             val lvl = levels[i]
             if (lvl == 0) {
-                if (clearedFor(c)) clearMute(c)
+                if (mutedLevels[i] > 0 && clearedFor(c)) {
+                    if (clearSinceMs[i] == 0L) clearSinceMs[i] = now
+                    if (now - clearSinceMs[i] >= T.MUTE_FORGET_CLEAR_MS) clearMute(c)
+                } else if (mutedLevels[i] == 0) {
+                    clearSinceMs[i] = 0L
+                }
                 continue
             }
+            clearSinceMs[i] = 0L // back (at ≤ the muted level it stays muted; worse rings below)
             if (mutedLevels[i] > 0 && (worse(c, lvl) || remindDue(c, lvl, now))) clearMute(c)
             if (mutedLevels[i] == 0) ring = max(ring, lvl)
         }

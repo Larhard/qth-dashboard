@@ -98,6 +98,10 @@ object Tuning {
         // A muted ALARM-level cause that is still active rings again after this
         // long (a reminder: a muted alarm must not be forgotten for hours).
         const val MUTE_REMIND_MS = 15 * 60_000L
+        /** A muted cause must stay clear this long before its mute is forgotten
+         *  (a later return then rings as new).  Shorter flickers (GPS jitter
+         *  across the radius) keep the mute; getting WORSE still rings at once. */
+        const val MUTE_FORGET_CLEAR_MS = 60_000L
 
         // Siren self-check: when the alarm mode is set but the audio is not
         // actually playing (AudioTrack failed), retry with exponential backoff
