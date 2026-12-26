@@ -15,9 +15,12 @@ app.*.map.json
 
 # ── Android ───────────────────────────────────────────────────────────────────
 android/.gradle/
-android/local.properties          # machine-specific SDK/NDK paths
-android/key.properties            # signing credentials — NEVER commit
-android/app/google-services.json  # Firebase — add only if used
+# machine-specific SDK/NDK paths
+android/local.properties
+# signing credentials — NEVER commit
+android/key.properties
+# Firebase — add only if used
+android/app/google-services.json
 /android/app/debug
 /android/app/profile
 /android/app/release
@@ -27,7 +30,8 @@ android/app/google-services.json  # Firebase — add only if used
 *.iml
 *.ipr
 *.iws
-.vscode/          # VS Code launch configs are usually machine-specific
+# VS Code launch configs are usually machine-specific
+.vscode/
 
 # ── OS ────────────────────────────────────────────────────────────────────────
 .DS_Store
@@ -88,9 +92,13 @@ migrate_working_dir/
 scripts/.ports_cache.json
 
 # ── Security ──────────────────────────────────────────────────────────────────
-android/key.properties       # release signing credentials — NEVER commit
-*.jks                        # Java keystores
+# release signing credentials — NEVER commit
+android/key.properties
+# Java keystores
+*.jks
 *.keystore
+# The release signing key (docs/android-distribution.md) - never commit it.
+qth-release.jks
 
 # Versioned release APKs from scripts/release
 /dist/
