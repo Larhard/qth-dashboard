@@ -589,10 +589,26 @@ class _BestK {
 /// place), then bucket them into the grid (count per cell, then place). [run]
 /// can stop between rows and resume, which is what lets [RefTable.fromBytesAsync]
 /// time-slice the work; [RefTable.fromBytes] runs it in one go.
+/// Number of line breaks in [b].
+int countLines(Uint8List b) {
+  var n = 0;
+  for (var i = 0; i < b.length; i++) {
+    if (b[i] == 0x0A) n++;
+  }
+  return n;
+}
+
+/// Number of lines in [b] (a last one without a break counted): sizes the
+/// per-row arrays once, with no growing.
+int rowCapacity(Uint8List b) => countLines(b) + (b.isNotEmpty && b.last != 0x0A ? 1 : 0);
+
 class _Builder {
   _Builder(this.bytes) {
-    // Rows ≈ bytes / 60 for every current program; the lists grow if needed.
-    _cap = bytes.length ~/ 40 + 16;
+    // Exactly the number of lines (a quick pass): a guess from the size
+    // was too small for the playgrounds (~33 B / row), and growing doubled
+    // ~60 MB at the peak — a kill on a 2 GB phone. Header lines make it a
+    // few too many (a few bytes each, not trimmed).
+    _cap = rowCapacity(bytes);
     _starts = Int32List(_cap);
     _ends = Int32List(_cap);
     _la = Float64List(_cap);

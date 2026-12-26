@@ -803,6 +803,17 @@ abstract final class TableCacheTuning {
   static const Duration writeDelay = Duration(seconds: 3);
 }
 
+/// Memory budget (2 GB phones, browsers on phones — 2026-12-26).
+abstract final class MemoryTuning {
+  /// Decoded-image cache (map tiles): Flutter's default is 100 MB / 1000
+  /// images, held in native / wasm memory. 48 MB ≈ 190 tiles of 256 px —
+  /// several screens of a few layers.
+  static const int imageCacheBytes = 48 << 20;
+  static const int imageCacheCount = 300;
+  // Applied by applyMemoryCaps() (lib/services/memory_caps.dart): this file
+  // stays free of Flutter imports (the pure-Dart build tools use it).
+}
+
 /// Web planner offline mode (S22 part B: web/qth_sw.js, web/qth_offline.js,
 /// `lib/planner/planner_offline.dart`). Phone: not used.
 abstract final class WebOfflineTuning {

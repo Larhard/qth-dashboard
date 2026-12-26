@@ -24,6 +24,29 @@ List<int> _brute(List<(double, double)> pts, double lat, double lon, int k) {
 }
 
 void main() {
+  group('loading sizes the arrays exactly (2 GB phones)', () {
+    test('countLines counts line breaks', () {
+      expect(countLines(Uint8List(0)), 0);
+      expect(countLines(Uint8List.fromList('a\nb\n'.codeUnits)), 2);
+      expect(countLines(Uint8List.fromList('a\nb'.codeUnits)), 1);
+      expect(rowCapacity(Uint8List.fromList('a\nb'.codeUnits)), 2);
+      expect(rowCapacity(Uint8List.fromList('a\nb\n'.codeUnits)), 2);
+      expect(rowCapacity(Uint8List(0)), 0);
+    });
+
+    test('rows far shorter than the old 40-byte guess (playground-like) all load, with or without a final break', () {
+      // ~17-byte rows: the old size guess held under half of them.
+      final rows = [for (var i = 0; i < 5000; i++) '$i\t\t${(i % 80) * 0.5}\t${(i % 300) * 0.5}'];
+      for (final text in ['# header\n${rows.join('\n')}\n', '# header\n${rows.join('\n')}', rows.join('\r\n')]) {
+        final t = RefTable.fromTsv(text);
+        expect(t.length, rows.length);
+        expect(t.lats[4999], (4999 % 80) * 0.5);
+        expect(t.lons[123], (123 % 300) * 0.5);
+        expect(t.row(42).ref, '42');
+      }
+    });
+  });
+
   group('RefTable spatial search', () {
     final rnd = Random(42);
     // Dense cluster in Europe + sparse world-wide points + Pacific dateline points.

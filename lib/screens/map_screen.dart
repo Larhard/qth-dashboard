@@ -141,13 +141,14 @@ class ServicePoiData implements MapPoiData {
   List<PoiCategory> get available => PoiService.instance.active;
 
   /// The persisted list selection (shared with the Nearby POI list) — by
-  /// default every enabled category, so the map shows many programs at once
-  /// for planning.
+  /// default every enabled category but the playgrounds
+  /// ([PoiService.defaultListSelection]), so the map shows many programs at
+  /// once for planning.
   @override
   Set<PoiCategory> get initialSelection {
     final avail = available;
     final s = PoiService.instance.listSelection.where(avail.contains).toSet();
-    return s.isEmpty ? avail.toSet() : s;
+    return s.isNotEmpty ? s : PoiService.instance.defaultListSelection.where(avail.contains).toSet();
   }
 
   @override

@@ -1,3 +1,4 @@
+import 'services/memory_caps.dart';
 import 'package:flutter/material.dart';
 import 'utils/units.dart';
 import 'package:flutter/services.dart' show SystemChrome, SystemUiMode;
@@ -16,6 +17,7 @@ import 'utils/app_info.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  applyMemoryCaps(); // image cache cap (2 GB phones)
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersiveSticky);
   registerDataLicences(); // data notices on the licences page (shared with the planner)
   await GetStorage.init();

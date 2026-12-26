@@ -90,7 +90,7 @@ class _NearbyPoiScreenState extends State<NearbyPoiScreen> {
     _pos = widget.position;
     final avail = _available;
     _selected = PoiService.instance.listSelection.where(avail.contains).toSet();
-    if (_selected.isEmpty) _selected = PoiService.instance.active.toSet();
+    if (_selected.isEmpty) _selected = PoiService.instance.defaultListSelection.where(avail.contains).toSet();
     _reload();
     _checkOnline();
     ActivationService.instance.revision.addListener(_reload);

@@ -63,8 +63,15 @@ void main() {
       final c = PlannerController(data: d);
       await c.idle;
       expect(d.loads, [PoiCategory.cityLarge, PoiCategory.sota, PoiCategory.pota, PoiCategory.cityLocal, PoiCategory.playground]);
-      expect(d.prefetches, [PoiCategory.cityLarge, PoiCategory.cityLocal, PoiCategory.sota, PoiCategory.pota, PoiCategory.playground],
-          reason: 'every read starts at once, in enum order');
+      expect(d.prefetches.toSet(), d.loads.toSet(), reason: 'every load had its reads started first');
+      for (final c in d.loads) {
+        expect(d.prefetches.indexOf(c), lessThan(d.prefetches.length), reason: '$c prefetched');
+      }
+      // Reads run ahead of the queue, but only a few at once (each holds its
+      // file until its turn — memory on phone browsers).
+      expect(d.maxHeldAhead, PlannerController.prefetchAhead + 1, reason: 'the one loading + those ahead');
+      expect(d.prefetches.take(PlannerController.prefetchAhead), isNot(contains(PoiCategory.playground)),
+          reason: 'the biggest one is read last, not up front');
     });
 
     test('selection persists; disabling frees the data', () async {

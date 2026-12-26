@@ -355,16 +355,36 @@ class PlannerController extends ChangeNotifier {
     if (_sources.containsKey(c) || _loading.contains(c)) return;
     _empty.remove(c);
     _loading.add(c);
-    // Reads (browser store, table cache) start now for all of them at once…
-    data.prefetch(c);
-    // …but processing goes one category at a time, with a frame in between:
+    // Reads (browser store, table cache) start ahead of the queue
+    // ([_prefetchAhead]), but processing goes one category at a time, with a frame in between:
     // on web parsing runs on the main thread, so the progress indicator gets
     // painted and each category appears on the map as soon as it's ready.
     // The cheapest pending one first ([_loadCost]): a page refresh with
     // every program on shows the reference lists in a second or two instead
     // of waiting behind TOWN's parse and the playground index.
     _pendingLoads.add(c);
+    _prefetchAhead();
     _queue = _queue.then((_) => _loadNext());
+  }
+
+  /// Programs whose reads run ahead of the load queue. Not all of them: each
+  /// prefetched program holds its file and cached table until its turn —
+  /// with every program on, ~150 MB at once, too much for a phone browser
+  /// (2026-12-26). A few overlap the reads well enough.
+  static const prefetchAhead = 3;
+
+  /// Starts the reads of the next [prefetchAhead] pending loads (in queue
+  /// order; already started ones are no-ops).
+  void _prefetchAhead() {
+    final next = [..._pendingLoads]..sort(_queueOrder);
+    for (final c in next.take(prefetchAhead)) {
+      data.prefetch(c);
+    }
+  }
+
+  static int _queueOrder(PoiCategory a, PoiCategory b) {
+    final d = _loadCost(a) - _loadCost(b);
+    return d != 0 ? d : a.index - b.index;
   }
 
   final List<PoiCategory> _pendingLoads = [];
@@ -383,11 +403,11 @@ class PlannerController extends ChangeNotifier {
     if (_pendingLoads.isEmpty) return Future.value();
     var best = 0;
     for (var i = 1; i < _pendingLoads.length; i++) {
-      final a = _pendingLoads[i], b = _pendingLoads[best];
-      final d = _loadCost(a) - _loadCost(b);
-      if (d < 0 || (d == 0 && a.index < b.index)) best = i;
+      if (_queueOrder(_pendingLoads[i], _pendingLoads[best]) < 0) best = i;
     }
-    return _load(_pendingLoads.removeAt(best));
+    final c = _pendingLoads.removeAt(best);
+    _prefetchAhead(); // the next ones' reads overlap this load
+    return _load(c);
   }
 
   Future<void> _load(PoiCategory c) async {

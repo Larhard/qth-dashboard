@@ -52,6 +52,19 @@ void main() {
     });
   });
 
+  test('map / Nearby default selection: every active category but the playgrounds (memory)', () async {
+    final poi = PoiService.instance;
+    poi.init();
+    await GetStorage().remove('poi_list_selection');
+    final def = poi.defaultListSelection;
+    expect(def, isNot(contains(PoiCategory.playground)));
+    expect(def, {...poi.active}..remove(PoiCategory.playground));
+    expect(poi.listSelection, def, reason: 'nothing saved yet');
+    await poi.setListSelection({PoiCategory.playground});
+    expect(poi.listSelection, {PoiCategory.playground}, reason: 'chosen: kept');
+    await GetStorage().remove('poi_list_selection');
+  });
+
   // One sequence: CityService / PoiService are process-wide singletons.
   test('second row: off by default; independent of the first; cycles, snaps, persists, preloads', () async {
     final store = GetStorage();

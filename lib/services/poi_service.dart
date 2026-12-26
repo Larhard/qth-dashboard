@@ -384,8 +384,17 @@ class PoiService {
 
   Set<PoiCategory> get listSelection {
     final saved = _store.read<List>(_listKey);
-    if (saved == null) return active.toSet();
+    if (saved == null) return defaultListSelection;
     return saved.map((e) => PoiCategory.byId('$e')).whereType<PoiCategory>().toSet();
+  }
+
+  /// Map / Nearby selection before the user picks one: every active
+  /// category but the playgrounds (> 1 M rows, ~110 MB with their map index
+  /// — a 2 GB phone ran out of memory on the first map open, 2026-12-26);
+  /// they load only when chosen. All active when that leaves nothing.
+  Set<PoiCategory> get defaultListSelection {
+    final d = {...active}..remove(PoiCategory.playground);
+    return d.isEmpty ? active.toSet() : d;
   }
 
   Future<void> setListSelection(Set<PoiCategory> s) =>

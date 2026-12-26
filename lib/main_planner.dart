@@ -12,6 +12,7 @@
 /// flutter_compass / geolocator-driven screens, no flutter_map_mbtiles.
 library;
 
+import 'services/memory_caps.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart' show BrowserContextMenu;
 import 'package:flutter/widgets.dart';
@@ -29,6 +30,7 @@ import 'services/waypoint_service.dart';
 Future<void> main() async {
   usePathUrlStrategy(); // /bandplan, not /#/bandplan (no-op off the web)
   WidgetsFlutterBinding.ensureInitialized();
+  applyMemoryCaps(); // image cache cap (phone browsers)
   registerDataLicences(); // map / data credits on the licences page (More menu)
   // Right-click on the map adds a waypoint instead of the browser menu.
   if (kIsWeb) await BrowserContextMenu.disableContextMenu();

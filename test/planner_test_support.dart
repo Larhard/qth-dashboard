@@ -49,6 +49,11 @@ class FakePlannerData implements PlannerData {
   final unloads = <PoiCategory>[];
   final prefetches = <PoiCategory>[];
 
+  /// Most programs prefetched (each once, as the real one) but not loaded
+  /// yet at any moment: their bytes are held meanwhile.
+  int maxHeldAhead = 0;
+  final _held = <PoiCategory>{};
+
   FakePlannerData({this.tables = const {}, this.cities = const {}, this.referenceDate});
 
   @override
@@ -58,6 +63,7 @@ class FakePlannerData implements PlannerData {
   @override
   Future<PoiSource?> load(PoiCategory c) async {
     loads.add(c);
+    _held.remove(c);
     final t = tables[c];
     if (t != null) return t.isEmpty ? null : RefPoiSource(c, t);
     final l = cities[c];
@@ -68,7 +74,11 @@ class FakePlannerData implements PlannerData {
   void unload(PoiCategory c) => unloads.add(c);
 
   @override
-  void prefetch(PoiCategory c) => prefetches.add(c);
+  void prefetch(PoiCategory c) {
+    if (!prefetches.contains(c)) _held.add(c);
+    prefetches.add(c);
+    if (_held.length > maxHeldAhead) maxHeldAhead = _held.length;
+  }
 }
 
 class _Bundle extends CachingAssetBundle {

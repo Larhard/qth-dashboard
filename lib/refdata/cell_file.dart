@@ -150,7 +150,7 @@ Uint8List buildCellFile(Uint8List src, String stamp) {
   final len = src.length;
   // Pass 1: header lines and rows (start, end, key).
   final head = BytesBuilder(copy: false);
-  var cap = len ~/ 40 + 16, n = 0;
+  var cap = rowCapacity(src), n = 0; // exact: no growing (2 GB phones)
   var starts = Int32List(cap), ends = Int32List(cap), keys = Int32List(cap);
   final counts = <int, int>{};
   var pos = 0;
