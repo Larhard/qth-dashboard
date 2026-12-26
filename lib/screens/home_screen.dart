@@ -1303,9 +1303,10 @@ class _HomeScreenState extends State<HomeScreen>
       secondaryColor: _secondaryHeadingColor,
       northColor: _pal.dialNorth,            // the dashboard dial's colours
       ringColor: _pal.dialRing,
-      // Opaque: what is behind (another app) must not tint the pure-red night
-      // colours, and the letters' knock-outs then match the pill exactly.
-      bgColor: _pal.tileBg,
+      // Translucent (user request 2026-12-26); at night nearly opaque so the
+      // app behind barely tints the pure-red colours. The ring's letter gaps
+      // are real gaps (OverlayView), so they match the pill at any opacity.
+      bgColor: _pal.tileBg.withValues(alpha: _pal.day ? DisplayTuning.overlayBgAlphaDay : DisplayTuning.overlayBgAlphaNight),
       textColor: _pal.textPrimary,
       lineLabels: lineLabels,
       lineValues: lineValues,

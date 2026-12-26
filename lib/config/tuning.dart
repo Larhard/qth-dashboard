@@ -65,6 +65,11 @@ abstract final class GpsTuning {
 /// Display / interaction thresholds that trade responsiveness against battery.
 abstract final class DisplayTuning {
   /// Minimum gap between compass-driven redraws (~10 Hz cap).
+  /// Floating overlay background opacity (day / night). Night stays close to
+  /// opaque: whatever is behind must barely tint the pure-red colours.
+  static const double overlayBgAlphaDay = 0.80;
+  static const double overlayBgAlphaNight = 0.92;
+
   static const int compassMinIntervalMs = 100;
 
   /// Suppress a compass redraw unless the heading moved at least this much —

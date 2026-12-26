@@ -6,6 +6,7 @@ library;
 
 import 'dart:math' as math;
 
+import 'package:flutter/material.dart' show Colors;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_map/flutter_map.dart' show MapCamera, MobileLayerTransformer;
 import 'package:latlong2/latlong.dart' show LatLng;
@@ -13,6 +14,7 @@ import 'package:latlong2/latlong.dart' show LatLng;
 import '../config/tuning.dart';
 import '../models/waypoint.dart';
 import '../theme/palette.dart';
+import '../widgets/compass_painters.dart' show MarkerShape, markerExtent, paintMarkerShape;
 import 'map_projection.dart';
 
 /// Anchor swing circle: centre + alarm radius in metres.
@@ -68,9 +70,17 @@ class NavOverlay {
   }
 }
 
-/// Drawn radius (px) of a waypoint marker: every waypoint is drawn like a
-/// MOB (filled disc with a cross), only the colour differs.
-double waypointRadiusPx(Waypoint w) => 9;
+/// Map waypoint markers use the compass shapes (user request 2026-12-26: an
+/// orange disc read as a playground): a waypoint is a diamond, a MOB the
+/// warning triangle with "!", both with a black outline — the same as on
+/// the dashboard dial and the overlay.
+MarkerShape waypointShape(Waypoint w) => w.isEmergency ? MarkerShape.triangle : MarkerShape.diamond;
+
+/// Shape "radius" of a waypoint marker ([paintMarkerShape]).
+const double waypointShapeR = 8;
+
+/// Radius (px) of the circle around a waypoint marker (taps, label offset).
+double waypointRadiusPx(Waypoint w) => markerExtent(waypointShape(w), waypointShapeR);
 
 /// Index (in [waypoints]) of the waypoint marker under the unit point
 /// ([ux], [uy]) at a map of [worldWidth] px — the closest within its radius +
@@ -162,6 +172,12 @@ class _NavLayerState extends State<NavLayer> {
   }
 }
 
+final _outline = Paint()
+  ..color = Colors.black
+  ..style = PaintingStyle.stroke
+  ..strokeWidth = 2
+  ..strokeJoin = StrokeJoin.miter;
+
 class _NavPainter extends CustomPainter {
   final NavOverlay nav;
   final List<Waypoint> wps;
@@ -219,16 +235,10 @@ class _NavPainter extends CustomPainter {
       if (c.dx < -100 || c.dy < -100 || c.dx > size.width + 100 || c.dy > size.height + 100) continue;
       final isTarget = target != null && w.id == target.id;
       final col = w.isEmergency ? pal.emergency : (isTarget ? pal.mapRoute : pal.mapWaypoint);
-      stroke
-        ..color = col
-        ..strokeWidth = 2;
-      // Every waypoint looks like a MOB (filled disc + cross); the colour
-      // tells MOB / active target / other apart.
+      // The compass shapes with a black outline; the colour tells the active
+      // target from the other waypoints.
       fill.color = col;
-      canvas.drawCircle(c, r, fill);
-      stroke.color = pal.mapWater;
-      canvas.drawLine(c + Offset(-r * .55, -r * .55), c + Offset(r * .55, r * .55), stroke);
-      canvas.drawLine(c + Offset(-r * .55, r * .55), c + Offset(r * .55, -r * .55), stroke);
+      paintMarkerShape(canvas, c, waypointShapeR, waypointShape(w), fill, _outline);
       final tp = label(w);
       tp.paint(canvas, Offset(c.dx + r + 4, c.dy - tp.height / 2));
     }

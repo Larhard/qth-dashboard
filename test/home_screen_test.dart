@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qth_dashboard/config/tuning.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:get_storage/get_storage.dart';
 import 'package:qth_dashboard/main.dart' show QthHelperApp;
@@ -585,10 +586,11 @@ void main() {
       // and each line led by its marker's shape.
       expect(f['markerShapes'], unorderedEquals([MarkerShape.circle.index, MarkerShape.square.index]));
       expect(f['lineShapes'], [MarkerShape.circle.index, MarkerShape.square.index]);
-      // The dashboard dial's colours; an opaque pill (nothing behind tints it).
+      // The dashboard dial's colours; a translucent pill (by day; night
+      // nearly opaque so what is behind barely tints the pure red).
       expect(f['ringColor'], pal.dialRing.toARGB32());
       expect(f['northColor'], pal.dialNorth.toARGB32());
-      expect((f['bgColor'] as int) >>> 24, 0xFF);
+      expect((f['bgColor'] as int) >>> 24, (DisplayTuning.overlayBgAlphaDay * 255).round());
       // An anchor watch adds a line led by the anchor glyph (no ring marker).
       addTearDown(AnchorService.instance.debugReset);
       AnchorService.instance

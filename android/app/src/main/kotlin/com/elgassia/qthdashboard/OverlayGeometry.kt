@@ -1,6 +1,6 @@
 package com.elgassia.qthdashboard
 
-import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -39,42 +39,53 @@ object OverlayGeometry {
     }
 
     class Marker(val bearingDeg: Double, val color: Int, val scale: Double, val shape: Int)
-    class Placed(val marker: Marker, val shownDeg: Double)
+    /** Drawn at its true bearing, [radius] from the dial centre. */
+    class Placed(val marker: Marker, val radius: Double)
+
+    /** Radial steps tried between the ring and the marker's own extent. */
+    const val RADIAL_STEPS = 40
 
     /**
-     * Places [markers] on a ring of radius [ringR] so none overlap: the most
-     * important (largest scale: MOB / nav > POI) keeps its bearing; each next
-     * one keeps it if clear, else moves along the ring by the smallest whole
-     * degree, preferring the side it already lies on. Returned least important
-     * first (paint order: waypoints end on top).
+     * Places [markers] at their bearings, clear of each other (2026-12-26,
+     * as Dart `placeMarkers`): MOB first, then by scale (nav > POI); the first
+     * sits on the ring of radius [ringR], each next one on the ring if clear,
+     * else at the first clear radius inward (down to its own extent: its
+     * edge at the centre), else — no room on its bearing — the radius with
+     * the least overlap. Directions never change. Returned least important
+     * first (paint order: the MOB ends on top).
      */
     fun placeMarkers(markers: List<Marker>, ringR: Double, baseR: Double, gap: Double): List<Placed> {
         // Stable sort, as Dart's List.sort on these few items keeps equal ones in order.
         val byPriority = markers.withIndex().sortedWith(
-            compareByDescending<IndexedValue<Marker>> { it.value.scale }.thenBy { it.index }).map { it.value }
-        data class P(val m: Marker, val shown: Double, val ext: Double)
+            compareByDescending<IndexedValue<Marker>> { if (it.value.shape == TRIANGLE) 1 else 0 }
+                .thenByDescending { it.value.scale }.thenBy { it.index }).map { it.value }
+        data class P(val m: Marker, val r: Double, val ext: Double, val x: Double, val y: Double)
         val placed = ArrayList<P>()
-        fun chord(d1: Double, d2: Double) = 2 * ringR * abs(sin(Math.toRadians(abs(d1 - d2)) / 2))
-        fun signedDiff(a: Double, b: Double) = ((a - b + 540) % 360) - 180
         for (m in byPriority) {
             val ext = markerExtent(m.shape, baseR * m.scale)
-            fun clear(deg: Double) = placed.all { chord(deg, it.shown) >= ext + it.ext + gap }
-            var shown = m.bearingDeg
-            if (!clear(shown)) {
-                var nearest = placed.first()
+            val a = Math.toRadians(m.bearingDeg)
+            val sx = sin(a); val sy = -cos(a)
+            fun margin(r: Double): Double {
+                var worst = Double.POSITIVE_INFINITY
                 for (p in placed) {
-                    if (abs(signedDiff(m.bearingDeg, p.shown)) < abs(signedDiff(m.bearingDeg, nearest.shown))) nearest = p
+                    val dx = sx * r - p.x; val dy = sy * r - p.y
+                    val d = sqrt(dx * dx + dy * dy) - (ext + p.ext + gap)
+                    if (d < worst) worst = d
                 }
-                val pref = if (signedDiff(m.bearingDeg, nearest.shown) < 0) -1.0 else 1.0
-                search@ for (step in 1..180) {
-                    for (sign in doubleArrayOf(pref, -pref)) {
-                        val c = ((m.bearingDeg + sign * step) % 360 + 360) % 360
-                        if (clear(c)) { shown = c; break@search }
-                    }
+                return worst
+            }
+            var radius = ringR
+            var best = margin(ringR)
+            if (best < 0) {
+                for (i in 1..RADIAL_STEPS) {
+                    val r = ringR - (ringR - minOf(ext, ringR)) * i / RADIAL_STEPS
+                    val mg = margin(r)
+                    if (mg >= 0) { radius = r; best = mg; break }
+                    if (mg > best + 1e-9) { radius = r; best = mg }
                 }
             }
-            placed.add(P(m, shown, ext))
+            placed.add(P(m, radius, ext, sx * radius, sy * radius))
         }
-        return placed.reversed().map { Placed(it.m, it.shown) }
+        return placed.reversed().map { Placed(it.m, it.r) }
     }
 }

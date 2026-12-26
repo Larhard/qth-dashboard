@@ -17,7 +17,12 @@ class OverlayGeometryTest {
 
     private fun m(b: Double, scale: Double, shape: Int) = G.Marker(b, 0, scale, shape)
     private fun run(vararg ms: G.Marker) =
-        G.placeMarkers(ms.toList(), ringR, dotR, gap).map { it.marker.bearingDeg to it.shownDeg }
+        G.placeMarkers(ms.toList(), ringR, dotR, gap).map { it.marker.bearingDeg to it.radius }
+
+    private fun assertPlaced(want: List<Pair<Double, Double>>, got: List<Pair<Double, Double>>) {
+        assertEquals(want.map { it.first }, got.map { it.first })
+        for ((w, g) in want.zip(got)) assertEquals("bearing ${w.first}", w.second, g.second, 1e-6)
+    }
 
     @Test fun sizesMatchTheDial() {
         assertEquals(29.328, ringR, 1e-4)
@@ -25,21 +30,23 @@ class OverlayGeometryTest {
         assertEquals(43.4087, G.arrowSize(s).toDouble(), 1e-3)
     }
 
-    @Test fun clearMarkersKeepTheirBearing() {
-        assertEquals(listOf(200.0 to 200.0, 90.0 to 90.0), run(m(90.0, 1.0, G.CIRCLE), m(200.0, 1.0, G.SQUARE)))
+    @Test fun clearMarkersStayOnTheRing() {
+        assertPlaced(listOf(200.0 to ringR, 90.0 to ringR), run(m(90.0, 1.0, G.CIRCLE), m(200.0, 1.0, G.SQUARE)))
     }
 
-    @Test fun waypointKeepsItsBearingPoisAreNudgedAway() {
+    @Test fun waypointKeepsTheRingPoisMoveInwardAtTheirBearings() {
         // Least important first (paint order: the waypoint ends on top).
-        assertEquals(
-            listOf(14.0 to 60.0, 10.0 to 328.0, 12.0 to 12.0),
+        assertPlaced(
+            listOf(14.0 to 15.749898012342168, 10.0 to 7.19745, 12.0 to ringR),
             run(m(10.0, 1.0, G.CIRCLE), m(12.0, 1.45, G.DIAMOND), m(14.0, 1.0, G.SQUARE)))
     }
 
-    @Test fun nudgingWrapsAroundNorth() {
-        assertEquals(
-            listOf(359.0 to 45.0, 0.0 to 305.0, 1.0 to 1.0),
-            run(m(359.0, 1.0, G.CIRCLE), m(1.0, 1.45, G.DIAMOND), m(0.0, 1.45, G.DIAMOND)))
+    @Test fun mobWinsTheRingAcrossNorth() {
+        assertPlaced(
+            listOf(359.0 to 19.1139, 1.0 to 12.016875000000002, 0.0 to ringR),
+            run(m(359.0, 1.0, G.CIRCLE), m(1.0, 1.45, G.DIAMOND), m(0.0, 1.45, G.TRIANGLE)))
+        assertPlaced(listOf(0.0 to 12.016875000000002, 3.0 to ringR),
+            run(m(0.0, 1.45, G.DIAMOND), m(3.0, 1.45, G.TRIANGLE)))
     }
 
     @Test fun extents() {

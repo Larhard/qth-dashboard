@@ -11,6 +11,7 @@ import android.graphics.Typeface
 import android.view.View
 import com.elgassia.qthdashboard.OverlayGeometry as G
 import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -19,9 +20,9 @@ import kotlin.math.sin
  * Compact always-on-top compass, drawn natively to MIRROR the dashboard dial
  * (`BearingRingPainter` + `ArrowWidget`, lib/widgets/compass_painters.dart):
  * the thick ring with N / E / S / W knocked out of it, intercardinal ticks,
- * shaped target markers (POI circle, second POI square, waypoint / MOB
- * diamond) with a black outline, nudged apart with a leader line when they
- * overlap; arrow mode shows the heading arrows (secondary dimmed), wind-rose
+ * shaped target markers (POI circle, second POI square, waypoint diamond, MOB
+ * triangle) with a black outline, at their exact bearings (moved inward when they
+ * overlap); arrow mode shows the heading arrows (secondary dimmed), wind-rose
  * mode rotates the dial under a fixed index with the secondary-heading dash.
  *
  * Layout (≈ 236 dp wide):
@@ -146,14 +147,13 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
-        val opaqueBg = withAlpha(bgColor, 255)
 
         // Background pill
         fill.color = bgColor
         rect.set(0f, 0f, w, h)
         canvas.drawRoundRect(rect, dp(12f), dp(12f), fill)
 
-        drawDial(canvas, padL + dialS / 2f, h / 2f, dialS, opaqueBg)
+        drawDial(canvas, padL + dialS / 2f, h / 2f, dialS)
 
         // ── Numeric heading + per-row info lines ────────────────────────────────
         val tx = textX
@@ -211,7 +211,10 @@ class OverlayView(context: Context) : View(context) {
 
     // ── The dial (BearingRingPainter + ArrowWidget) ─────────────────────────────
 
-    private fun drawDial(c: Canvas, cx: Float, cy: Float, s: Float, knock: Int) {
+    /** Half-gap (degrees) of the ring under each cardinal letter. */
+    private val gapDeg = FloatArray(4)
+
+    private fun drawDial(c: Canvas, cx: Float, cy: Float, s: Float) {
         val ringR = G.ringRadius(s)
         val nFs = G.northFontSize(s)
         val ringW = max(dp(2f), s * 0.035f)
@@ -222,9 +225,22 @@ class OverlayView(context: Context) : View(context) {
             ax = cx + r * cos(a).toFloat(); ay = cy + r * sin(a).toFloat()
         }
 
-        // Ring + intercardinal ticks
+        // Ring + intercardinal ticks. The ring is 4 arcs with a gap under
+        // each cardinal letter (not a background-coloured patch over it), so
+        // a translucent pill shows evenly through the gaps too.
+        for ((i, lb) in LETTERS.withIndex()) {
+            val north = lb.first == "N"
+            letter.textSize = if (north) nFs else nFs * 0.75f
+            val k = max(letter.measureText(lb.first), letter.textSize) * 0.62f
+            gapDeg[i] = Math.toDegrees(2 * asin(minOf(1.0, k / (2.0 * ringR)))).toFloat()
+        }
         stroke.color = ringColor; stroke.strokeWidth = ringW; stroke.strokeCap = Paint.Cap.BUTT
-        c.drawCircle(cx, cy, ringR, stroke)
+        rect.set(cx - ringR, cy - ringR, cx + ringR, cy + ringR)
+        for (i in 0 until 4) {
+            val from = (LETTERS[i].second - rot).toFloat() - 90f + gapDeg[i]
+            val sweep = 90f - gapDeg[i] - gapDeg[(i + 1) % 4]
+            if (sweep > 0f) c.drawArc(rect, from, sweep, false, stroke)
+        }
         stroke.strokeWidth = max(dp(1.5f), s * 0.03f); stroke.strokeCap = Paint.Cap.ROUND
         for (i in 0 until 4) {
             val b = 45.0 + i * 90
@@ -238,10 +254,6 @@ class OverlayView(context: Context) : View(context) {
             letter.textSize = if (north) nFs else nFs * 0.75f
             letter.color = if (north) northColor else ringColor
             at(b, ringR); val px = ax; val py = ay
-            val tw = letter.measureText(l)
-            val th = letter.textSize          // ≈ the line height (height 1.0 in Dart)
-            fill.color = knock
-            c.drawCircle(px, py, max(tw, th) * 0.62f, fill)
             // Vertically centre the text on the ring point.
             letter.getFontMetrics(fm)
             c.drawText(l, px, py - (fm.ascent + fm.descent) / 2f, letter)
@@ -265,31 +277,6 @@ class OverlayView(context: Context) : View(context) {
             }
         }
 
-        // Target markers (drawn last = on top of the ring and letters)
-        val dotR = G.markerRadius(s)
-        val outlineW = max(dp(2f), s * 0.028f)
-        val placed = placed(ringR, dotR, outlineW)
-        val leaderW = max(dp(2f), s * 0.025f)
-        for (p in placed) {
-            if (p.shownDeg == p.marker.bearingDeg) continue
-            at(p.marker.bearingDeg, ringR); val fx = ax; val fy = ay; at(p.shownDeg, ringR); val tx = ax; val ty = ay
-            stroke.color = Color.BLACK; stroke.strokeWidth = leaderW + outlineW
-            c.drawLine(fx, fy, tx, ty, stroke)
-            stroke.color = p.marker.color; stroke.strokeWidth = leaderW
-            c.drawLine(fx, fy, tx, ty, stroke)
-            fill.color = p.marker.color; c.drawCircle(fx, fy, leaderW * 1.4f, fill)
-            stroke.color = Color.BLACK; stroke.strokeWidth = outlineW
-            c.drawCircle(fx, fy, leaderW * 1.4f, stroke)
-        }
-        for (p in placed) {
-            at(p.shownDeg, ringR); val x = ax; val y = ay
-            shapePath(x, y, dotR * p.marker.scale.toFloat(), p.marker.shape)
-            fill.color = p.marker.color; c.drawPath(path, fill)
-            stroke.color = Color.BLACK; stroke.strokeWidth = outlineW; stroke.strokeJoin = Paint.Join.MITER
-            c.drawPath(path, stroke)
-            if (p.marker.shape == G.TRIANGLE) drawBang(c, x, y, dotR * p.marker.scale.toFloat())
-        }
-
         // Arrow mode (north-up dial): the heading arrows, secondary dimmed (0.38).
         if (!windRose) {
             val size = G.arrowSize(s)
@@ -297,6 +284,20 @@ class OverlayView(context: Context) : View(context) {
                 drawArrow(c, cx, cy, size, secondaryBearing.toDouble(), withAlpha(secondaryColor, 97))
             }
             if (headingValid) drawArrow(c, cx, cy, size, heading.toDouble(), primaryColor)
+        }
+
+        // Target markers, last = on top of the ring, letters and arrows: each
+        // at its exact bearing; ones that would overlap a more important one
+        // move inward along it (no leader lines).
+        val dotR = G.markerRadius(s)
+        val outlineW = max(dp(2f), s * 0.028f)
+        for (p in placed(ringR, dotR, outlineW)) {
+            at(p.marker.bearingDeg, p.radius.toFloat()); val x = ax; val y = ay
+            shapePath(x, y, dotR * p.marker.scale.toFloat(), p.marker.shape)
+            fill.color = p.marker.color; c.drawPath(path, fill)
+            stroke.color = Color.BLACK; stroke.strokeWidth = outlineW; stroke.strokeJoin = Paint.Join.MITER
+            c.drawPath(path, stroke)
+            if (p.marker.shape == G.TRIANGLE) drawBang(c, x, y, dotR * p.marker.scale.toFloat())
         }
     }
 

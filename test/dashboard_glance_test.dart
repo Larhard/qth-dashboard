@@ -582,9 +582,9 @@ void main() {
     group('markers at (nearly) the same bearing stay visible', () {
       BearingMarker mk(MarkerKind k, double deg) =>
           (bearingDeg: deg, color: Colors.red, sizeScale: k.sizeScale, shape: k.shape);
-      double dist(double r, double a, double b) {
-        final d = ((a - b).abs() % 360) * math.pi / 180;
-        return 2 * r * math.sin(d / 2).abs();
+      Offset pos(PlacedMarker p) {
+        final a = p.marker.bearingDeg * math.pi / 180;
+        return Offset(math.sin(a) * p.radius, -math.cos(a) * p.radius);
       }
 
       for (final dial in [96.0, 84.0]) {
@@ -593,36 +593,58 @@ void main() {
         final outline = math.max(2.0, dial * 0.028);
         final cases = <String, List<BearingMarker>>{
           'POI 182 + MOB 180 (the screenshot)': [mk(MarkerKind.poi, 182), mk(MarkerKind.mob, 180)],
-          'all three at 180': [mk(MarkerKind.poi, 180), mk(MarkerKind.nav, 180), mk(MarkerKind.mob, 180)],
-          'across north: nav 359, POI 1, MOB 0': [mk(MarkerKind.nav, 359), mk(MarkerKind.poi, 1), mk(MarkerKind.mob, 0)],
-          'nav 90 + POI 92': [mk(MarkerKind.poi, 92), mk(MarkerKind.nav, 90)],
+          'POI 180 + nav 180': [mk(MarkerKind.poi, 180), mk(MarkerKind.nav, 180)],
+          'across north: POI 1 + MOB 0': [mk(MarkerKind.poi, 1), mk(MarkerKind.mob, 0)],
+          'nav 90 + POI 140 + POI2 40': [mk(MarkerKind.poi, 140), mk(MarkerKind.nav, 90), mk(MarkerKind.poi2, 40)],
+          'nav 0 + MOB 3 (MOB wins the ring)': [mk(MarkerKind.nav, 0), mk(MarkerKind.mob, 3)],
         };
         cases.forEach((name, ms) {
-          test('$name, dial $dial: no overlap, MOB exact, nudges small', () {
+          test('$name, dial $dial: exact directions, clear where there is room, the top one on the ring', () {
             final placed = placeMarkers(ms, ringR, r, outline + 1);
             expect(placed.length, ms.length);
             expect(placed.last.marker.sizeScale, ms.map((m) => m.sizeScale).reduce(math.max),
                 reason: 'most important painted last (on top)');
-            expect(placed.last.shownDeg, placed.last.marker.bearingDeg, reason: 'top priority keeps its bearing');
+            expect(placed.last.radius, ringR, reason: 'top priority stays on the ring');
             for (var i = 0; i < placed.length; i++) {
-              for (var j = i + 1; j < placed.length; j++) {
-                final a = placed[i], b = placed[j];
-                final need = markerExtent(a.marker.shape, r * a.marker.sizeScale) +
-                    markerExtent(b.marker.shape, r * b.marker.sizeScale) + outline;
-                expect(dist(ringR, a.shownDeg, b.shownDeg), greaterThanOrEqualTo(need),
-                    reason: '${a.marker.shape} vs ${b.marker.shape}');
-              }
-              final off = ((placed[i].shownDeg - placed[i].marker.bearingDeg + 540) % 360) - 180;
-              expect(off.abs(), lessThan(90), reason: 'nudge stays near the true bearing');
+              expect(placed[i].radius,
+                  inInclusiveRange(markerExtent(placed[i].marker.shape, r * placed[i].marker.sizeScale) - 1e-9, ringR),
+                  reason: 'inward only, its edge at most at the centre');
             }
+            // Each marker (most important first) is clear of the ones placed
+            // before it, or — no room on its bearing — at its innermost
+            // radius, the least overlap there is.
+            final order = placed.reversed.toList();
+            for (var i = 1; i < order.length; i++) {
+              final m = order[i];
+              final ext = markerExtent(m.marker.shape, r * m.marker.sizeScale);
+              var clear = true;
+              for (final q in order.take(i)) {
+                final need = ext + markerExtent(q.marker.shape, r * q.marker.sizeScale) + outline + 1;
+                if ((pos(m) - pos(q)).distance < need - 1e-9) clear = false;
+              }
+              if (!clear) expect(m.radius, closeTo(ext, 1e-9), reason: '${m.marker.shape}: no room → innermost');
+            }
+            expect([for (final p in placed) p.marker.bearingDeg]..sort(), [for (final m in ms) m.bearingDeg]..sort(),
+                reason: 'directions are never changed');
           });
+        });
+
+        test('three at one bearing, dial $dial: no room for all — MOB on the ring on top, the rest inward', () {
+          final ms = [mk(MarkerKind.poi, 180), mk(MarkerKind.nav, 180), mk(MarkerKind.mob, 180)];
+          final placed = placeMarkers(ms, ringR, r, outline + 1);
+          expect(placed.last.marker.shape, MarkerShape.triangle);
+          expect(placed.last.radius, ringR);
+          for (final p in placed.take(2)) {
+            expect(p.radius, lessThan(ringR - 1));
+            expect(p.marker.bearingDeg, 180, reason: 'direction unchanged');
+          }
         });
       }
 
-      test('markers far apart are not moved', () {
+      test('markers far apart stay on the ring', () {
         final ms = [mk(MarkerKind.poi, 300), mk(MarkerKind.nav, 90), mk(MarkerKind.mob, 180)];
         for (final p in placeMarkers(ms, 36, 8, 3)) {
-          expect(p.shownDeg, p.marker.bearingDeg);
+          expect(p.radius, 36);
         }
       });
 

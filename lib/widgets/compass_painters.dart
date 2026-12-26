@@ -101,51 +101,69 @@ double markerExtent(MarkerShape shape, double r) => switch (shape) {
       MarkerShape.triangle => r * 1.55,
     };
 
-/// A marker as drawn: [shownDeg] equals the marker's bearing unless it had
-/// to be nudged along the ring to stay clear of a more important marker
-/// (then a leader line points back at the true bearing).
-typedef PlacedMarker = ({BearingMarker marker, double shownDeg});
+/// A marker as drawn: always at its true bearing, at [radius] from the dial
+/// centre — the ring, unless it had to move inward to stay clear of a more
+/// important marker (user decision 2026-12-26: the direction must stay
+/// exact; the distance from the centre carries no meaning).
+typedef PlacedMarker = ({BearingMarker marker, double radius});
 
-/// Places [markers] on a ring of radius [ringR] so no two overlap (S26).
-/// The most important marker (largest sizeScale: MOB > nav > POI) keeps its
-/// exact bearing; each next one keeps its bearing if it is clear, else moves
-/// along the ring by the smallest whole-degree step, preferring the side it
-/// already lies on. Clear = centre distance ≥ both enclosing radii + [gap].
-/// Returned least important first (paint order: MOB ends on top). Pure; a
-/// handful of markers, so cost is negligible — and [BearingRingPainter]
-/// still caches the result per marker list.
+/// Radial steps tried by [placeMarkers] between the ring and the innermost
+/// radius: the marker's own extent (its edge touches the centre — any nearer
+/// and its position would no longer show its direction).
+const markerRadialSteps = 40;
+
+/// Places [markers] at their bearings so they stay clear of each other (S26,
+/// reworked 2026-12-26). The most important marker (largest sizeScale: MOB >
+/// nav > POI) sits on the ring of radius [ringR]; each next one sits on the
+/// ring if clear, else at the first radius inward (in [markerRadialSteps]
+/// steps down to the marker's own extent) that is clear — clear = centre distance ≥ both
+/// enclosing radii + [gap]. If none is (several markers at one bearing on a
+/// small dial), the radius with the least overlap. Returned least important
+/// first (paint order: MOB ends on top). Pure; a handful of markers — and
+/// [BearingRingPainter] still caches the result per marker list.
 List<PlacedMarker> placeMarkers(List<BearingMarker> markers, double ringR, double baseR, double gap) {
-  final byPriority = [...markers]..sort((a, b) => b.sizeScale.compareTo(a.sizeScale));
-  final placed = <({BearingMarker marker, double shownDeg, double ext})>[];
-  double chord(double d1, double d2) => 2 * ringR * math.sin(((d1 - d2) * math.pi / 180).abs() / 2).abs();
-  double signedDiff(double a, double b) => ((a - b + 540) % 360) - 180;
+  // MOB first, then by size (nav > POI); ties keep their order.
+  int rank(BearingMarker m) => m.shape == MarkerShape.triangle ? 1 : 0;
+  final byPriority = [...markers]
+    ..sort((a, b) {
+      final r = rank(b) - rank(a);
+      return r != 0 ? r : b.sizeScale.compareTo(a.sizeScale);
+    });
+  final placed = <({BearingMarker marker, double radius, double ext, double x, double y})>[];
   for (final m in byPriority) {
     final ext = markerExtent(m.shape, baseR * m.sizeScale);
-    bool clear(double deg) => placed.every((p) => chord(deg, p.shownDeg) >= ext + p.ext + gap);
-    var shown = m.bearingDeg;
-    if (!clear(shown)) {
-      // Nudge away from the nearest marker already on the ring.
-      var nearest = placed.first;
+    final a = m.bearingDeg * math.pi / 180;
+    final sx = math.sin(a), sy = -math.cos(a);
+    // Smallest (centre distance − needed distance) to the placed ones.
+    double margin(double r) {
+      var worst = double.infinity;
       for (final p in placed) {
-        if (signedDiff(m.bearingDeg, p.shownDeg).abs() < signedDiff(m.bearingDeg, nearest.shownDeg).abs()) {
-          nearest = p;
-        }
+        final dx = sx * r - p.x, dy = sy * r - p.y;
+        final d = math.sqrt(dx * dx + dy * dy) - (ext + p.ext + gap);
+        if (d < worst) worst = d;
       }
-      final pref = signedDiff(m.bearingDeg, nearest.shownDeg) < 0 ? -1.0 : 1.0;
-      search:
-      for (var step = 1; step <= 180; step++) {
-        for (final sign in [pref, -pref]) {
-          final c = (m.bearingDeg + sign * step) % 360;
-          if (clear(c)) {
-            shown = c;
-            break search;
-          }
+      return worst;
+    }
+
+    var radius = ringR, best = margin(ringR);
+    if (best < 0) {
+      for (var i = 1; i <= markerRadialSteps; i++) {
+        final r = ringR - (ringR - math.min(ext, ringR)) * i / markerRadialSteps;
+        final mg = margin(r);
+        if (mg >= 0) {
+          radius = r;
+          best = mg;
+          break;
+        }
+        if (mg > best + 1e-9) {
+          radius = r;
+          best = mg;
         }
       }
     }
-    placed.add((marker: m, shownDeg: shown, ext: ext));
+    placed.add((marker: m, radius: radius, ext: ext, x: sx * radius, y: sy * radius));
   }
-  return [for (final p in placed.reversed) (marker: p.marker, shownDeg: p.shownDeg)];
+  return [for (final p in placed.reversed) (marker: p.marker, radius: p.radius)];
 }
 
 /// The marker shape as a small inline icon, placed next to the matching
@@ -255,6 +273,11 @@ class BearingRingPainter extends CustomPainter {
   final double? secondaryBearing; // shown as a dash in wind-rose mode
   final Color secondaryColor;
 
+  /// Which parts to paint: the dial (ring, letters, ticks) and / or the
+  /// target markers. Arrow mode paints the markers in a layer above the
+  /// heading arrows — a marker moved inward stays visible over them.
+  final bool paintDial, paintMarkers;
+
   BearingRingPainter({
     required this.primaryHeading,
     required this.markers,
@@ -262,6 +285,8 @@ class BearingRingPainter extends CustomPainter {
     this.windRoseMode = false,
     this.secondaryBearing,
     this.secondaryColor = kDFg0,
+    this.paintDial = true,
+    this.paintMarkers = true,
   });
 
   /// Font size of the N letter for a dial of [s] dp (others are 0.75 of it).
@@ -305,6 +330,12 @@ class BearingRingPainter extends CustomPainter {
       return Offset(cx + r * _cos(a), cy + r * _sin(a));
     }
 
+    if (paintDial) _paintDial(canvas, s, cx, cy, pal, ringR, nFs, ringW, ringColor, at);
+    if (paintMarkers) _paintMarkers(canvas, s, ringR, at);
+  }
+
+  void _paintDial(Canvas canvas, double s, double cx, double cy, Palette pal, double ringR, double nFs, double ringW,
+      Color ringColor, Offset Function(double, double) at) {
     // ── Ring + intercardinal ticks ─────────────────────────────────────────
     canvas.drawCircle(Offset(cx, cy), ringR,
         Paint()..color = ringColor..style = PaintingStyle.stroke..strokeWidth = ringW);
@@ -352,6 +383,9 @@ class BearingRingPainter extends CustomPainter {
       }
     }
 
+  }
+
+  void _paintMarkers(Canvas canvas, double s, double ringR, Offset Function(double, double) at) {
     // ── Target markers (on the ring, at their bearing; drawn last = on top)
     // Solid shape per target type + a black outline that separates it from
     // the ring and the letters (black is valid in the pure-red night palette).
@@ -361,23 +395,13 @@ class BearingRingPainter extends CustomPainter {
       ..color = Colors.black
       ..style = PaintingStyle.stroke
       ..strokeWidth = outlineW;
-    // Markers at (nearly) the same bearing would hide each other: nudge the
-    // less important ones along the ring; a leader line from the true bearing
-    // (small dot on the ring) keeps them honest. Least important first.
+    // Markers at (nearly) the same bearing would hide each other: the less
+    // important ones move inward along their own bearing (the direction stays
+    // exact; no leader lines). Least important first.
     final placed = _placed(s, ringR, dotR, outlineW);
-    final leaderW = math.max(2.0, s * 0.025);
-    for (final p in placed) {
-      if (p.shownDeg == p.marker.bearingDeg) continue;
-      final from = at(p.marker.bearingDeg, ringR);
-      final to = at(p.shownDeg, ringR);
-      canvas.drawLine(from, to, Paint()..color = Colors.black..strokeWidth = leaderW + outlineW..strokeCap = StrokeCap.round);
-      canvas.drawLine(from, to, Paint()..color = p.marker.color..strokeWidth = leaderW..strokeCap = StrokeCap.round);
-      canvas.drawCircle(from, leaderW * 1.4, Paint()..color = p.marker.color);
-      canvas.drawCircle(from, leaderW * 1.4, outline);
-    }
     for (final p in placed) {
       final m = p.marker;
-      paintMarkerShape(canvas, at(p.shownDeg, ringR), dotR * m.sizeScale, m.shape, Paint()..color = m.color, outline);
+      paintMarkerShape(canvas, at(m.bearingDeg, p.radius), dotR * m.sizeScale, m.shape, Paint()..color = m.color, outline);
     }
   }
 
@@ -414,6 +438,7 @@ class BearingRingPainter extends CustomPainter {
     if (old.windRoseMode != windRoseMode) return true;
     if (old.secondaryBearing != secondaryBearing) return true;
     if (old.secondaryColor != secondaryColor) return true;
+    if (old.paintDial != paintDial || old.paintMarkers != paintMarkers) return true;
     if (old.markers.length != markers.length) return true;
     // Check per-marker bearing and color — bearing changes when user moves.
     for (int i = 0; i < markers.length; i++) {

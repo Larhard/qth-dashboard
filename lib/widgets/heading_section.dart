@@ -137,7 +137,7 @@ class HeadingSection extends StatelessWidget {
           else
             Positioned.fill(child: CustomPaint(
               painter: BearingRingPainter(
-                primaryHeading: vm.heading, markers: vm.markers, dayMode: vm.dayMode),
+                  primaryHeading: vm.heading, markers: vm.markers, dayMode: vm.dayMode, paintMarkers: false),
             )),
           // Arrow mode only — both arrows. Wind-rose shows no arrows.
           if (!vm.windRose) ...[
@@ -155,6 +155,11 @@ class HeadingSection extends StatelessWidget {
               },
             ),
             vm.withHeading((h) => ArrowWidget(bearingDeg: h, color: vm.headingColor, size: arrow)),
+            // Markers above the arrows: one moved inward is not hidden.
+            Positioned.fill(child: IgnorePointer(child: CustomPaint(
+              painter: BearingRingPainter(
+                  primaryHeading: vm.heading, markers: vm.markers, dayMode: vm.dayMode, paintDial: false),
+            ))),
           ],
         ]),
       )),

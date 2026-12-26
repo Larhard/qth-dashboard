@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/painting.dart' show Offset, PaintingStyle;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:qth_dashboard/widgets/compass_painters.dart' show MarkerShape, markerExtent;
 import 'package:qth_dashboard/config/tuning.dart';
 import 'package:qth_dashboard/map/map_projection.dart';
 import 'package:qth_dashboard/map/nav_layers.dart';
@@ -279,7 +280,14 @@ void main() {
       expect(hitWaypointIndex(wps, unitX(18.70), unitY(54.40), ww), 0);
       expect(hitWaypointIndex(wps, unitX(18.701), unitY(54.401), ww), 1);
       expect(hitWaypointIndex(wps, unitX(18.80), unitY(54.40), ww), isNull);
-      expect(waypointRadiusPx(mob), waypointRadiusPx(a)); // all drawn like MOB
+    });
+
+    test('map markers use the compass shapes: waypoint diamond, MOB triangle (not a POI-like disc)', () {
+      expect(waypointShape(a), MarkerShape.diamond);
+      expect(waypointShape(mob), MarkerShape.triangle);
+      expect(waypointRadiusPx(a), markerExtent(MarkerShape.diamond, waypointShapeR));
+      expect(waypointRadiusPx(mob), markerExtent(MarkerShape.triangle, waypointShapeR));
+      expect(waypointRadiusPx(a), greaterThan(PoiScene.radiusPx(1)), reason: 'bigger than a POI dot');
     });
   });
 }
