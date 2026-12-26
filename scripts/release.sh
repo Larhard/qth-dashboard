@@ -22,7 +22,9 @@ bld=$(echo "$line" | sed -E 's/^version: ([0-9]+\.[0-9]+\.[0-9]+)\+([0-9]+).*/\2
 #    previous files are kept and the build continues). SKIP_REFS=1 skips it.
 cd "$root"
 if [ "${SKIP_REFS:-0}" != "1" ]; then
-  dart run tool/fetch_refs.dart || echo "WARNING: some reference lists failed to update — previous data kept." >&2
+  # Lists fetched less than 7 days ago are kept; FORCE_REFS=1 fetches all.
+  age=(--max-age-days 7); [ "${FORCE_REFS:-0}" = "1" ] && age=()
+  dart run tool/fetch_refs.dart ${age[@]+"${age[@]}"} || echo "WARNING: some reference lists failed to update — previous data kept." >&2
 fi
 # Bundled worldwide playground table (assets/refs/playground.tsv): refresh
 # countries older than 80 days, rebuild from the per-country cache. Best effort:

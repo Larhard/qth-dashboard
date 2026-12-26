@@ -28,9 +28,12 @@ $ErrorActionPreference = 'Continue'
 Push-Location $root
 try {
     # Refresh the bundled ham-radio reference lists (best effort: on failure the
-    # previous files are kept and the build continues). $env:SKIP_REFS=1 skips it.
+    # previous files are kept and the build continues). Lists fetched less than
+    # 7 days ago are kept; $env:FORCE_REFS=1 fetches every list, $env:SKIP_REFS=1
+    # none.
     if ($env:SKIP_REFS -ne '1') {
-        dart run tool/fetch_refs.dart
+        $age = @(if ($env:FORCE_REFS -ne '1') { '--max-age-days'; '7' })
+        dart run tool/fetch_refs.dart @age
         if ($LASTEXITCODE -ne 0) {
             Write-Warning 'Some reference lists failed to update - previous data kept.'
         }

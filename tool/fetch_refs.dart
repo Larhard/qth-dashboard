@@ -11,6 +11,11 @@
 //   dart run tool/fetch_refs.dart --from-file sota=C:\dl\summitslist.csv
 //   dart run tool/fetch_refs.dart --out assets/refs
 //   dart run tool/fetch_refs.dart --renormalize     # re-clean existing files, no network
+//   dart run tool/fetch_refs.dart --max-age-days 7  # only lists fetched ≥ 7 days ago
+//
+// --max-age-days N keeps a list whose manifest date is less than N days old
+// (and whose file exists) instead of downloading it again; without it every
+// list is fetched. scripts/release.* pass 7 (FORCE_REFS=1: fetch everything).
 //
 // Wrappers: scripts/fetch_refs.ps1 / scripts/fetch_refs.sh. The release scripts
 // run this before building so every release ships references as of build time.
@@ -30,6 +35,7 @@ Future<void> main(List<String> args) async {
   Set<String>? only;
   final fromFile = <String, String>{};
   var renormalize = false;
+  int? maxAgeDays;
 
   for (var i = 0; i < args.length; i++) {
     final a = args[i];
@@ -45,8 +51,11 @@ Future<void> main(List<String> args) async {
         fromFile[kv[0].trim().toLowerCase()] = kv[1].trim();
       case '--renormalize':
         renormalize = true;
+      case '--max-age-days':
+        maxAgeDays = int.tryParse(next()) ?? _die('--max-age-days expects a whole number of days');
       case '-h' || '--help':
-        stdout.writeln('dart run tool/fetch_refs.dart [--only ids] [--from-file id=path] [--out dir] [--renormalize]');
+        stdout.writeln('dart run tool/fetch_refs.dart [--only ids] [--from-file id=path] [--out dir] '
+            '[--max-age-days N] [--renormalize]');
         return;
       default:
         _die('unknown argument: $a');
@@ -61,7 +70,7 @@ Future<void> main(List<String> args) async {
   final cats = (manifest['categories'] as Map?)?.cast<String, dynamic>() ?? <String, dynamic>{};
 
   final today = DateTime.now().toUtc();
-  var failures = 0;
+  var failures = 0, fetched = 0;
 
   if (renormalize) {
     _renormalize(dir, only, cats);
@@ -76,6 +85,14 @@ Future<void> main(List<String> args) async {
     final localPath = fromFile[cat.id];
     if (source == null && localPath == null) {
       stdout.writeln('- ${cat.id.padRight(6)} no source yet — skipped');
+      continue;
+    }
+    final prev = (cats[cat.id] as Map?)?['date'] as String?;
+    if (localPath == null &&
+        maxAgeDays != null &&
+        File('${dir.path}/${cat.id}.tsv').existsSync() &&
+        refListIsFresh(prev, today, maxAgeDays)) {
+      stdout.writeln('= ${cat.id.padRight(6)} fetched $prev — kept (younger than $maxAgeDays days)');
       continue;
     }
     if (localPath != null && (parser == null || source?.isMultiPart == true)) {
@@ -99,6 +116,7 @@ Future<void> main(List<String> args) async {
       final text = encodeRefFile(cat.id, today, refs);
       final out = File('${dir.path}/${cat.id}.tsv');
       await out.writeAsString(text);
+      fetched++;
       cats[cat.id] = {
         'date': today.toIso8601String().substring(0, 10),
         'count': refs.length,
@@ -112,12 +130,22 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  manifest['generated'] = today.toIso8601String().substring(0, 10);
+  // Kept lists keep their own dates; "generated" moves only when one was fetched.
+  if (fetched > 0) manifest['generated'] = today.toIso8601String().substring(0, 10);
   manifest['categories'] = cats;
   manifestFile.writeAsStringSync(const JsonEncoder.withIndent('  ').convert(manifest));
   stdout.writeln('Manifest: ${manifestFile.path}');
   _client.close();
   if (failures > 0) exitCode = 1;
+}
+
+/// Whether a list fetched on [date] (manifest "yyyy-MM-dd", UTC) is younger
+/// than [maxAgeDays] at [today]. No or unreadable date: not fresh (fetch it).
+bool refListIsFresh(String? date, DateTime today, int maxAgeDays) {
+  final d = date == null ? null : DateTime.tryParse('${date}T00:00:00Z');
+  if (d == null) return false;
+  final t = DateTime.utc(today.year, today.month, today.day);
+  return t.difference(d).inDays < maxAgeDays;
 }
 
 /// Re-runs the bundled files through the current codec (text repair etc.)
