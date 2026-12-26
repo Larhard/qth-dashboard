@@ -28,6 +28,13 @@
 #         check <sha256> <dest>          maps/<dest> already on the server: verify
 #         catalog <sha256>               catalog.json of the stream -> maps/catalog.json
 #         prune-maps                     after publishing (see prune-maps)
+#         apk <sha256> <name> <keep>     .qth-deploy/android/<name> -> android/<name>
+#                                        (qth-dashboard-<ver>+<code>.apk; newest <keep>
+#                                        APKs kept, android/qth-dashboard.apk -> it)
+#         apk-page <sha256>              .qth-deploy/android/index.html -> android/index.html
+#         apk-latest <sha256>            .qth-deploy/android/latest.json -> android/latest.json
+#       Android goes live in the order APK, page, qth-dashboard.apk link,
+#       latest.json (last: whoever reads it finds the APK it names).
 #   qth-remote.sh disk-free <root>
 #       prints the free bytes on the file system of <root>, then the bytes
 #       used by <root>/releases + <root>/maps (the deployed data; <root> may
@@ -112,6 +119,7 @@ case "$cmd" in
 
     # 1. Check every file of the upload (and, on request, files already there).
     web_stamp=""; web_keep=""; catalog=0; prune=0; bad=0; nmap=0; ncheck=0
+    apk_name=""; apk_keep=""; apk_page=0; apk_latest=0
     map_src=(); map_dest=(); map_ok=()
     while read -r kind a b c d; do
       want=""; file=""; name=""
@@ -129,6 +137,13 @@ case "$cmd" in
         catalog)
           want="$a"; file="$stage/catalog.json"; name="catalog.json"; catalog=1 ;;
         prune-maps) prune=1; continue ;;
+        apk)
+          [[ "$b" =~ ^qth-dashboard-[0-9A-Za-z.]+\+[0-9]+\.apk$ && "$c" =~ ^[1-9][0-9]*$ ]] || die "manifest: bad apk line"
+          want="$a"; apk_name="$b"; apk_keep="$c"; file="$stage/.qth-deploy/android/$b"; name="android/$b" ;;
+        apk-page)
+          want="$a"; file="$stage/.qth-deploy/android/index.html"; name="android/index.html"; apk_page=1 ;;
+        apk-latest)
+          want="$a"; file="$stage/.qth-deploy/android/latest.json"; name="android/latest.json"; apk_latest=1 ;;
         *) die "manifest: unknown line '$kind'" ;;
       esac
       ok=0
@@ -155,7 +170,7 @@ case "$cmd" in
       if (( complete )); then die "SHA-256 check failed - nothing published. Re-run to retry."; fi
       die "upload incomplete or damaged - nothing published. Re-run to retry."
     fi
-    what="$nmap uploaded map/POI file(s), $ncheck file(s) already on the server${web_stamp:+, web build}"
+    what="$nmap uploaded map/POI file(s), $ncheck file(s) already on the server${web_stamp:+, web build}${apk_name:+, Android app}"
     if (( catalog )); then what="$what, catalog.json"; fi
     echo "Checked SHA-256: $what."
     if (( catalog )); then
@@ -225,6 +240,25 @@ case "$cmd" in
       echo "catalogue published: $root/maps/catalog.json"
     fi
     if (( prune )); then prune_maps "$root"; fi
+    if [[ -n "$apk_name" ]]; then
+      (( apk_page && apk_latest )) || die "manifest: an apk without its page / latest.json"
+      mkdir -p "$root/android"
+      chmod a+r "$stage/.qth-deploy/android/$apk_name" "$stage/.qth-deploy/android/index.html" \
+                "$stage/.qth-deploy/android/latest.json"
+      mv -f "$stage/.qth-deploy/android/$apk_name" "$root/android/$apk_name"
+      mv -f "$stage/.qth-deploy/android/index.html" "$root/android/index.html"
+      ln -sfn "$apk_name" "$root/android/qth-dashboard.apk.next"
+      mv -Tf "$root/android/qth-dashboard.apk.next" "$root/android/qth-dashboard.apk"
+      mv -f "$stage/.qth-deploy/android/latest.json" "$root/android/latest.json"
+      echo "android: $root/android/$apk_name (page, latest.json, qth-dashboard.apk link)"
+      # Keep the newest <keep> APKs by version code (the +N of the name); the
+      # one just published always stays.
+      old="$(cd "$root/android" && find . -maxdepth 1 -type f -name 'qth-dashboard-*+*.apk' -printf '%f\n' |
+             sort -t+ -k2,2n | head -n -"$apk_keep" | grep -vxF "$apk_name" || true)"
+      if [[ -n "$old" ]]; then
+        echo "$old" | while IFS= read -r f; do rm -f -- "$root/android/$f"; echo "removed old APK android/$f"; done
+      fi
+    fi
     ;;
   disk-free)
     root="$1"

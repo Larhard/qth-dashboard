@@ -36,6 +36,9 @@ class PlannerApp extends StatefulWidget {
   /// Test hook: activation import / export file access.
   final PlannerActivationIo activationIo;
 
+  /// Opens an external link (tests inject a fake); default: url_launcher.
+  final Future<bool> Function(Uri url)? openLink;
+
   /// Loads the selected POI's activation zone (tests inject one).
   final ActivationZoneService? zoneService;
 
@@ -62,6 +65,7 @@ class PlannerApp extends StatefulWidget {
       required this.controller,
       this.basemapStore,
       this.activationIo = const PlannerActivationIo(),
+      this.openLink,
       this.zoneService,
       this.pinnedZones,
       this.offline,
@@ -86,6 +90,7 @@ class _PlannerAppState extends State<PlannerApp> {
         nav: _router,
         basemapStore: widget.basemapStore,
         activationIo: widget.activationIo,
+        openLink: widget.openLink,
         zoneService: widget.zoneService,
         pinnedZones: widget.pinnedZones,
         offline: widget.offline,

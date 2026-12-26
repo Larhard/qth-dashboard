@@ -35,7 +35,8 @@ void main() {
   });
   tearDown(() => act.clearAll());
 
-  Future<PlannerController> pump(WidgetTester tester, {PlannerActivationIo io = const PlannerActivationIo()}) async {
+  Future<PlannerController> pump(WidgetTester tester,
+      {PlannerActivationIo io = const PlannerActivationIo(), Future<bool> Function(Uri)? openLink}) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -44,7 +45,8 @@ void main() {
     await GetStorage().write(PlannerController.dayModeKey, true);
     final c = PlannerController(
         data: FakePlannerData(tables: {PoiCategory.sota: fakeTable([('SP/BZ-005', 'Turbacz', 49.54, 20.11)])}));
-    await tester.pumpWidget(PlannerApp(controller: c, basemapStore: fakeBasemapStore(), activationIo: io));
+    await tester.pumpWidget(
+        PlannerApp(controller: c, basemapStore: fakeBasemapStore(), activationIo: io, openLink: openLink));
     await tester.pumpAndSettle();
     return c;
   }
@@ -54,6 +56,19 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text(item));
   }
+
+  testWidgets('menu: Get the Android app opens the server\'s /android/ download page', (tester) async {
+    final opened = <Uri>[];
+    await pump(tester, openLink: (u) async {
+      opened.add(u);
+      return true;
+    });
+    await openMore(tester, 'Get the Android app (APK)');
+    await tester.pumpAndSettle();
+    expect(opened, hasLength(1));
+    expect(opened.single, Uri.base.resolve('/android/'), reason: 'same server, outside the planner routes');
+    expect(opened.single.path, '/android/');
+  });
 
   testWidgets('menu: Program guides opens the read-only programs list', (tester) async {
     await pump(tester);

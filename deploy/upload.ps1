@@ -4,7 +4,7 @@
 # deploy/nginx/qth.conf.
 #
 # Usage:
-#   .\deploy\upload.ps1 -HostName USER@HOST [-Web] [-Bundle DIR] [-Maps] [options]
+#   .\deploy\upload.ps1 -HostName USER@HOST [-Web] [-Bundle DIR] [-Maps] [-Android] [options]
 #
 #   -HostName USER@HOST  ssh destination (or env QTH_DEPLOY_HOST). Use an ssh
 #                        key (ssh-agent / ~\.ssh\config); this script stores
@@ -14,7 +14,15 @@
 #   -SshOption OPT,...   extra `ssh -o OPT`, e.g. StrictHostKeyChecking=accept-new
 #   -Root DIR            remote root (or env QTH_DEPLOY_ROOT; default /home/qth)
 #   -Web                 switch <root>/web to the bundle atomically (the
-#                        default when neither -Web nor -Maps is given)
+#                        default when none of -Web, -Maps, -Android is given)
+#   -Android             publish the Android app bundle (deploy\build_android.ps1;
+#                        scripts\release.ps1 makes it) to <root>/android/, served at
+#                        https://<host>/android/: the APK, its download page,
+#                        latest.json and the stable link qth-dashboard.apk
+#   -AndroidBundle DIR   with -Android: the bundle directory; default: the latest
+#   -KeepApks N          with -Android: APKs kept on the server (default 2)
+#   -AllowDebugSigned    with -Android: publish an APK signed with the debug key
+#                        (refused by default: docs/android-distribution.md)
 #   -Bundle PATH         with -Web: the bundle directory (or its bundle.json /
 #                        web.tgz); default: the latest one in -BundleDir
 #   -BundleDir DIR       where deploy\build.ps1 puts bundles (default dist\deploy)
@@ -53,6 +61,7 @@
 #   .\deploy\upload.ps1 -HostName qth@qth.example.org -Web -Bundle dist\deploy\web-20261224-101500
 #   .\deploy\upload.ps1 -HostName qth@qth.example.org -Maps -Subdir v/2026-12-20 -Verify
 #   .\deploy\upload.ps1 -HostName qth@qth.example.org -Maps -CatalogOnly   # maps on GitHub
+#   .\deploy\upload.ps1 -HostName qth@qth.example.org -Android             # latest APK + page
 param(
     [string]$HostName = $env:QTH_DEPLOY_HOST,
     [int]$Port = $(if ($env:QTH_DEPLOY_PORT) { [int]$env:QTH_DEPLOY_PORT } else { 22 }),
@@ -69,6 +78,10 @@ param(
     [switch]$Verify,
     [switch]$PruneMaps,
     [switch]$CatalogOnly,
+    [switch]$Android,
+    [string]$AndroidBundle = '',
+    [int]$KeepApks = 2,
+    [switch]$AllowDebugSigned,
     [int]$MinFreeMB = 1024,
     [switch]$DryRun
 )
@@ -77,7 +90,8 @@ $ErrorActionPreference = 'Stop'
 function Stop-Deploy([string]$msg) { Write-Host $msg -ForegroundColor Red; exit 1 }
 
 if (-not $HostName) { Stop-Deploy 'Missing -HostName USER@HOST (or QTH_DEPLOY_HOST).' }
-if (-not ($Web -or $Maps)) { $Web = $true }
+if (-not ($Web -or $Maps -or $Android)) { $Web = $true }
+if ($KeepApks -lt 1) { Stop-Deploy '-KeepApks must be a positive number.' }
 if ($Keep -lt 1) { Stop-Deploy '-Keep must be a positive number.' }
 if ($MinFreeMB -lt 0) { Stop-Deploy '-MinFreeMB must not be negative.' }
 if ($Root -notmatch '^/[A-Za-z0-9._/-]*$' -or $Root.Contains('..')) {
@@ -303,6 +317,48 @@ try {
         $payload += '.qth-deploy/web.tgz'
     }
 
+    # -- Android app bundle (from deploy\build_android.ps1) ---------------------
+    if ($Android) {
+        if ($AndroidBundle) {
+            $adir = Resolve-RepoPath $AndroidBundle
+            if (Test-Path $adir -PathType Leaf) { $adir = Split-Path -Parent $adir }
+        } else {
+            $alatest = Join-Path (Resolve-RepoPath $BundleDir) 'LATEST_ANDROID'
+            $adir = if (Test-Path $alatest) { Join-Path (Resolve-RepoPath $BundleDir) ([IO.File]::ReadAllText($alatest).Trim()) } else { $null }
+        }
+        if (-not $adir -or -not (Test-Path (Join-Path $adir 'bundle.json'))) {
+            Stop-Deploy 'No Android bundle. Make one: scripts\release.ps1 (or .\deploy\build_android.ps1 for an existing APK).'
+        }
+        $ainfo = [IO.File]::ReadAllText((Join-Path $adir 'bundle.json')) | ConvertFrom-Json
+        if ($ainfo.kind -ne 'qth-android' -or [int]$ainfo.format -ne 1) { Stop-Deploy "$adir is not a QTH Android bundle (format 1)." }
+        $apkPath = Join-Path $adir $ainfo.file
+        foreach ($f in @($apkPath, (Join-Path $adir 'index.html'), (Join-Path $adir 'latest.json'))) {
+            if (-not (Test-Path -LiteralPath $f)) { Stop-Deploy "$f is missing: build the bundle again." }
+        }
+        if ((Get-Item -LiteralPath $apkPath).Length -ne [long]$ainfo.bytes) { Stop-Deploy "$apkPath does not match its bundle.json (size)." }
+        if ($ainfo.debug_signed -and -not $AllowDebugSigned) {
+            Stop-Deploy ("$($ainfo.file) is signed with the DEBUG key: not published. Phones only update an app signed " +
+                'with the same key, so publishing it now would force everyone to uninstall when the real key comes. ' +
+                'Create the release key (docs/android-distribution.md) and release again - or pass -AllowDebugSigned.')
+        }
+        Write-Host "Android bundle: $adir"
+        Write-Host ("  version {0}, {1:N1} MB, commit {2}{3}" -f $ainfo.version, ($ainfo.bytes / 1MB), $ainfo.commit,
+            $(if ($ainfo.debug_signed) { ', DEBUG-signed' } else { '' }))
+        if (-not $DryRun) {
+            $ad = Join-Path $tmp '.qth-deploy\android'
+            New-Item -ItemType Directory -Path $ad | Out-Null
+            Copy-Item -LiteralPath $apkPath -Destination (Join-Path $ad $ainfo.file)
+            Copy-Item -LiteralPath (Join-Path $adir 'index.html') -Destination $ad
+            Copy-Item -LiteralPath (Join-Path $adir 'latest.json') -Destination $ad
+            # Hashes of the copies themselves: the server checks exactly these.
+            $manifest.Add("apk $(Get-FileSha256 (Join-Path $ad $ainfo.file)) $($ainfo.file) $KeepApks")
+            $manifest.Add("apk-page $(Get-FileSha256 (Join-Path $ad 'index.html'))")
+            $manifest.Add("apk-latest $(Get-FileSha256 (Join-Path $ad 'latest.json'))")
+        }
+        $need += [long]$ainfo.bytes
+        $payload += '.qth-deploy/android'
+    }
+
     # -- Map / POI packs: everything local first ------------------------------
     $todo = @(); $catalogArgs = @(); $files = @(); $rel = @{}; $shaOf = @{}
     if ($Maps) {
@@ -403,7 +459,7 @@ try {
     [IO.File]::WriteAllText((Join-Path $tmp '.qth-deploy\manifest'), (($manifest -join "`n") + "`n"),
         (New-Object Text.UTF8Encoding($false)))
 
-    if (-not $Web -and $todo.Count -eq 0 -and $catalogArgs.Count -eq 0 -and -not $PruneMaps -and -not $Verify) {
+    if (-not $Web -and -not $Android -and $todo.Count -eq 0 -and $catalogArgs.Count -eq 0 -and -not $PruneMaps -and -not $Verify) {
         Write-Host 'Nothing to upload.'
         exit 0
     }

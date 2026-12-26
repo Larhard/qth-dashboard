@@ -61,5 +61,14 @@ try {
     $out = Join-Path $dist "qth_dashboard-v$ver+$bld.apk"
     Copy-Item 'build\app\outputs\flutter-apk\app-release.apk' $out -Force -ErrorAction Stop
     Write-Host "`nRelease ready: $out"
+    # The deploy bundle for https://<server>/android/ (APK + download page +
+    # latest.json; upload: deploy\upload.ps1 -Android). Packing only: a failure
+    # here never fails the release.
+    try {
+        & (Join-Path $root 'deploy\build_android.ps1') -Apk $out
+        if ($LASTEXITCODE -ne 0) { Write-Warning 'Android deploy bundle not made (see above); the APK is fine.' }
+    } catch {
+        Write-Warning "Android deploy bundle not made: $_"
+    }
 }
 finally { Pop-Location }

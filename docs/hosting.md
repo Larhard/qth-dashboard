@@ -59,6 +59,10 @@ the server's other projects; §1.1 shows how to use another root.
 │   └── v/
 │       ├── 2026-12-18/pl-country.mbtiles             files of one publication:
 │       └── 2026-12-20/pl-mountains.mbtiles.part1     never changed, cached forever
+├── android/                               served at /android/: APK download page (docs/android-distribution.md)
+│   ├── index.html, latest.json            page + newest version (no-cache)
+│   ├── qth-dashboard-1.20.0+41.apk        versioned APKs (newest 2 kept, cached forever)
+│   └── qth-dashboard.apk -> qth-dashboard-1.20.0+41.apk   always the newest
 ├── .deploy/qth-remote.sh                  deploy helper
 ├── .ssh/authorized_keys                   your PC's key (deploy login)
 ├── qth-dashboard/                         git checkout for the POI refresh (§9, optional)
@@ -68,8 +72,9 @@ the server's other projects; §1.1 shows how to use another root.
 /var/www/letsencrypt/                      certbot webroot, root-owned (optional, see 2.3)
 ```
 
-Only `web/` and `maps/` are reachable over HTTP: nginx's `root` points at
-`web/` and `/maps/` is an `alias` of `maps/`; nothing maps a URL to the root
+Only `web/`, `maps/` and `android/` are reachable over HTTP: nginx's `root`
+points at `web/`, `/maps/` and `/android/` are `alias`es of `maps/` and
+`android/`; nothing maps a URL to the root
 itself, so `.ssh`, `.deploy`, the checkout and caches can't be requested
 (and any path with a dot-segment is refused with 404 as well). Nothing in
 the root needs to be writable by nginx.
@@ -485,6 +490,13 @@ and reload. Keep the backup outside `sites-enabled/` (nginx loads every file
 there). Then deploy the planner as usual (§3). If you edited your installed
 `qth.conf` by hand, compare it with the new one (`diff`) and carry your
 changes over instead of overwriting them.
+
+### 3.4 The Android app (APK download page)
+
+`.\deploy\upload.ps1 -HostName qth@<host> -Android` publishes the APK that
+`scripts\release.ps1` packed, with its download page, at `/android/`. Setup
+(release signing key, nginx), every-release steps and the later move to
+Google Play: [android-distribution.md](android-distribution.md).
 
 ## 4. Publish map and POI packs
 

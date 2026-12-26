@@ -210,6 +210,9 @@ void main() {
         final row = find.ancestor(of: find.text('Bandplan'), matching: find.byType(InkWell)).first;
         expect(tester.getRect(row).height, greaterThanOrEqualTo(48));
         expectInside(tester, row);
+        // The menu scrolls when it is taller than the screen (large text).
+        await tester.ensureVisible(find.text('Keyboard shortcuts'));
+        await tester.pumpAndSettle();
         await tester.tap(find.text('Keyboard shortcuts'));
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);

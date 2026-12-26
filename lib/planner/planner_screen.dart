@@ -903,6 +903,7 @@ class _PlannerScreenState extends State<PlannerScreen>
         _More.offline => _openOffline(),
         _More.tileCache => _openTileCache(),
         _More.myLocation => _myLoc.toggle(),
+        _More.androidApp => _openAndroidPage(),
         _More.shortcuts => showHelp(),
         _More.licences => showLicensePage(
             context: context,
@@ -911,6 +912,13 @@ class _PlannerScreenState extends State<PlannerScreen>
                 'Natural Earth, GeoNames, ham programs) are listed with the package licences.',
           ),
       };
+
+  /// The server's Android download page (deploy/android/index.html, served at
+  /// /android/ next to the planner — docs/android-distribution.md). Opens in
+  /// a new tab so the planner keeps its state.
+  static final androidPage = Uri.base.resolve('/android/');
+
+  void _openAndroidPage() => (widget.openLink ?? launcher.launchUrl)(androidPage);
 
   void _safeSnack(String text) {
     if (mounted) _snack(text);
@@ -1672,6 +1680,7 @@ enum _More {
   offline('Make available offline…', Icons.offline_pin_outlined),
   tileCache('Map tile cache…', Icons.cached),
   myLocation('Use my location', Icons.my_location),
+  androidApp('Get the Android app (APK)', Icons.android),
   shortcuts('Keyboard shortcuts', Icons.keyboard_outlined),
   licences('Licences & data credits', Icons.info_outline);
 
