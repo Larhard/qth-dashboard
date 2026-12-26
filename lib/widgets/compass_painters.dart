@@ -108,19 +108,31 @@ double markerExtent(MarkerShape shape, double r) => switch (shape) {
 typedef PlacedMarker = ({BearingMarker marker, double radius});
 
 /// Radial steps tried by [placeMarkers] between the ring and the innermost
-/// radius: the marker's own extent (its edge touches the centre — any nearer
-/// and its position would no longer show its direction).
+/// radius ([markerMinRadiusShare] of the ring).
 const markerRadialSteps = 40;
 
-/// Places [markers] at their bearings so they stay clear of each other (S26,
-/// reworked 2026-12-26). The most important marker (largest sizeScale: MOB >
-/// nav > POI) sits on the ring of radius [ringR]; each next one sits on the
-/// ring if clear, else at the first radius inward (in [markerRadialSteps]
-/// steps down to the marker's own extent) that is clear — clear = centre distance ≥ both
-/// enclosing radii + [gap]. If none is (several markers at one bearing on a
-/// small dial), the radius with the least overlap. Returned least important
-/// first (paint order: MOB ends on top). Pure; a handful of markers — and
-/// [BearingRingPainter] still caches the result per marker list.
+/// How far inward a marker may move, as a share of the ring radius (user
+/// request 2026-12-26: near the centre its direction was hard to read; a
+/// slight overlap is better).
+const markerMinRadiusShare = 0.6;
+
+/// Two markers may overlap by this share of their combined enclosing radii —
+/// enough that both shapes and colours stay recognisable (the more important
+/// one is painted on top).
+const markerOverlapShare = 0.35;
+
+/// Places [markers] at their bearings so each stays recognisable (S26,
+/// reworked 2026-12-26). The most important marker (MOB, then largest
+/// sizeScale: nav > POI) sits on the ring of radius [ringR]; each next one
+/// sits on the ring if it fits, else at the first radius inward (in
+/// [markerRadialSteps] steps down to [markerMinRadiusShare] of the ring) that
+/// fits — fits = centre distance ≥ (both enclosing radii) × (1 −
+/// [markerOverlapShare]) to every placed marker. [gap] (the outline) is
+/// added only when there is no overlap at all, i.e. on the ring. If nothing
+/// fits (several markers at one bearing on a small dial), the radius in that
+/// band with the least overlap. Returned least important first (paint order:
+/// MOB ends on top). Pure; a handful of markers — and [BearingRingPainter]
+/// still caches the result per marker list.
 List<PlacedMarker> placeMarkers(List<BearingMarker> markers, double ringR, double baseR, double gap) {
   // MOB first, then by size (nav > POI); ties keep their order.
   int rank(BearingMarker m) => m.shape == MarkerShape.triangle ? 1 : 0;
@@ -134,22 +146,27 @@ List<PlacedMarker> placeMarkers(List<BearingMarker> markers, double ringR, doubl
     final ext = markerExtent(m.shape, baseR * m.sizeScale);
     final a = m.bearingDeg * math.pi / 180;
     final sx = math.sin(a), sy = -math.cos(a);
-    // Smallest (centre distance − needed distance) to the placed ones.
-    double margin(double r) {
+    // Smallest (centre distance − needed distance) to the placed ones; with
+    // [share] = 0: clear by [gap]; else the allowed overlap.
+    double margin(double r, double share) {
       var worst = double.infinity;
       for (final p in placed) {
         final dx = sx * r - p.x, dy = sy * r - p.y;
-        final d = math.sqrt(dx * dx + dy * dy) - (ext + p.ext + gap);
+        final need = share == 0 ? ext + p.ext + gap : (ext + p.ext) * (1 - share);
+        final d = math.sqrt(dx * dx + dy * dy) - need;
         if (d < worst) worst = d;
       }
       return worst;
     }
 
-    var radius = ringR, best = margin(ringR);
+    var radius = ringR;
+    // On the ring: fully clear, or within the allowed overlap.
+    var best = margin(ringR, 0) >= 0 ? 0.0 : margin(ringR, markerOverlapShare);
     if (best < 0) {
+      final minR = math.min(ringR, math.max(ext, ringR * markerMinRadiusShare));
       for (var i = 1; i <= markerRadialSteps; i++) {
-        final r = ringR - (ringR - math.min(ext, ringR)) * i / markerRadialSteps;
-        final mg = margin(r);
+        final r = ringR - (ringR - minR) * i / markerRadialSteps;
+        final mg = margin(r, markerOverlapShare);
         if (mg >= 0) {
           radius = r;
           best = mg;

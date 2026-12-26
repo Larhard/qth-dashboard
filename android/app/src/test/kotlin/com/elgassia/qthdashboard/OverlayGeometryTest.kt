@@ -37,16 +37,24 @@ class OverlayGeometryTest {
     @Test fun waypointKeepsTheRingPoisMoveInwardAtTheirBearings() {
         // Least important first (paint order: the waypoint ends on top).
         assertPlaced(
-            listOf(14.0 to 15.749898012342168, 10.0 to 7.19745, 12.0 to ringR),
+            listOf(14.0 to 21.70272, 10.0 to 17.5968, 12.0 to ringR),
             run(m(10.0, 1.0, G.CIRCLE), m(12.0, 1.45, G.DIAMOND), m(14.0, 1.0, G.SQUARE)))
     }
 
     @Test fun mobWinsTheRingAcrossNorth() {
         assertPlaced(
-            listOf(359.0 to 19.1139, 1.0 to 12.016875000000002, 0.0 to ringR),
+            listOf(359.0 to 22.58256, 1.0 to 17.5968, 0.0 to ringR),
             run(m(359.0, 1.0, G.CIRCLE), m(1.0, 1.45, G.DIAMOND), m(0.0, 1.45, G.TRIANGLE)))
-        assertPlaced(listOf(0.0 to 12.016875000000002, 3.0 to ringR),
+        assertPlaced(listOf(0.0 to 17.5968, 3.0 to ringR),
             run(m(0.0, 1.45, G.DIAMOND), m(3.0, 1.45, G.TRIANGLE)))
+    }
+
+    @Test fun nothingMovesInsideSixtyPercentOfTheRing() {
+        // Five markers at one bearing: all stay in [0.6 ringR, ringR] (a slight
+        // overlap instead of a marker near the centre, user request 2026-12-26).
+        val got = run(m(5.0, 1.0, G.CIRCLE), m(5.0, 1.0, G.SQUARE), m(5.0, 1.45, G.DIAMOND),
+            m(5.0, 1.0, G.CIRCLE), m(5.0, 1.45, G.TRIANGLE))
+        for ((_, r) in got) assert(r >= ringR * G.MIN_RADIUS_SHARE - 1e-9 && r <= ringR) { "radius $r" }
     }
 
     @Test fun extents() {

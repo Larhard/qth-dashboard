@@ -599,30 +599,31 @@ void main() {
           'nav 0 + MOB 3 (MOB wins the ring)': [mk(MarkerKind.nav, 0), mk(MarkerKind.mob, 3)],
         };
         cases.forEach((name, ms) {
-          test('$name, dial $dial: exact directions, clear where there is room, the top one on the ring', () {
+          test('$name, dial $dial: exact directions, near the ring, recognisable, the top one on the ring', () {
             final placed = placeMarkers(ms, ringR, r, outline + 1);
             expect(placed.length, ms.length);
             expect(placed.last.marker.sizeScale, ms.map((m) => m.sizeScale).reduce(math.max),
                 reason: 'most important painted last (on top)');
             expect(placed.last.radius, ringR, reason: 'top priority stays on the ring');
+            final minR = ringR * markerMinRadiusShare;
             for (var i = 0; i < placed.length; i++) {
-              expect(placed[i].radius,
-                  inInclusiveRange(markerExtent(placed[i].marker.shape, r * placed[i].marker.sizeScale) - 1e-9, ringR),
-                  reason: 'inward only, its edge at most at the centre');
+              expect(placed[i].radius, inInclusiveRange(minR - 1e-9, ringR),
+                  reason: 'inward only, never nearer the centre than ${markerMinRadiusShare * 100}% of the ring '
+                      '(user request 2026-12-26: the direction must stay readable)');
             }
-            // Each marker (most important first) is clear of the ones placed
-            // before it, or — no room on its bearing — at its innermost
-            // radius, the least overlap there is.
+            // Each marker (most important first) overlaps the ones placed
+            // before it by at most markerOverlapShare, or — no room on its
+            // bearing — sits at the innermost allowed radius.
             final order = placed.reversed.toList();
             for (var i = 1; i < order.length; i++) {
               final m = order[i];
               final ext = markerExtent(m.marker.shape, r * m.marker.sizeScale);
-              var clear = true;
+              var fits = true;
               for (final q in order.take(i)) {
-                final need = ext + markerExtent(q.marker.shape, r * q.marker.sizeScale) + outline + 1;
-                if ((pos(m) - pos(q)).distance < need - 1e-9) clear = false;
+                final need = (ext + markerExtent(q.marker.shape, r * q.marker.sizeScale)) * (1 - markerOverlapShare);
+                if ((pos(m) - pos(q)).distance < need - 1e-9) fits = false;
               }
-              if (!clear) expect(m.radius, closeTo(ext, 1e-9), reason: '${m.marker.shape}: no room → innermost');
+              if (!fits) expect(m.radius, closeTo(minR, 1e-9), reason: '${m.marker.shape}: no room → innermost');
             }
             expect([for (final p in placed) p.marker.bearingDeg]..sort(), [for (final m in ms) m.bearingDeg]..sort(),
                 reason: 'directions are never changed');
