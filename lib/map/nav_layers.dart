@@ -70,11 +70,11 @@ class NavOverlay {
   }
 }
 
-/// Map waypoint markers use the compass shapes (user request 2026-12-26: an
-/// orange disc read as a playground): a waypoint is a diamond, a MOB the
-/// warning triangle with "!", both with a black outline — the same as on
-/// the dashboard dial and the overlay.
-MarkerShape waypointShape(Waypoint w) => w.isEmergency ? MarkerShape.triangle : MarkerShape.diamond;
+/// Every map waypoint is the MOB marker — the red warning triangle with "!"
+/// and a black outline (user decision 2026-12-26: no point telling a MOB from
+/// a user waypoint on the map; one structure, the name labels them). No POI
+/// category uses red, so it never reads as a POI dot.
+MarkerShape waypointShape(Waypoint w) => MarkerShape.triangle;
 
 /// Shape "radius" of a waypoint marker ([paintMarkerShape]).
 const double waypointShapeR = 8;
@@ -233,11 +233,8 @@ class _NavPainter extends CustomPainter {
       final c = _px(w.lat, w.lon);
       final r = waypointRadiusPx(w);
       if (c.dx < -100 || c.dy < -100 || c.dx > size.width + 100 || c.dy > size.height + 100) continue;
-      final isTarget = target != null && w.id == target.id;
-      final col = w.isEmergency ? pal.emergency : (isTarget ? pal.mapRoute : pal.mapWaypoint);
-      // The compass shapes with a black outline; the colour tells the active
-      // target from the other waypoints.
-      fill.color = col;
+      // One marker for all (the route line shows which one is the target).
+      fill.color = pal.mapWaypoint;
       paintMarkerShape(canvas, c, waypointShapeR, waypointShape(w), fill, _outline);
       final tp = label(w);
       tp.paint(canvas, Offset(c.dx + r + 4, c.dy - tp.height / 2));

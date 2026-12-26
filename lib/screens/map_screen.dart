@@ -854,7 +854,7 @@ class _MapScreenState extends State<MapScreen> {
     final ws = WaypointService.instance;
     final isActive = ws.activeId == w.id;
     final p = _pos;
-    final color = w.isEmergency ? _pal.emergency : _pal.mapWaypoint;
+    final color = _pal.mapWaypoint;
     final action = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: _pal.sheetBg,

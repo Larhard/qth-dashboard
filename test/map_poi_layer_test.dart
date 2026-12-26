@@ -282,10 +282,13 @@ void main() {
       expect(hitWaypointIndex(wps, unitX(18.80), unitY(54.40), ww), isNull);
     });
 
-    test('map markers use the compass shapes: waypoint diamond, MOB triangle (not a POI-like disc)', () {
-      expect(waypointShape(a), MarkerShape.diamond);
+    test('every map waypoint is the red MOB triangle (one structure, not a POI-like disc)', () {
+      expect(waypointShape(a), MarkerShape.triangle);
       expect(waypointShape(mob), MarkerShape.triangle);
-      expect(waypointRadiusPx(a), markerExtent(MarkerShape.diamond, waypointShapeR));
+      for (final day in [true, false]) {
+        expect(Palette.of(day).mapWaypoint, Palette.of(day).emergency);
+      }
+      expect(waypointRadiusPx(a), markerExtent(MarkerShape.triangle, waypointShapeR));
       expect(waypointRadiusPx(mob), markerExtent(MarkerShape.triangle, waypointShapeR));
       expect(waypointRadiusPx(a), greaterThan(PoiScene.radiusPx(1)), reason: 'bigger than a POI dot');
     });

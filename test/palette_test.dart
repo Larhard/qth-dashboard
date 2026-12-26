@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart' show Color, Colors;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:qth_dashboard/models/poi_category.dart';
@@ -121,6 +123,32 @@ void main() {
     expect(colours.length, PoiCategory.values.length);
   });
 
+  // User request 2026-12-26: no two categories may look alike (playgrounds
+  // read as large cities). Perceptual distance CIEDE2000 between every pair
+  // of POI day colours, and against the red map waypoint marker.
+  test('POI day colours are perceptually distinct (CIEDE2000) and none is waypoint red', () {
+    const p = Palette(true);
+    final cats = PoiCategory.values;
+    final close = <String>[];
+    for (var i = 0; i < cats.length; i++) {
+      for (var j = i + 1; j < cats.length; j++) {
+        final d = _de2000(p.poi(cats[i]), p.poi(cats[j]));
+        if (d < 12) close.add('${cats[i].name}-${cats[j].name} ${d.toStringAsFixed(1)}');
+      }
+      final w = _de2000(p.poi(cats[i]), p.mapWaypoint);
+      if (w < 20) close.add('${cats[i].name}-waypoint ${w.toStringAsFixed(1)}');
+    }
+    expect(close, isEmpty);
+  });
+
+  test('POI day colours keep the black cluster count readable (>= 6:1)', () {
+    const p = Palette(true);
+    for (final c in PoiCategory.values) {
+      final l = p.poi(c).computeLuminance();
+      expect((l + 0.05) / 0.05, greaterThanOrEqualTo(6), reason: c.name);
+    }
+  });
+
   group('Palette resolver behaviour', () {
     test('Palette.of selects the right mode', () {
       expect(Palette.of(true).day, isTrue);
@@ -144,4 +172,56 @@ void main() {
       expect(p.tileBg, Colors.black);
     });
   });
+}
+
+/// CIEDE2000 colour difference (sRGB, D65).
+double _de2000(Color x, Color y) {
+  List<double> lab(Color c) {
+    double lin(double v) => v <= 0.04045 ? v / 12.92 : math.pow((v + 0.055) / 1.055, 2.4).toDouble();
+    final r = lin(c.r), g = lin(c.g), b = lin(c.b);
+    final xx = (0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047;
+    final yy = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    final zz = (0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883;
+    double f(double t) => t > 0.008856 ? math.pow(t, 1 / 3).toDouble() : 7.787 * t + 16 / 116;
+    return [116 * f(yy) - 16, 500 * (f(xx) - f(yy)), 200 * (f(yy) - f(zz))];
+  }
+
+  double rad(double d) => d * math.pi / 180;
+  double deg(double r) => r * 180 / math.pi;
+  final a = lab(x), b = lab(y);
+  final c1 = math.sqrt(a[1] * a[1] + a[2] * a[2]), c2 = math.sqrt(b[1] * b[1] + b[2] * b[2]);
+  final cb = (c1 + c2) / 2;
+  final cb7 = math.pow(cb, 7);
+  final g = 0.5 * (1 - math.sqrt(cb7 / (cb7 + math.pow(25, 7))));
+  final a1 = (1 + g) * a[1], a2 = (1 + g) * b[1];
+  final c1p = math.sqrt(a1 * a1 + a[2] * a[2]), c2p = math.sqrt(a2 * a2 + b[2] * b[2]);
+  final h1 = (deg(math.atan2(a[2], a1)) + 360) % 360, h2 = (deg(math.atan2(b[2], a2)) + 360) % 360;
+  final dl = b[0] - a[0], dc = c2p - c1p;
+  var dh = h2 - h1;
+  if (c1p * c2p == 0) {
+    dh = 0;
+  } else if (dh > 180) {
+    dh -= 360;
+  } else if (dh < -180) {
+    dh += 360;
+  }
+  final dH = 2 * math.sqrt(c1p * c2p) * math.sin(rad(dh / 2));
+  final lb = (a[0] + b[0]) / 2, cbp = (c1p + c2p) / 2;
+  double hb;
+  if (c1p * c2p == 0) {
+    hb = h1 + h2;
+  } else if ((h1 - h2).abs() <= 180) {
+    hb = (h1 + h2) / 2;
+  } else {
+    hb = h1 + h2 < 360 ? (h1 + h2 + 360) / 2 : (h1 + h2 - 360) / 2;
+  }
+  final t = 1 - 0.17 * math.cos(rad(hb - 30)) + 0.24 * math.cos(rad(2 * hb)) + 0.32 * math.cos(rad(3 * hb + 6)) -
+      0.20 * math.cos(rad(4 * hb - 63));
+  final dth = 30 * math.exp(-math.pow((hb - 275) / 25, 2));
+  final cbp7 = math.pow(cbp, 7);
+  final rc = 2 * math.sqrt(cbp7 / (cbp7 + math.pow(25, 7)));
+  final sl = 1 + 0.015 * math.pow(lb - 50, 2) / math.sqrt(20 + math.pow(lb - 50, 2));
+  final sc = 1 + 0.045 * cbp, sh = 1 + 0.015 * cbp * t;
+  final rt = -math.sin(rad(2 * dth)) * rc;
+  return math.sqrt(math.pow(dl / sl, 2) + math.pow(dc / sc, 2) + math.pow(dH / sh, 2) + rt * (dc / sc) * (dH / sh));
 }

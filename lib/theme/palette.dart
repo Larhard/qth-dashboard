@@ -81,27 +81,32 @@ const kDFoc    = Color(0xFF555555); // focused input border
 const kDSheetBg= Color(0xFF111111); // modal / bottom-sheet background
 const kDSnackBg= Color(0xFF1C1C1C); // floating snackbar background
 
-// Amateur-radio "on the air" programs — one distinct hue per program so the
-// nearby-POI list reads at a glance (the text tag still names the category).
-const kDSota  = Color(0xFFB388FF); // violet          — summits
-const kDGma   = Color(0xFFEA80FC); // magenta         — GMA mountains
-const kDPota  = Color(0xFF1DE9B6); // teal            — parks
-const kDWwff  = Color(0xFF82B1FF); // periwinkle      — flora & fauna
-const kDIota  = Color(0xFFF48FB1); // pink            — islands
-const kDLlota = Color(0xFF448AFF); // royal blue      — lakes & lagoons
-const kDBota  = Color(0xFFBCAAA4); // concrete tan    — bunkers
-const kDTota  = Color(0xFFB0BEC5); // blue-grey       — towers
-const kDWca   = Color(0xFFD7A86E); // castle stone    — castles
-const kDHema  = Color(0xFFD1C4E9); // pale violet     — hills (summit family)
-const kDSbw   = Color(0xFFCE93D8); // orchid          — Saxony summits (summit family)
-const kDZlota = Color(0xFF69F0AE); // fern green      — New Zealand
-const kDGia   = Color(0xFFF8BBD0); // pale pink       — GMA islands (island family)
-const kDMota  = Color(0xFFFFAB91); // brick           — mills
-const kDSiota = Color(0xFFC5E1A5); // grain green     — silos
-const kDArlhs = Color(0xFFFFF176); // beacon yellow   — lighthouses (ARLHS)
-const kDWlota = Color(0xFFE6EE9C); // pale lime       — lighthouses (WLOTA)
+// Amateur-radio "on the air" programs and everyday places (reworked
+// 2026-12-26). Families share a hue range so related programs look related:
+// summits violet/magenta, water cyan/blue, nature green, structures stone and
+// earth, lighthouses beacon cream/gold; settlements keep orange-amber-lime.
+// Picked by CIEDE2000: every pair >= 12 apart (>= 14 across families), all
+// light enough for the black cluster count (>= 6:1) and visible on light
+// tiles; test/palette_test.dart guards the distances.
+const kDSota  = Color(0xFFA978DF); // violet          — summits (summit family)
+const kDGma   = Color(0xFFFC20F1); // magenta         — GMA mountains (summit family)
+const kDPota  = Color(0xFF2EB86B); // green           — parks (nature family)
+const kDWwff  = Color(0xFF93E28C); // light green     — flora & fauna (nature family)
+const kDIota  = Color(0xFF92B0F4); // light blue      — islands (water family)
+const kDLlota = Color(0xFF11B1F1); // azure           — lakes & lagoons (water family)
+const kDBota  = Color(0xFFBAB797); // concrete khaki  — bunkers (structure family)
+const kDTota  = Color(0xFFA1AEB2); // steel grey      — towers (structure family)
+const kDWca   = Color(0xFFB77E52); // castle brown    — castles (structure family)
+const kDHema  = Color(0xFFD4A9F1); // lavender        — hills (summit family)
+const kDSbw   = Color(0xFFF6CBE8); // pale orchid     — Saxony summits (summit family)
+const kDZlota = Color(0xFFA2F1DC); // mint            — New Zealand (nature family)
+const kDGia   = Color(0xFF5686FF); // island blue     — GMA islands (water family, IOTA's pair)
+const kDMota  = Color(0xFFE4AE93); // brick pink      — mills (structure family)
+const kDSiota = Color(0xFFA09261); // grain olive     — silos (structure family)
+const kDArlhs = Color(0xFFFEFEBE); // beacon cream    — lighthouses (ARLHS)
+const kDWlota = Color(0xFFC99E1D); // beacon gold     — lighthouses (WLOTA)
 // Everyday places
-const kDPlay  = Color(0xFFFF9100); // slide orange    — playgrounds (OSM)
+const kDPlay  = Color(0xFFFB5695); // playful pink    — playgrounds (OSM)
 
 // Shelter-quality "good" tier — mid green between kDGps and kDTrk (port info)
 const kDShelterGood = Color(0xFF9CCC65);
@@ -279,7 +284,9 @@ class Palette {
   Color get mapPosition => day ? kDGps : kN0;        // own position + heading arrow
   Color get mapAccuracy => day ? kDMapAccuracy : kNMapAccuracy;
   Color get mapRoute    => day ? kDNav : kN1;        // line to the active target
-  Color get mapWaypoint => day ? kDNavL : kN2;
+  // Every map waypoint, MOB included, is the MOB marker in the emergency red
+  // (user decision 2026-12-26); the name tells them apart.
+  Color get mapWaypoint => emergency;
   Color get mapAnchor   => day ? kDAmb : kN2;        // anchor swing circle
   Color get mapLabel    => day ? kDFg1 : kN2;        // waypoint / POI tags
   Color get mapLabelHalo => Colors.black;            // outline under POI tags (readable on light tiles)
