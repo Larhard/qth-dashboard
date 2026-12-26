@@ -410,6 +410,10 @@ class _Dot extends StatelessWidget {
 
 /// Compact legend of what's on the map: colour, tag, number of points shown
 /// (loaded minus those the activation filter hides, see [hiddenCount]).
+///
+/// With [onToggle] it folds: [collapsed] shows only a small chip — one dot
+/// per program in its colour and how many are on — so on a phone it does not
+/// cover a third of the map; a tap opens / closes it.
 class MapLegend extends StatelessWidget {
   final PlannerController controller;
 
@@ -418,7 +422,17 @@ class MapLegend extends StatelessWidget {
 
   /// At most this many rows (a short map): the rest as "+N more".
   final int? maxRows;
-  const MapLegend({super.key, required this.controller, this.hiddenCount, this.maxRows});
+
+  /// Folded to the chip (only with [onToggle]).
+  final bool collapsed;
+
+  /// Tap: open / fold. Null: a fixed legend that lets taps through.
+  final VoidCallback? onToggle;
+  const MapLegend(
+      {super.key, required this.controller, this.hiddenCount, this.maxRows, this.collapsed = false, this.onToggle});
+
+  /// Dots shown in the folded chip; more programs as "+N".
+  static const chipDots = 8;
 
   @override
   Widget build(BuildContext context) {
@@ -426,21 +440,54 @@ class MapLegend extends StatelessWidget {
     final p = Palette.of(c.dayMode);
     final cats = [for (final cat in c.categories) if (c.isEnabled(cat)) cat];
     if (cats.isEmpty) return const SizedBox.shrink();
+    final decoration = BoxDecoration(
+      color: p.sheetBg.withValues(alpha: 0.85),
+      borderRadius: BorderRadius.circular(4),
+      border: Border.all(color: p.border),
+    );
+    final toggle = onToggle;
+    if (toggle != null && collapsed) {
+      final dots = cats.length > chipDots ? cats.sublist(0, chipDots - 1) : cats;
+      return Semantics(
+        button: true,
+        label: 'Show the legend',
+        child: GestureDetector(
+          key: const ValueKey('legend_collapsed'),
+          onTap: toggle,
+          behavior: HitTestBehavior.opaque,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 36),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              decoration: decoration,
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                for (final cat in dots) ...[_Dot(color: p.poi(cat)), const SizedBox(width: 3)],
+                if (dots.length < cats.length)
+                  Text('+${cats.length - dots.length}', style: TextStyle(color: p.textDim, fontSize: 11)),
+                const SizedBox(width: 4),
+                Icon(Icons.expand_less, size: 16, color: p.textDim),
+              ]),
+            ),
+          ),
+        ),
+      );
+    }
     final max = maxRows;
     final more = max != null && cats.length > max ? cats.length - (max < 2 ? 1 : max - 1) : 0;
     final rows = more > 0 ? cats.sublist(0, cats.length - more) : cats;
-    return IgnorePointer(
-      child: Container(
+    final body = Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
-        decoration: BoxDecoration(
-          color: p.sheetBg.withValues(alpha: 0.85),
-          borderRadius: BorderRadius.circular(4),
-          border: Border.all(color: p.border),
-        ),
+        decoration: decoration,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (toggle != null)
+              Row(mainAxisSize: MainAxisSize.min, children: [
+                Text('Legend', style: TextStyle(color: p.textDim, fontSize: 11)),
+                const SizedBox(width: 4),
+                Icon(Icons.expand_more, key: const ValueKey('legend_collapse'), size: 16, color: p.textDim),
+              ]),
             for (final cat in rows)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 1),
@@ -466,7 +513,13 @@ class MapLegend extends StatelessWidget {
               Text('+$more more', key: const ValueKey('legend_more'), style: TextStyle(color: p.textDim, fontSize: 11)),
           ],
         ),
-      ),
+      );
+    if (toggle == null) return IgnorePointer(child: body);
+    return Semantics(
+      button: true,
+      label: 'Hide the legend',
+      child: GestureDetector(
+          key: const ValueKey('legend_expanded'), onTap: toggle, behavior: HitTestBehavior.opaque, child: body),
     );
   }
 

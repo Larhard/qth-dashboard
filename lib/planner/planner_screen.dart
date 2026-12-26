@@ -129,6 +129,16 @@ class _PlannerScreenState extends State<PlannerScreen>
     implements PlannerCommandHost {
   final _map = MapController();
 
+  /// The map legend folded to a chip (null: not chosen — folded on a phone,
+  /// open on a desktop). Remembered across visits.
+  static const legendFoldedKey = 'planner_legend_folded';
+  bool? _legendFolded = GetStorage().read<bool>(legendFoldedKey);
+
+  void _setLegendFolded(bool v) {
+    setState(() => _legendFolded = v);
+    GetStorage().write(legendFoldedKey, v);
+  }
+
   /// The map's keyboard focus (a click on the map takes it back from a field).
   late final _mapFocus = FocusNode(debugLabel: 'planner map', onKeyEvent: _onMapKey);
 
@@ -1386,7 +1396,11 @@ class _PlannerScreenState extends State<PlannerScreen>
     final legendBottom = small ? 44.0 : 22.0;
     // The legend never runs into the search box (a row: 11 px text + gaps).
     final rowH = MediaQuery.textScalerOf(context).scale(13) + 4;
-    final legendRows = ((area.height - legendBottom - 76 - 14) / rowH).floor();
+    var legendRows = ((area.height - legendBottom - 76 - 14) / rowH).floor();
+    // Open on a phone: at most a third of the map — less the padding and
+    // border (≈ 16) and the "Legend" header row.
+    if (small) legendRows = math.min(legendRows, ((area.height / 3 - 16 - rowH) / rowH).floor());
+    final legendFolded = _legendFolded ?? small; // phones start folded
     return Stack(
       children: [
         Positioned.fill(
@@ -1534,7 +1548,12 @@ class _PlannerScreenState extends State<PlannerScreen>
           child: ValueListenableBuilder<int>(
             valueListenable: _act.revision,
             builder: (_, __, ___) =>
-                MapLegend(controller: c, hiddenCount: _hiddenCount, maxRows: math.max(1, legendRows)),
+                MapLegend(
+                    controller: c,
+                    hiddenCount: _hiddenCount,
+                    maxRows: math.max(1, legendRows),
+                    collapsed: legendFolded,
+                    onToggle: () => _setLegendFolded(!legendFolded)),
           ),
         ),
       ],

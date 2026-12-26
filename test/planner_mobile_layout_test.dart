@@ -80,6 +80,7 @@ void main() {
     await s.write(PlannerController.viewKey, {'lat': 49.6, 'lon': 20.0, 'zoom': 9.0});
     await s.write(PlannerController.enabledKey, [for (final c in enabled) c.id]);
     await s.write(MyLocationController.storageKey, false);
+    await s.remove('planner_legend_folded'); // not chosen: folded on a phone
     controller = PlannerController(
         data: FakePlannerData(tables: {
       for (final c in _cats)
@@ -257,6 +258,40 @@ void main() {
         expect(tester.takeException(), isNull);
       });
 
+      testWidgets('legend: folded to a small chip, opens to ≤ a third of the map, folds again, remembered',
+          (tester) async {
+        await pumpAt(tester, _portrait, textScale: scale, enabled: _cats);
+        expect(tester.takeException(), isNull);
+        final chip = find.byKey(const ValueKey('legend_collapsed'));
+        expect(chip, findsOneWidget, reason: 'a phone starts folded');
+        expect(find.byKey(const ValueKey('legend_expanded')), findsNothing);
+        final map = tester.getRect(find.byType(MapAttribution)); // reaches the map's bottom
+        final chipR = tester.getRect(chip);
+        expect(chipR.height, lessThan(48 * scale), reason: 'one short row');
+        expect(chipR.width, lessThan(_portrait.width * 0.6));
+        expect(chipR.height, greaterThanOrEqualTo(36), reason: 'easy to tap');
+        expectAttributionClear(tester);
+        // Open: every row up to a third of the map, the rest as "+N more".
+        await tester.tap(chip);
+        await tester.pump();
+        final open = find.byKey(const ValueKey('legend_expanded'));
+        expect(open, findsOneWidget);
+        final mapTop = tester.getRect(find.byKey(const ValueKey('planner_compact_tools'))).bottom;
+        expect(tester.getRect(open).height, lessThanOrEqualTo((map.bottom - mapTop) / 3 + 1),
+            reason: 'never over a third of the map');
+        expectInside(tester, open);
+        expectAttributionClear(tester);
+        // A tap folds it again; the choice is kept for the next visit.
+        await tester.tap(open);
+        await tester.pump();
+        expect(chip, findsOneWidget);
+        expect(GetStorage().read<bool>('planner_legend_folded'), isTrue);
+        await tester.tap(chip);
+        await tester.pump();
+        expect(GetStorage().read<bool>('planner_legend_folded'), isFalse);
+        expect(tester.takeException(), isNull);
+      });
+
       testWidgets('waypoint list opens under the map; add mode banner fits', (tester) async {
         await pumpAt(tester, _portrait, textScale: scale);
         await tester.tap(find.byKey(const ValueKey('planner_panel_button')));
@@ -290,6 +325,11 @@ void main() {
         ]) {
           expectTouchTarget(tester, find.byKey(ValueKey(k)), reason: k);
         }
+        // Folded at first (a phone): a small chip; opened, it is capped.
+        expect(find.byKey(const ValueKey('legend_collapsed')), findsOneWidget);
+        expectInside(tester, find.byType(MapLegend));
+        await tester.tap(find.byKey(const ValueKey('legend_collapsed')));
+        await tester.pump();
         expect(find.byKey(const ValueKey('legend_more')), findsOneWidget, reason: 'legend fits the short map');
         expectInside(tester, find.byType(MapLegend));
         expect(tester.getRect(find.byType(MapLegend)).top,
