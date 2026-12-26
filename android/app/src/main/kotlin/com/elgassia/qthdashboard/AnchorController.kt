@@ -145,6 +145,15 @@ object AnchorController {
     @Volatile var distanceM = 0.0;     private set
     @Volatile var bearingDeg = 0.0;    private set
     @Volatile var gpsLostSeconds = 0;  private set
+    /** Why the receiver is silent ([GpsHealth.hint]), set by the service while
+     *  GPS is lost; "" otherwise. Text only — never affects the levels. */
+    @Volatile var gpsHint = ""
+    /** User setting (default on): Wi-Fi / cell positions also prove the watch
+     *  still has a position, so only a total loss of position raises the
+     *  GPS-loss cause.  Their distance still passes the accuracy gate, so
+     *  coarse fixes alone end in the POSITION warning ("can't measure drift").
+     *  Off = only the GPS receiver counts (the strict 2026-12-23 rule). */
+    @Volatile var networkCountsAsAlive = true
     @Volatile var hasFix = false;      private set
     @Volatile var state = State.SAFE;  private set
     @Volatile var batteryPct = 100;    private set
@@ -262,7 +271,7 @@ object AnchorController {
         this.warnFrac = coercedWarn
         active = true
         distanceM = 0.0; bearingDeg = 0.0
-        gpsLostSeconds = 0; hasFix = false
+        gpsLostSeconds = 0; gpsHint = ""; hasFix = false
         state = State.SAFE
         resetDebounce()
         clearMutes(); latched = false
@@ -304,7 +313,7 @@ object AnchorController {
         active = false
         state = State.SAFE
         resetDebounce()
-        gpsLostSeconds = 0; hasFix = false; lastGatedFixMs = 0L
+        gpsLostSeconds = 0; gpsHint = ""; hasFix = false; lastGatedFixMs = 0L
         clearMutes(); latched = false
         watchFailed = false
         hardware?.stop()
@@ -351,15 +360,17 @@ object AnchorController {
      * Each usable fix advances the fix-counted debounce.
      */
     fun onPosition(lat: Double, lon: Double, accuracyM: Double = -1.0,
-                   fromGps: Boolean = true, ageMs: Long = 0L) {
+                   fromGps: Boolean = true, ageMs: Long = 0L, fromNetwork: Boolean = false) {
         if (!active) return
         val now = clock()
-        if (fromGps) {
+        val fresh = fromGps || (ageMs <= T.FWD_FIX_MAX_AGE_MS && ageMs >= -T.FWD_FIX_MAX_FUTURE_MS)
+        val alive = fromGps || (fromNetwork && networkCountsAsAlive && fresh)
+        if (alive) {
             lastFixElapsed = now
             gpsLostSeconds = 0
+            gpsHint = ""
             fixSinceStart = true
         }
-        val fresh = fromGps || (ageMs <= T.FWD_FIX_MAX_AGE_MS && ageMs >= -T.FWD_FIX_MAX_FUTURE_MS)
         val gate = max(radiusM, T.POS_GATE_FLOOR_M)
         if (fresh && (accuracyM < 0 || accuracyM <= gate)) {
             val d = distanceFn(lat, lon, this.lat, this.lon)
@@ -367,7 +378,7 @@ object AnchorController {
             bearingDeg = (d[1] + 360.0) % 360.0
             hasFix = true
             onUsableFix(now)
-        } else if (fromGps && accuracyM > gate) {
+        } else if (alive && accuracyM > gate) {
             lastRejectedAccM = accuracyM   // only for the POSITION cause's text
         }
         evaluate()
@@ -476,6 +487,7 @@ object AnchorController {
         "distanceM"      to distanceM,
         "bearingDeg"     to bearingDeg,
         "gpsLossSeconds" to gpsLostSeconds,
+        "gpsHint"        to gpsHint,
         "muted"          to muted,
         "hasFix"         to hasFix,
         "radiusM"        to radiusM,
@@ -680,9 +692,11 @@ object AnchorController {
         clearMutes(); resetDebounce()
         lastGatedFixMs = 0L; hwRetries = 0; hwNextRetryMs = 0L; watchFailed = false
         armedMs = 0L; lastRejectedAccM = 0.0
-        gpsLostSeconds = 0; hasFix = false; distanceM = 0.0; bearingDeg = 0.0
+        gpsLostSeconds = 0; gpsHint = ""; hasFix = false; distanceM = 0.0; bearingDeg = 0.0
         batteryKnown = false; batteryPct = 100; charging = true
         lastPersisted = null; rawPosLevel = 0; fixSinceStart = false
+        // Tests default to the strict GPS-only rule; the setting tests turn it on.
+        networkCountsAsAlive = false
         onStateChanged = null; onAlarmEscalated = null
         hardware = hw; store = st; clock = now; distanceFn = dist
     }

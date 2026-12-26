@@ -13,6 +13,8 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.location.GnssStatus
+import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
@@ -32,8 +34,11 @@ import kotlin.math.roundToInt
  *     root cause of "stationary stops updating".
  *   • Requests GPS_PROVIDER updates at 1 Hz / 0 m so a stationary receiver keeps
  *     delivering the same fix.
- *   • Registers a GNSS status callback so the controller can tell "stationary"
- *     (satellites still used) from "really lost" (no satellites).
+ *   • Registers a GNSS status callback — for DIAGNOSIS only ([GpsHealth]): when
+ *     the receiver goes silent the alarm says why (Battery Saver, no satellites,
+ *     engine stopped…) and the event log records it.  Liveness stays fix-based.
+ *   • Watchdog: a receiver silent for [Tuning.Gps.REREGISTER_AFTER_S] is
+ *     re-registered (rate-limited) — unsticks a listener the system dropped.
  *   • Monitors battery natively (works even when the app is closed).
  *
  * Survival: config AND the controller's latch / per-cause mutes are persisted to
@@ -67,6 +72,9 @@ class AnchorMonitorService : Service() {
         const val FAIL_NOTIF_ID    = 2003
         /** Intent extra: MainActivity was opened for an anchor alarm. */
         const val EXTRA_ANCHOR_ALARM = "anchor_alarm"
+        /** Own prefs file: survives ACTION_STOP's clear() so the log of the last
+         *  watch can still be read after lifting. */
+        const val GPS_LOG_PREFS = "anchor_gps_log"
 
         /** Creates the two channels (idempotent). */
         fun ensureChannels(ctx: Context) {
@@ -153,7 +161,8 @@ class AnchorMonitorService : Service() {
                 parts += if (c.level(AnchorController.Cause.DRAG) >= 2) "Dragging $distM m (radius $r m)"
                          else "Near the limit: $distM m of $r m"
             }
-            if (show(AnchorController.Cause.GPS)) parts += "GPS lost ${c.gpsLostSeconds} s"
+            if (show(AnchorController.Cause.GPS)) parts += "GPS lost ${c.gpsLostSeconds} s" +
+                (if (c.gpsHint.isEmpty()) "" else " — ${c.gpsHint}")
             if (show(AnchorController.Cause.BATTERY)) parts += "Battery low: ${c.batteryPct} %"
             if (show(AnchorController.Cause.POSITION))
                 parts += "Can't measure drift — position too inaccurate (±${c.lastRejectedAccM.roundToInt()} m)"
@@ -173,6 +182,91 @@ class AnchorMonitorService : Service() {
                 age >= Tuning.Anchor.POS_STALE_DISPLAY_S -> "Position $age s old — radius ${c.radiusM.roundToInt()} m"
                 else -> "Riding — $distM m of ${c.radiusM.roundToInt()} m"
             }
+        }
+
+        // Live receiver status (written on the main thread by the running
+        // service, read by MainActivity's health report).
+        @Volatile var gnssEngineRunning: Boolean? = null; private set
+        @Volatile var gnssSatsUsed = 0; private set
+        @Volatile var gnssSatsInView = 0; private set
+        @Volatile var gnssStatusAtMs = 0L; private set
+        @Volatile var gpsRegistrationError: String? = null; private set
+        @Volatile var lastGpsFixAtMs = 0L; private set
+        @Volatile var lastNetworkFixAtMs = 0L; private set
+        @Volatile var lastNetworkAccM = -1.0; private set
+
+        private fun elapsed() = android.os.SystemClock.elapsedRealtime()
+
+        fun fineGranted(ctx: Context) =
+            ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+
+        fun backgroundGranted(ctx: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+            ctx.checkSelfPermission(Manifest.permission.ACCESS_BACKGROUND_LOCATION) ==
+                PackageManager.PERMISSION_GRANTED
+
+        fun gpsEnabled(ctx: Context) = try {
+            (ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager)
+                .isProviderEnabled(LocationManager.GPS_PROVIDER)
+        } catch (_: Exception) { true }
+
+        fun powerSaveCutsGps(ctx: Context): Boolean {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return false
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
+            return GpsHealth.powerSaveModeCutsGps(pm.isPowerSaveMode, pm.locationPowerSaveMode)
+        }
+
+        fun ignoringBatteryOpt(ctx: Context) = Build.VERSION.SDK_INT < Build.VERSION_CODES.M ||
+            (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                .isIgnoringBatteryOptimizations(ctx.packageName)
+
+        fun interactive(ctx: Context) =
+            (ctx.getSystemService(Context.POWER_SERVICE) as PowerManager).isInteractive
+
+        fun healthInputs(ctx: Context) = GpsHealth.Inputs(
+            gpsEnabled = gpsEnabled(ctx),
+            fineGranted = fineGranted(ctx),
+            powerSaveCutsGps = powerSaveCutsGps(ctx),
+            interactive = interactive(ctx),
+            engineRunning = gnssEngineRunning,
+            satsUsed = gnssSatsUsed,
+            satsInView = gnssSatsInView,
+            statusAgeMs = if (gnssStatusAtMs == 0L) null else elapsed() - gnssStatusAtMs,
+            registrationError = gpsRegistrationError,
+        )
+
+        fun settingWarnings(ctx: Context) = GpsHealth.warnings(
+            gpsEnabled(ctx), fineGranted(ctx), backgroundGranted(ctx),
+            powerSaveCutsGps(ctx), ignoringBatteryOpt(ctx))
+
+        /** For the anchor sheet: setting warnings, live receiver status, event log. */
+        fun healthReport(ctx: Context): Map<String, Any> {
+            val running = AnchorController.active
+            val status = mutableListOf<String>()
+            if (running) {
+                val fixAge = if (lastGpsFixAtMs == 0L) null else (elapsed() - lastGpsFixAtMs) / 1000
+                status += if (fixAge == null) "GPS receiver: no fix yet since the drop"
+                          else "GPS receiver: last fix $fixAge s ago"
+                status += if (gnssStatusAtMs == 0L) "Satellites: no status reported"
+                          else "Satellites: $gnssSatsUsed used of $gnssSatsInView in view " +
+                               "(${(elapsed() - gnssStatusAtMs) / 1000} s ago)"
+                if (AnchorController.networkCountsAsAlive) {
+                    status += if (lastNetworkFixAtMs == 0L) "Wi-Fi/cell: no position yet"
+                              else "Wi-Fi/cell: last position ${(elapsed() - lastNetworkFixAtMs) / 1000} s ago" +
+                                   (if (lastNetworkAccM >= 0) " (±${lastNetworkAccM.roundToInt()} m)" else "")
+                } else status += "Wi-Fi/cell positions: not used (GPS only)"
+                if (gnssEngineRunning == false) status += "GNSS engine: stopped by the system"
+                if (AnchorController.gpsLostSeconds > 0) {
+                    val i = healthInputs(ctx)
+                    status += "Diagnosis: " + GpsHealth.hint(GpsHealth.classify(i), i)
+                }
+            }
+            return mapOf(
+                "warnings" to settingWarnings(ctx),
+                "status" to status,
+                "log" to GpsHealth.entries(),
+                "device" to "${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}",
+            )
         }
 
         /** A saved anchor coordinate, full precision ("<key>_bits"); older
@@ -279,6 +373,10 @@ class AnchorMonitorService : Service() {
         ensureChannels(this)
         AnchorController.onStateChanged   = { updateNotification() }
         AnchorController.onAlarmEscalated = { launchActivity() }
+        val prefs = getSharedPreferences(GPS_LOG_PREFS, MODE_PRIVATE)
+        if (GpsHealth.entries().isEmpty())
+            GpsHealth.restore(prefs.getString("log", "")!!.split('\n').filter { it.isNotEmpty() })
+        GpsHealth.onLogged = { lines -> prefs.edit().putString("log", lines.joinToString("\n")).apply() }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -291,7 +389,8 @@ class AnchorMonitorService : Service() {
                 intent.getDoubleExtra("lon", 0.0),
                 intent.getDoubleExtra("radius", 50.0),
                 intent.getDoubleExtra("warnFrac", 0.80),
-                persist = true)
+                persist = true,
+                useNetwork = intent.getBooleanExtra("useNetwork", true))
             ACTION_STOP -> {
                 // Order: persisted config first (a kill mid-stop must not resurrect
                 // the watch), then the authority (silences the siren), then the
@@ -326,7 +425,8 @@ class AnchorMonitorService : Service() {
                     readCoord(p, "lon"),
                     p.getFloat("radius", 50f).toDouble(),
                     p.getFloat("warnFrac", 0.80f).toDouble(),
-                    persist = false)
+                    persist = false,
+                    useNetwork = p.getBoolean("useNetwork", true))
             }
             else -> true
         }
@@ -338,14 +438,17 @@ class AnchorMonitorService : Service() {
         stopEverything()
         AnchorController.onStateChanged = null
         AnchorController.onAlarmEscalated = null
+        GpsHealth.onLogged = null
         super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     /** False when Android refused the foreground start (nothing was armed). */
-    private fun startMonitoring(lat: Double, lon: Double, r: Double, wf: Double, persist: Boolean): Boolean {
-        if (persist) saveState(lat, lon, r, wf)
+    private fun startMonitoring(lat: Double, lon: Double, r: Double, wf: Double, persist: Boolean,
+                                useNetwork: Boolean): Boolean {
+        if (persist) saveState(lat, lon, r, wf, useNetwork)
+        AnchorController.networkCountsAsAlive = useNetwork
         statusGate.reset()
         // Foreground FIRST: if Android refuses it, nothing has been armed (or
         // restored to ringing) by the service.
@@ -365,9 +468,17 @@ class AnchorMonitorService : Service() {
         // charging" assumption) and restores a persisted latch / mutes for this
         // anchor (sticky restart, reboot).
         AnchorController.start(this, lat, lon, r, wf)
+        GpsHealth.log((if (persist) "Anchor watch started" else "Anchor watch restored (restart)") +
+            " — radius ${r.roundToInt()} m, Wi-Fi/cell positions " + (if (useNetwork) "on" else "off") +
+            "; ${Build.MANUFACTURER} ${Build.MODEL}, " +
+            "Android ${Build.VERSION.RELEASE}")
+        settingWarnings(this).forEach { GpsHealth.log("Warning: $it") }
+        healthLost = false; lastHint = ""; lastReRegisterMs = 0L
+        startedAtMs = elapsed(); firstFixLogged = false
         acquireWakeLock()
         startGps()
         registerBattery()
+        registerDeviceState()
         startTicker()
         return true
     }
@@ -418,18 +529,20 @@ class AnchorMonitorService : Service() {
     }
 
     private fun stopEverything() {
-        stopGps(); stopTicker(); unregisterBattery(); releaseWakeLock()
+        if (locManager != null) GpsHealth.log("Anchor watch stopped")
+        stopGps(); stopTicker(); unregisterBattery(); unregisterDeviceState(); releaseWakeLock()
     }
 
     // ── State persistence ────────────────────────────────────────────────────────
 
-    private fun saveState(lat: Double, lon: Double, r: Double, wf: Double) =
+    private fun saveState(lat: Double, lon: Double, r: Double, wf: Double, useNetwork: Boolean) =
         getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit()
             .putBoolean("active", true)
             .putFloat("lat", lat.toFloat()).putFloat("lon", lon.toFloat())
             .putLong("lat_bits", java.lang.Double.doubleToRawLongBits(lat))
             .putLong("lon_bits", java.lang.Double.doubleToRawLongBits(lon))
             .putFloat("radius", r.toFloat()).putFloat("warnFrac", wf.toFloat())
+            .putBoolean("useNetwork", useNetwork)
             .apply()
 
     // commit(): a kill right after a lift must not resurrect the watch.
@@ -459,28 +572,240 @@ class AnchorMonitorService : Service() {
     @SuppressLint("MissingPermission")
     private fun startGps() {
         locManager = getSystemService(LOCATION_SERVICE) as LocationManager
+        registerGpsListener()
+        registerGnssStatus()
+        registerNetworkListener()
+    }
+
+    // Wi-Fi / cell positions (setting "useNetwork", default on): they keep the
+    // watch "having a position" when the GPS receiver is silent — natively, so it
+    // works with the app closed too.  Their distance is still accuracy-gated in
+    // the controller (coarse fixes end in the "can't measure drift" warning).
+    @SuppressLint("MissingPermission")
+    private fun registerNetworkListener() {
+        val lm = locManager ?: return
+        try { lm.removeUpdates(networkListener) } catch (_: Exception) {}
+        if (!AnchorController.networkCountsAsAlive) return
         try {
-            // GPS only at 1 Hz / 0 m: a stationary receiver keeps delivering fixes
-            // (GPS noise guarantees a new fix each epoch), which is exactly what keeps
-            // the controller's liveness timer reset so a still boat never false-alarms.
-            // We deliberately do NOT request NETWORK_PROVIDER — its coarse fixes would
-            // only add noise.
-            locManager?.requestLocationUpdates(
+            if (!lm.allProviders.contains(LocationManager.NETWORK_PROVIDER)) {
+                GpsHealth.log("No Wi-Fi/cell location provider on this phone")
+                return
+            }
+            lm.requestLocationUpdates(LocationManager.NETWORK_PROVIDER,
+                Tuning.Gps.NETWORK_INTERVAL_MS, 0f, networkListener, Looper.getMainLooper())
+        } catch (e: Exception) {
+            GpsHealth.log("Wi-Fi/cell location request failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private val networkListener = object : LocationListener {
+        override fun onLocationChanged(loc: Location) {
+            val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else -1.0
+            lastNetworkFixAtMs = elapsed(); lastNetworkAccM = acc
+            AnchorController.onPosition(loc.latitude, loc.longitude, acc,
+                fromGps = false, fromNetwork = true)
+        }
+        override fun onProviderEnabled(provider: String) {}
+        override fun onProviderDisabled(provider: String) {}
+        @Deprecated("API < 29 only")
+        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+    }
+
+    // GPS only at 1 Hz / 0 m: a stationary receiver keeps delivering fixes (GPS
+    // noise guarantees a new fix each epoch), which is exactly what keeps the
+    // controller's liveness timer reset so a still boat never false-alarms.
+    // Wi-Fi / cell positions come from a separate listener (setting).  A failure is no longer swallowed: it is logged and named in the
+    // alarm text ([GpsHealth.Cause.REGISTRATION_FAILED]).
+    @SuppressLint("MissingPermission")
+    private fun registerGpsListener() {
+        val lm = locManager ?: return
+        try {
+            lm.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER,
-                Tuning.Gps.UPDATE_INTERVAL_MS, Tuning.Gps.UPDATE_MIN_DISTANCE_M, locationListener)
+                Tuning.Gps.UPDATE_INTERVAL_MS, Tuning.Gps.UPDATE_MIN_DISTANCE_M,
+                locationListener, Looper.getMainLooper())
+            gpsRegistrationError = null
+        } catch (e: Exception) {
+            gpsRegistrationError = e.javaClass.simpleName + (e.message?.let { ": $it" } ?: "")
+            GpsHealth.log("GPS request FAILED: $gpsRegistrationError")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun registerGnssStatus() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || gnssCallback != null) return
+        gnssEngineRunning = null; gnssSatsUsed = 0; gnssSatsInView = 0; gnssStatusAtMs = 0L
+        val cb = object : GnssStatus.Callback() {
+            override fun onStarted() {
+                if (gnssEngineRunning != true) GpsHealth.log("GNSS engine started")
+                gnssEngineRunning = true
+            }
+            override fun onStopped() {
+                if (gnssEngineRunning != false) GpsHealth.log("GNSS engine STOPPED by the system")
+                gnssEngineRunning = false
+            }
+            override fun onSatelliteStatusChanged(status: GnssStatus) {
+                val n = status.satelliteCount
+                gnssSatsInView = n
+                gnssSatsUsed = (0 until n).count { status.usedInFix(it) }
+                gnssStatusAtMs = elapsed()
+            }
+        }
+        try {
+            locManager?.registerGnssStatusCallback(cb, handler)
+            gnssCallback = cb
         } catch (_: Exception) {}
     }
 
     private fun stopGps() {
         try { locManager?.removeUpdates(locationListener) } catch (_: Exception) {}
+        try { locManager?.removeUpdates(networkListener) } catch (_: Exception) {}
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try { (gnssCallback as? GnssStatus.Callback)?.let { locManager?.unregisterGnssStatusCallback(it) } }
+            catch (_: Exception) {}
+        }
+        gnssCallback = null
+        gnssEngineRunning = null
         locManager = null
     }
 
+    private var gnssCallback: Any? = null
+
     // GPS_PROVIDER fixes: from the receiver itself, so they feed liveness (at any
-    // accuracy) as well as the gated distance.
-    private val locationListener = LocationListener { loc ->
-        val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else -1.0
-        AnchorController.onPosition(loc.latitude, loc.longitude, acc, fromGps = true)
+    // accuracy) as well as the gated distance.  A full object (not a SAM lambda):
+    // before Android 11 the provider callbacks had no default implementation.
+    private val locationListener = object : LocationListener {
+        override fun onLocationChanged(loc: Location) {
+            val acc = if (loc.hasAccuracy()) loc.accuracy.toDouble() else -1.0
+            lastGpsFixAtMs = elapsed()
+            if (!firstFixLogged) {
+                firstFixLogged = true
+                GpsHealth.log("First GPS fix after ${(lastGpsFixAtMs - startedAtMs) / 1000} s " +
+                    "(±${acc.roundToInt()} m)")
+            }
+            AnchorController.onPosition(loc.latitude, loc.longitude, acc, fromGps = true)
+        }
+        override fun onProviderEnabled(provider: String) { GpsHealth.log("Location turned ON") }
+        override fun onProviderDisabled(provider: String) { GpsHealth.log("Location turned OFF") }
+        @Deprecated("API < 29 only")
+        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) {}
+    }
+
+    // ── GPS health: diagnosis text, event log, watchdog (1 Hz, from the ticker) ──
+
+    private var healthLost = false
+    private var lostSinceMs = 0L
+    private var lastHint = ""
+    private var lastReRegisterMs = 0L
+    private var startedAtMs = 0L
+    private var firstFixLogged = false
+
+    private fun checkGpsHealth() {
+        val c = AnchorController
+        if (!c.active) return
+        checkReceiverSilence()
+        val lost = c.gpsLostSeconds > 0
+        if (!lost) {
+            if (healthLost) {
+                GpsHealth.log("GPS back after ${(elapsed() - lostSinceMs) / 1000} s")
+                healthLost = false; lastHint = ""
+            }
+            return
+        }
+        val i = healthInputs(this)
+        val hint = GpsHealth.hint(GpsHealth.classify(i), i)
+        if (!healthLost) {
+            healthLost = true
+            lostSinceMs = elapsed() - c.gpsLostSeconds * 1000L
+            GpsHealth.log("GPS silent ${c.gpsLostSeconds} s — $hint; screen " +
+                (if (i.interactive) "on" else "off") + ", sats ${i.satsUsed}/${i.satsInView}")
+        } else if (hint != lastHint) {
+            GpsHealth.log("GPS still silent ${c.gpsLostSeconds} s — $hint")
+        }
+        lastHint = hint
+        if (c.gpsHint != hint) { c.gpsHint = hint; updateNotification() }
+
+        // Watchdog: a listener the system dropped (or never registered) comes back
+        // with a fresh request.  Pointless for causes only the user (or the sky) can fix.
+        val cause = GpsHealth.classify(i)
+        // Not for a blocked sky either: a renewal would only restart the search.
+        val userFixable = cause == GpsHealth.Cause.PROVIDER_OFF || cause == GpsHealth.Cause.NO_PRECISE ||
+            cause == GpsHealth.Cause.NO_SATELLITES
+        val now = elapsed()
+        if (!userFixable && c.gpsLostSeconds >= Tuning.Gps.REREGISTER_AFTER_S &&
+            now - lastReRegisterMs >= Tuning.Gps.REREGISTER_MIN_GAP_MS) {
+            lastReRegisterMs = now
+            try { locManager?.removeUpdates(locationListener) } catch (_: Exception) {}
+            registerGpsListener()
+            if (gpsRegistrationError == null) GpsHealth.log("GPS request renewed (watchdog)")
+        }
+    }
+
+    private var receiverSilentLogged = false
+
+    /** The GPS receiver can be silent while Wi-Fi/cell positions keep the watch
+     *  going (no GPS-loss cause then): log it, with the diagnosis, for the
+     *  anchor sheet; and run the same watchdog. */
+    private fun checkReceiverSilence() {
+        val c = AnchorController
+        val since = if (lastGpsFixAtMs > startedAtMs) lastGpsFixAtMs else startedAtMs
+        val silentS = ((elapsed() - since) / 1000).toInt()
+        if (silentS < Tuning.Anchor.GPS_WARN_S) {
+            if (receiverSilentLogged) {
+                receiverSilentLogged = false
+                GpsHealth.log("GPS receiver delivering again")
+            }
+            return
+        }
+        if (c.gpsLostSeconds > 0) return   // the GPS-loss path logs and renews
+        val i = healthInputs(this)
+        val cause = GpsHealth.classify(i)
+        if (!receiverSilentLogged) {
+            receiverSilentLogged = true
+            GpsHealth.log("GPS receiver silent $silentS s — " + GpsHealth.hint(cause, i) +
+                "; using Wi-Fi/cell positions" +
+                (if (lastNetworkAccM >= 0) " (±${lastNetworkAccM.roundToInt()} m)" else ""))
+        }
+        val now = elapsed()
+        if (cause != GpsHealth.Cause.PROVIDER_OFF && cause != GpsHealth.Cause.NO_PRECISE &&
+            cause != GpsHealth.Cause.NO_SATELLITES && now - lastReRegisterMs >= Tuning.Gps.REREGISTER_MIN_GAP_MS) {
+            lastReRegisterMs = now
+            try { locManager?.removeUpdates(locationListener) } catch (_: Exception) {}
+            registerGpsListener()
+            if (gpsRegistrationError == null) GpsHealth.log("GPS request renewed (watchdog)")
+        }
+    }
+
+    // ── Device state that silences GPS: Battery Saver, screen on/off ──────────────
+
+    private var deviceReceiver: BroadcastReceiver? = null
+
+    private fun registerDeviceState() {
+        if (deviceReceiver != null) return
+        deviceReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        val pm = getSystemService(POWER_SERVICE) as PowerManager
+                        GpsHealth.log("Battery Saver " + (if (pm.isPowerSaveMode) "ON" else "off") +
+                            (if (powerSaveCutsGps(context)) " — it turns GPS off with the screen off" else ""))
+                    }
+                    Intent.ACTION_SCREEN_OFF -> GpsHealth.log("Screen off")
+                    Intent.ACTION_SCREEN_ON -> GpsHealth.log("Screen on")
+                }
+            }
+        }
+        val f = IntentFilter().apply {
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        try { registerReceiver(deviceReceiver, f) } catch (_: Exception) { deviceReceiver = null }
+    }
+
+    private fun unregisterDeviceState() {
+        try { deviceReceiver?.let { unregisterReceiver(it) } } catch (_: Exception) {}
+        deviceReceiver = null
     }
 
     // ── Battery (native — works even when the app is closed) ─────────────────────
@@ -508,7 +833,8 @@ class AnchorMonitorService : Service() {
 
     private val ticker = object : Runnable {
         override fun run() {
-            AnchorController.tick(); handler.postDelayed(this, Tuning.Gps.TICK_INTERVAL_MS)
+            AnchorController.tick(); checkGpsHealth()
+            handler.postDelayed(this, Tuning.Gps.TICK_INTERVAL_MS)
         }
     }
     private fun startTicker() { handler.removeCallbacks(ticker); handler.post(ticker) }

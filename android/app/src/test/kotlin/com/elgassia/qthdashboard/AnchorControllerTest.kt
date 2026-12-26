@@ -67,11 +67,67 @@ class AnchorControllerTest {
 
     private fun hold(north: Double?, seconds: Int) = repeat(seconds) { second(north) }
 
-    /** One second: a FORWARDED (fused, Flutter) fix — provider unknown — + tick. */
+    /** One second: a FORWARDED (fused, Flutter) fix — provider unknown, so it
+     *  arrives as a possible Wi-Fi / cell fix, like MainActivity sends it — + tick. */
     private fun fwdSecond(north: Double, acc: Double, ageMs: Long = 0L) {
         now += 1000
-        c.onPosition(north, 0.0, acc, fromGps = false, ageMs = ageMs)
+        c.onPosition(north, 0.0, acc, fromGps = false, ageMs = ageMs, fromNetwork = true)
         c.tick()
+    }
+
+    // ── Setting: Wi-Fi / cell positions count as "having a position" ──────────
+
+    @Test fun withNetworkOnCoarseFixesPreventGpsLossButWarnThatDriftIsUnmeasurable() {
+        c.networkCountsAsAlive = true
+        drop()
+        hold(10.0, 5)                                  // GPS receiver fixes first
+        // Receiver silent; Wi-Fi/cell fixes every 10 s at ±800 m.
+        repeat(400) { i ->
+            now += 1000
+            if (i % 10 == 0) c.onPosition(500.0, 0.0, 800.0, fromGps = false, fromNetwork = true)
+            c.tick()
+        }
+        assertEquals(0, c.gpsLostSeconds)
+        assertEquals(0, c.level(Cause.GPS))
+        assertEquals(0, c.level(Cause.DRAG))           // ±800 m never moves the distance
+        assertEquals(1, c.level(Cause.POSITION))       // …but the watch says it is blind
+        assertEquals(800.0, c.lastRejectedAccM, 0.0)
+        assertEquals(State.WARNING, c.state)
+        assertEquals(0, hw.alarmStarts)
+    }
+
+    @Test fun withNetworkOnAPreciseWifiFixStillMeasuresDrift() {
+        c.networkCountsAsAlive = true
+        drop()
+        repeat(30) { now += 1000; c.onPosition(70.0, 0.0, 15.0, fromGps = false, fromNetwork = true); c.tick() }
+        assertEquals(0, c.level(Cause.GPS))
+        assertEquals(2, c.level(Cause.DRAG))
+    }
+
+    @Test fun withNetworkOnTotalSilenceIsStillGpsLoss() {
+        c.networkCountsAsAlive = true
+        drop()
+        hold(10.0, 5)
+        hold(null, Tuning.Anchor.GPS_ALARM_S + 2)
+        assertEquals(2, c.level(Cause.GPS))
+    }
+
+    @Test fun withNetworkOnStaleForwardedFixesDoNotCount() {
+        c.networkCountsAsAlive = true
+        drop()
+        hold(10.0, 5)
+        repeat(Tuning.Anchor.GPS_WARN_S + 15) { fwdSecond(10.0, 20.0, ageMs = 10 * 60_000L) }
+        assertTrue(c.gpsLostSeconds > 0)
+    }
+
+    @Test fun withNetworkOffOnlyTheGpsReceiverCounts() {
+        c.networkCountsAsAlive = false
+        drop()
+        hold(10.0, 5)
+        repeat(Tuning.Anchor.GPS_WARN_S + 15) {
+            now += 1000; c.onPosition(10.0, 0.0, 20.0, fromGps = false, fromNetwork = true); c.tick()
+        }
+        assertEquals(1, c.level(Cause.GPS))
     }
 
     private fun drop(radius: Double = 50.0, warn: Double = 0.8) {

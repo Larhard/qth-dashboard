@@ -126,6 +126,8 @@ void main() {
   Map<String, Object>? afterMute; // becomes the snapshot once muteAnchor arrives
   Object? muteArgs;
   Object? forwardArgs;
+  Object? startArgs;
+  Map<String, Object?>? health; // what getGpsHealth answers
   var startOk = true;
   var testAllowed = true;
 
@@ -142,7 +144,10 @@ void main() {
             forwardArgs = c.arguments;
             return null;
           case 'startAnchorService':
+            startArgs = c.arguments;
             return startOk;
+          case 'getGpsHealth':
+            return health;
           case 'stopAnchorService':
             return null;
           case 'startTestAlarm':
@@ -166,6 +171,9 @@ void main() {
     afterMute = null;
     muteArgs = null;
     forwardArgs = null;
+    startArgs = null;
+    health = null;
+    GetStorage().remove('anchor_use_network');
     startOk = true;
     testAllowed = true;
     LivePosition.notifier.value = null;
@@ -544,6 +552,39 @@ void main() {
       await t.longPress(find.byKey(const ValueKey('wpAnchor')));
       await t.pumpAndSettle();
     }
+
+    testWidgets('GPS health: setting warnings, Wi-Fi/cell switch, diagnostics with the log', (t) async {
+      health = {
+        'warnings': ['Battery Saver is on and turns GPS off when the screen is off — x'],
+        'status': <String>[],
+        'log': ['12-26 18:00:01  GPS silent 12 s — no satellite fix (2 of 9 used) — sky blocked?'],
+        'device': 'Acme Phone, Android 15',
+      };
+      await openSheet(t, opened: _pos(50.0, 19.0));
+      expect(find.textContaining('Battery Saver is on'), findsOneWidget);
+
+      final sw = find.byKey(const ValueKey('anchorUseNetwork'));
+      await t.ensureVisible(sw);
+      expect(t.widget<SwitchListTile>(sw).value, isTrue);
+      await t.tap(sw);
+      await t.pumpAndSettle();
+      expect(svc.useNetworkPositions, isFalse);
+      expect(t.widget<SwitchListTile>(sw).value, isFalse);
+
+      final diag = find.byKey(const ValueKey('anchorGpsDiagnostics'));
+      await t.ensureVisible(diag);
+      await t.tap(diag);
+      await t.pumpAndSettle();
+      expect(find.byKey(const ValueKey('anchorGpsDiagnosticsDialog')), findsOneWidget);
+      expect(find.textContaining('Acme Phone, Android 15'), findsOneWidget);
+      expect(find.textContaining('sky blocked?'), findsOneWidget);
+    });
+
+    testWidgets('no native side: no warnings and no diagnostics button', (t) async {
+      await openSheet(t, opened: _pos(50.0, 19.0));
+      expect(find.byKey(const ValueKey('anchorGpsDiagnostics')), findsNothing);
+      expect(find.byKey(const ValueKey('anchorUseNetwork')), findsOneWidget);
+    });
 
     testWidgets('Drop uses the live position at the moment of the drop', (t) async {
       // Opened at A; the boat has since moved to B (fresh live fix).
@@ -948,6 +989,30 @@ void main() {
       expect(svc.reasons(), ['Dragging 80 m (radius 50 m)', 'GPS lost 70 s']);
       expect(svc.reasons(muted: true), ['Battery low: 19 %']);
       expect(svc.causeNames(muted: true), ['BATTERY']);
+    });
+
+    test('the native GPS diagnosis follows the GPS-loss reason', () {
+      svc.debugSetActive();
+      svc.applySnapshot({
+        ..._snap(level: 1, gps: 1, gpsLoss: 75),
+        'gpsHint': 'Battery Saver turns GPS off with the screen off',
+      });
+      expect(svc.gpsHint, 'Battery Saver turns GPS off with the screen off');
+      expect(svc.reasons(), ['GPS lost 75 s — Battery Saver turns GPS off with the screen off']);
+      svc.applySnapshot(_snap(level: 1, gps: 1, gpsLoss: 80)); // older native: no hint
+      expect(svc.reasons(), ['GPS lost 80 s']);
+    });
+
+    test('Wi-Fi / cell positions: on by default, sent with every start, re-sent on change',
+        () async {
+      expect(svc.useNetworkPositions, isTrue);
+      svc.dropAnchor(lat: 50, lon: 19, radiusM: 50, warningFraction: 0.8, prevGpsOnLock: false);
+      await svc.startWatch();
+      expect((startArgs as Map)['useNetwork'], isTrue);
+      startArgs = null;
+      await svc.setUseNetworkPositions(false);
+      expect(svc.useNetworkPositions, isFalse);
+      expect((startArgs as Map)['useNetwork'], isFalse); // the running watch got it
     });
   });
 }

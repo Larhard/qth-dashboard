@@ -967,6 +967,43 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
   }
 
   /// "Position uncertain (±N m) — drop anyway?" True = drop anyway.
+  /// What the native watch knows about GPS: setting warnings, live receiver
+  /// status (while anchored) and the recent GPS event log — the evidence for a
+  /// "GPS lost" in the field. Selectable, so it can be copied into a report.
+  Future<void> _showGpsDiagnostics(BuildContext ctx) async {
+    final h = await AnchorService.instance.gpsHealth();
+    if (h == null || !ctx.mounted) return;
+    List<String> list(String k) => (h[k] as List?)?.cast<String>() ?? const [];
+    final warnings = list('warnings'), status = list('status'), log = list('log');
+    final text = [
+      '${h['device'] ?? ''}',
+      if (warnings.isNotEmpty) ...['', 'Settings:', ...warnings.map((w) => '• $w')],
+      if (status.isNotEmpty) ...['', 'Now:', ...status],
+      '', 'GPS log (newest last):',
+      if (log.isEmpty) '(empty — it fills while the anchor watch runs)' else ...log,
+    ].join('\n');
+    await showDialog<void>(
+      context: ctx,
+      builder: (d) => AlertDialog(
+        key: const ValueKey('anchorGpsDiagnosticsDialog'),
+        backgroundColor: _pal.sheetBg,
+        title: Text('GPS diagnostics', style: TextStyle(color: _pal.textPrimary, fontSize: 17)),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: SingleChildScrollView(
+            reverse: true, // newest log lines in view
+            child: SelectableText(text,
+                style: TextStyle(fontSize: 11, color: _pal.textSecondary, height: 1.4,
+                    fontFamily: 'monospace')),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(d), child: const Text('Close')),
+        ],
+      ),
+    );
+  }
+
   Future<bool> _confirmUncertainDrop(int accM) async {
     final r = await showDialog<bool>(
       context: context,
@@ -1003,6 +1040,9 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
     // Messages while the sheet is open are shown IN the sheet (a snackbar would
     // sit behind the modal sheet, unseen).
     String? msg;
+    // Settings that would silence GPS during the watch (Battery Saver, location
+    // off, approximate only…), checked natively when the sheet opens.
+    final health = svc.gpsHealth();
 
     showModalBottomSheet(
       context: context,
@@ -1137,6 +1177,71 @@ class _WaypointsScreenState extends State<WaypointsScreen> with WidgetsBindingOb
                           ? 'Testing alarm at 10 % volume — tap again to stop.'
                           : 'Test unavailable while an anchor warning or alarm is active.');
                     },
+                  );
+                },
+              ),
+              const SizedBox(height: 8),
+
+              // ── Position sources ─────────────────────────────────────────
+              ValueListenableBuilder<int>(
+                valueListenable: svc.revision,
+                builder: (_, __, ___) => SwitchListTile(
+                  key: const ValueKey('anchorUseNetwork'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('Use Wi-Fi / cell positions',
+                      style: TextStyle(fontSize: 14, color: _pal.textPrimary)),
+                  subtitle: Text(
+                      'When the GPS receiver goes quiet (below deck, phone covered), '
+                      'Wi-Fi and cell-tower positions keep the watch from reporting '
+                      '"GPS lost". They are too coarse to measure drift, so after '
+                      'a while without precise fixes you get a "can\'t measure '
+                      'drift" warning instead. Off = GPS receiver only.',
+                      style: TextStyle(fontSize: 11, color: _pal.textDim, height: 1.35)),
+                  value: svc.useNetworkPositions,
+                  onChanged: (v) async {
+                    await svc.setUseNetworkPositions(v);
+                    say(v ? 'Wi-Fi / cell positions on.' : 'GPS receiver only.');
+                  },
+                  thumbColor: WidgetStateProperty.resolveWith(
+                      (s) => s.contains(WidgetState.selected) ? _pal.textPrimary : _pal.textFaint),
+                  trackColor: WidgetStateProperty.resolveWith((s) => s.contains(WidgetState.selected)
+                      ? _pal.textSecondary.withValues(alpha: 0.5)
+                      : _pal.tileBg),
+                  trackOutlineColor: WidgetStateProperty.all(_pal.border),
+                ),
+              ),
+
+              // ── GPS health ───────────────────────────────────────────────
+              FutureBuilder<Map<String, Object?>?>(
+                future: health,
+                builder: (_, snap) {
+                  final warnings =
+                      (snap.data?['warnings'] as List?)?.cast<String>() ?? const <String>[];
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final w in warnings)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                            Icon(Icons.warning_amber_rounded, size: 16, color: _pal.stale),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(w,
+                                  style: TextStyle(fontSize: 12, color: _pal.stale, height: 1.35)),
+                            ),
+                          ]),
+                        ),
+                      if (snap.data != null)
+                        TextButton.icon(
+                          key: const ValueKey('anchorGpsDiagnostics'),
+                          style: TextButton.styleFrom(
+                              foregroundColor: _pal.textSecondary, padding: EdgeInsets.zero),
+                          icon: const Icon(Icons.satellite_alt_outlined, size: 16),
+                          label: const Text('GPS diagnostics & log'),
+                          onPressed: () => _showGpsDiagnostics(ctx),
+                        ),
+                    ],
                   );
                 },
               ),

@@ -115,6 +115,13 @@ object Tuning {
         const val UPDATE_INTERVAL_MS = 1_000L   // 1 Hz: stationary receiver keeps delivering
         const val UPDATE_MIN_DISTANCE_M = 0f
         const val TICK_INTERVAL_MS = 1_000L     // drives the GPS-loss timer
+        /** Watchdog: re-request GPS after this long without a receiver fix… */
+        const val REREGISTER_AFTER_S = 30
+        /** …and at most this often (each renewal can restart the GNSS search). */
+        const val REREGISTER_MIN_GAP_MS = 120_000L
+        /** Wi-Fi / cell positions (setting on): enough to prove "a position",
+         *  cheap on power. */
+        const val NETWORK_INTERVAL_MS = 10_000L
     }
 
     /**

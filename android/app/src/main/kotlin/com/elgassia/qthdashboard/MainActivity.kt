@@ -603,10 +603,13 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         // a delayed/blocked FGS start on Android 12+ would otherwise
                         // leave the controller inactive and the alarm dead.  The
                         // service then attaches GPS/battery/wake-lock for survival.
+                        val useNet = call.argument<Boolean>("useNetwork") ?: true
+                        AnchorController.networkCountsAsAlive = useNet
                         AnchorController.start(this, lat, lon, r, wf)
                         val svc  = Intent(this, AnchorMonitorService::class.java).apply {
                             action = AnchorMonitorService.ACTION_START
                             putExtra("lat", lat); putExtra("lon", lon)
+                            putExtra("useNetwork", useNet)
                             putExtra("radius", r); putExtra("warnFrac", wf)
                         }
                         // The controller is armed above, but without the service there
@@ -639,6 +642,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                         result.success(null)
                     }
                     "getAnchorSnapshot"   -> result.success(AnchorController.snapshot())
+                    "getGpsHealth"        -> result.success(AnchorMonitorService.healthReport(this))
                     "muteAnchor"          -> {
                         // Mute only what the UI showed (causes + levels) — a cause
                         // raised during the hold keeps ringing.
@@ -651,8 +655,9 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     "isCharging"          -> result.success(isCharging())
                     "forwardPosition"     -> {
                         // Foreground (fused) fix: may be wifi / cell, so it updates
-                        // the DISTANCE only (gated, and only while fresh) and never
-                        // the GPS-loss liveness — unless the provider is known gps.
+                        // the DISTANCE (gated, and only while fresh) and counts for
+                        // the GPS-loss liveness only with the Wi-Fi / cell setting on
+                        // (AnchorController.networkCountsAsAlive).
                         val lat = call.argument<Double>("lat")
                         val lon = call.argument<Double>("lon")
                         if (lat == null || lon == null) {
@@ -663,6 +668,8 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             lat, lon,
                             call.argument<Double>("acc") ?: -1.0,
                             fromGps = call.argument<String>("provider") == "gps",
+                            // Fused: may be Wi-Fi / cell — counts only with the setting.
+                            fromNetwork = true,
                             ageMs = (call.argument<Number>("ageMs") ?: Long.MAX_VALUE).toLong())
                         result.success(null)
                     }

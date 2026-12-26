@@ -918,7 +918,10 @@ class _PlannerScreenState extends State<PlannerScreen>
   /// a new tab so the planner keeps its state.
   static final androidPage = Uri.base.resolve('/android/');
 
-  void _openAndroidPage() => (widget.openLink ?? launcher.launchUrl)(androidPage);
+  /// Same tab: the page is part of this site, so the browser's Back button
+  /// (and the page's own "Back to the map" link) returns to the planner.
+  void _openAndroidPage() => (widget.openLink ??
+      (u) => launcher.launchUrl(u, webOnlyWindowName: '_self'))(androidPage);
 
   void _safeSnack(String text) {
     if (mounted) _snack(text);

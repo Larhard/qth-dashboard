@@ -32,6 +32,7 @@ class AnchorService {
   static const _kRadius   = 'anchor_radius';
   static const _kWarnFrac = 'anchor_warn_frac';
   static const _kPrevGps  = 'anchor_prev_gps';
+  static const _kUseNet   = 'anchor_use_network';
 
   // ── Configuration (persisted) ────────────────────────────────────────────────
   double? _lat, _lon;
@@ -45,6 +46,7 @@ class AnchorService {
   double? _distanceM;
   double? _bearingDeg;
   int     _gpsLossSeconds = 0;
+  String  _gpsHint = '';
   bool    _muted          = false;
   bool    _hasFix         = false;
   int     _batteryPct     = 100;
@@ -125,6 +127,33 @@ class AnchorService {
   AnchorAlarmLevel get level           => _level;
   bool             get gpsLost         => _gpsLossSeconds > 0;
   int              get gpsLossSeconds  => _gpsLossSeconds;
+  /// Why the GPS receiver is silent (native diagnosis), '' when unknown / fine.
+  String           get gpsHint         => _gpsHint;
+
+  /// Wi-Fi / cell positions count as "the watch still has a position" (default
+  /// on): only a total loss of position raises the GPS-loss cause. Coarse fixes
+  /// still cannot move the distance, so they end in the "can't measure drift"
+  /// warning. Off = only the GPS receiver counts.
+  bool get useNetworkPositions => _store.read<bool>(_kUseNet) ?? true;
+
+  /// Persists the setting and, while anchored, hands it to the native watch.
+  Future<void> setUseNetworkPositions(bool on) async {
+    await _store.write(_kUseNet, on);
+    _changed();
+    if (_active) await startWatch();
+  }
+
+  /// Native GPS health for the anchor sheet: 'warnings' (settings that would
+  /// silence GPS), 'status' (live receiver lines while anchored), 'log' (recent
+  /// GPS events) and 'device'. Null without a native side.
+  Future<Map<String, Object?>?> gpsHealth() async {
+    try {
+      final m = await _ch.invokeMapMethod<String, Object?>('getGpsHealth');
+      return m;
+    } catch (_) {
+      return null;
+    }
+  }
   bool             get isMuted         => _muted;
   bool             get hasFix          => _hasFix;
   int              get batteryPct      => _batteryPct;
@@ -175,7 +204,8 @@ class AnchorService {
           _dragLevel >= 2
               ? 'Dragging ${(_distanceM ?? 0).round()} m (radius ${_radiusM.round()} m)'
               : 'Near the limit: ${(_distanceM ?? 0).round()} m of ${_radiusM.round()} m',
-        if (_gpsLevel > 0 && _mutedGps == muted) 'GPS lost $_gpsLossSeconds s',
+        if (_gpsLevel > 0 && _mutedGps == muted)
+          'GPS lost $_gpsLossSeconds s${_gpsHint.isEmpty ? '' : ' — $_gpsHint'}',
         if (_battLevel > 0 && _mutedBatt == muted) 'Battery low: $_batteryPct %',
         if (_posLevel > 0 && _mutedPos == muted)
           "Can't measure drift — position too inaccurate (±${_posAccuracyM.round()} m)",
@@ -211,7 +241,7 @@ class AnchorService {
       // the live state, which the next refresh brings back).
       _level = AnchorAlarmLevel.idle;
       _muted = false; _hasFix = false;
-      _gpsLossSeconds = 0; _distanceM = 0.0; _bearingDeg = 0.0;
+      _gpsLossSeconds = 0; _gpsHint = ''; _distanceM = 0.0; _bearingDeg = 0.0;
       _clearCauses();
     }
     _persist();
@@ -224,7 +254,7 @@ class AnchorService {
     _startFailed = false; _watchFailedNative = false;
     _level = AnchorAlarmLevel.idle;
     _muted = false; _hasFix = false;
-    _distanceM = null; _bearingDeg = null; _gpsLossSeconds = 0;
+    _distanceM = null; _bearingDeg = null; _gpsLossSeconds = 0; _gpsHint = '';
     _clearCauses();
     _clearPersisted();
     _changed();
@@ -254,7 +284,7 @@ class AnchorService {
     _active = true;
     _level = AnchorAlarmLevel.idle;
     _muted = false; _hasFix = false;
-    _gpsLossSeconds = 0; _distanceM = null; _bearingDeg = null;
+    _gpsLossSeconds = 0; _gpsHint = ''; _distanceM = null; _bearingDeg = null;
     return true;
   }
 
@@ -271,6 +301,7 @@ class AnchorService {
       ok = await _ch.invokeMethod<bool>('startAnchorService', {
             'lat': lat, 'lon': lon,
             'radius': _radiusM, 'warnFrac': _warningFraction,
+            'useNetwork': useNetworkPositions,
           }) ??
           true; // older native side answered null: assume started
     } on MissingPluginException {
@@ -344,6 +375,7 @@ class AnchorService {
     _distanceM      = (s['distanceM'] as num?)?.toDouble();
     _bearingDeg     = (s['bearingDeg'] as num?)?.toDouble();
     _gpsLossSeconds = (s['gpsLossSeconds'] as int?) ?? 0;
+    _gpsHint        = (s['gpsHint'] as String?) ?? '';
     _muted          = (s['muted'] as bool?) ?? false;
     _hasFix         = (s['hasFix'] as bool?) ?? false;
     _batteryPct     = (s['batteryPct'] as int?) ?? 100;
@@ -381,7 +413,7 @@ class AnchorService {
     _active = false; _lat = null; _lon = null;
     _radiusM = 50; _warningFraction = 0.8; _prevGpsOnLock = false;
     _level = AnchorAlarmLevel.idle; _muted = false; _hasFix = false;
-    _distanceM = null; _bearingDeg = null; _gpsLossSeconds = 0;
+    _distanceM = null; _bearingDeg = null; _gpsLossSeconds = 0; _gpsHint = '';
     _batteryPct = 100; _charging = true;
     _notificationsAllowed = null; _fullScreenAllowed = null;
     _startFailed = false; _watchFailedNative = false;
@@ -481,9 +513,9 @@ class AnchorService {
 
   /// Forward a foreground (fused) fix to the native authority. Its provider is
   /// unknown (geolocator does not say — it may be wifi / cell), so natively it
-  /// updates the DISTANCE only — gated by [accuracyM] and only while fresh
-  /// (`ageMs`, from [timestamp]) — and never the GPS-loss liveness, which only
-  /// the GPS receiver itself feeds.
+  /// is treated as a Wi-Fi / cell fix: it updates the DISTANCE — gated by
+  /// [accuracyM] and only while fresh (`ageMs`, from [timestamp]) — and counts
+  /// for the GPS-loss liveness only with [useNetworkPositions] on.
   void forwardPosition(double lat, double lon, double accuracyM, {required DateTime timestamp}) {
     if (!_active) return;
     _ch.invokeMethod('forwardPosition', {

@@ -721,8 +721,8 @@ class _HomeScreenState extends State<HomeScreen>
       _bumpTick();
     }
     // Forward the foreground (fused) fix to the native anchor authority: it
-    // updates the distance only (gated, fresh) — never the GPS-loss liveness,
-    // which only the GPS receiver itself feeds (a fused fix may be wifi / cell).
+    // updates the distance (gated, fresh); it counts for the GPS-loss liveness
+    // only with "Use Wi-Fi / cell positions" on (a fused fix may be wifi / cell).
     AnchorService.instance.forwardPosition(pos.latitude, pos.longitude, pos.accuracy,
         timestamp: pos.timestamp);
 
