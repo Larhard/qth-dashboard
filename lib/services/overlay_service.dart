@@ -35,11 +35,23 @@ class OverlayController {
     try { await _ch.invokeMethod('requestPermission'); } catch (_) {}
   }
 
-  Future<void> show() async {
+  Future<bool> show() async {
     _last = null; // a new window needs a full frame
     try {
       _shown = await _ch.invokeMethod<bool>('show') ?? false;
     } catch (_) { _shown = false; }
+    return _shown;
+  }
+
+  /// Called when the native side reports no window (permission revoked, the
+  /// watchdog closed it): stop feeding it; [onGone] re-plans the sensors.
+  void Function()? onGone;
+
+  void _check(Object? running) {
+    if (running == false && _shown) {
+      _shown = false;
+      onGone?.call();
+    }
   }
 
   Future<void> hide() async {
@@ -64,13 +76,13 @@ class OverlayController {
     if (!frame.differsFrom(_last)) {
       if (heartbeat) {
         pingsSent++;
-        _ch.invokeMethod('ping').catchError((_) {});
+        _ch.invokeMethod<bool>('ping').then(_check).catchError((_) {});
       }
       return;
     }
     _last = frame;
     framesSent++;
-    _ch.invokeMethod('update', frame.toMap()).catchError((_) {});
+    _ch.invokeMethod<bool>('update', frame.toMap()).then(_check).catchError((_) {});
   }
 
   /// Test hook: pretend the overlay window is up / down.
@@ -86,14 +98,23 @@ class OverlayFrame {
   final double heading;
   final bool headingValid;
   final bool windRose;
+
+  /// No GPS fix for [DisplayTuning.overlayStaleFixS]: the distances are old.
+  final bool gpsStale;
   final double? secondaryBearing;
   final int primaryColor, secondaryColor, northColor, ringColor, bgColor, textColor;
   final List<String> lineLabels;
   final List<String> lineValues;
   final List<int> lineColors;
+
+  /// Marker shape drawn before each line ([MarkerShape.index]; -1: none).
+  final List<int> lineShapes;
   final List<double> markerBearings;
   final List<int> markerColors;
   final List<double> markerScales;
+
+  /// [MarkerShape.index] per ring marker (circle / square / diamond / triangle).
+  final List<int> markerShapes;
 
   /// Heading changes below this are not worth a redraw (same gate as the
   /// dashboard, DisplayTuning.compassRedrawMinDeltaDeg).
@@ -103,6 +124,7 @@ class OverlayFrame {
     required this.heading,
     required this.headingValid,
     required this.windRose,
+    this.gpsStale = false,
     this.secondaryBearing,
     required Color primaryColor,
     required Color secondaryColor,
@@ -113,9 +135,11 @@ class OverlayFrame {
     this.lineLabels = const [],
     this.lineValues = const [],
     this.lineColors = const [],
+    this.lineShapes = const [],
     this.markerBearings = const [],
     this.markerColors = const [],
     this.markerScales = const [],
+    this.markerShapes = const [],
   })  : primaryColor = primaryColor.toARGB32(),
         secondaryColor = secondaryColor.toARGB32(),
         northColor = northColor.toARGB32(),
@@ -136,6 +160,7 @@ class OverlayFrame {
     if ((s == null) != (ps == null)) return true;
     if (s != null && ps != null && _delta(s, ps) >= minHeadingDeltaDeg) return true;
     return headingValid != prev.headingValid ||
+        gpsStale != prev.gpsStale ||
         windRose != prev.windRose ||
         primaryColor != prev.primaryColor ||
         secondaryColor != prev.secondaryColor ||
@@ -146,6 +171,8 @@ class OverlayFrame {
         !listEquals(lineLabels, prev.lineLabels) ||
         !listEquals(lineValues, prev.lineValues) ||
         !listEquals(lineColors, prev.lineColors) ||
+        !listEquals(lineShapes, prev.lineShapes) ||
+        !listEquals(markerShapes, prev.markerShapes) ||
         !listEquals(markerBearings, prev.markerBearings) ||
         !listEquals(markerColors, prev.markerColors) ||
         !listEquals(markerScales, prev.markerScales);
@@ -155,6 +182,7 @@ class OverlayFrame {
         'heading': heading,
         'headingValid': headingValid,
         'windRose': windRose,
+        'gpsStale': gpsStale,
         'secondaryBearing': secondaryBearing,
         'primaryColor': primaryColor,
         'secondaryColor': secondaryColor,
@@ -165,8 +193,10 @@ class OverlayFrame {
         'lineLabels': lineLabels,
         'lineValues': lineValues,
         'lineColors': lineColors,
+        'lineShapes': lineShapes,
         'markerBearings': markerBearings,
         'markerColors': markerColors,
         'markerScales': markerScales,
+        'markerShapes': markerShapes,
       };
 }

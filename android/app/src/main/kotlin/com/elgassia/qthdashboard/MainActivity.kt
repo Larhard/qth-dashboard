@@ -316,8 +316,11 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     private var screenChannel: MethodChannel? = null
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            // "On" = the user can see other apps (and the overlay): unlocked.
+            // A wake to the lock screen is not (no overlay is shown there).
             val on = when (intent.action) {
-                Intent.ACTION_SCREEN_ON -> true
+                Intent.ACTION_SCREEN_ON -> if (keyguardLocked()) return else true
+                Intent.ACTION_USER_PRESENT -> true
                 Intent.ACTION_SCREEN_OFF -> false
                 else -> return
             }
@@ -326,7 +329,10 @@ class MainActivity : FlutterActivity(), SensorEventListener {
     }
 
     private fun isInteractive(): Boolean =
-        (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
+        (getSystemService(POWER_SERVICE) as PowerManager).isInteractive && !keyguardLocked()
+
+    private fun keyguardLocked(): Boolean =
+        (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
 
     // Heading for the dashboard (replaces the flutter_compass plugin, which kept
     // three sensors at 30 ms). Stopped with the activity.
@@ -358,6 +364,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
         registerReceiver(chargingReceiver, filter)
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_SCREEN_OFF)
         })
         updateScreenKeepOn()
@@ -684,6 +691,7 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             !Settings.canDrawOverlays(this)) {
                             result.success(false)
                         } else {
+                            OverlayService.requestedAt = android.os.SystemClock.elapsedRealtime()
                             val i = Intent(this, OverlayService::class.java)
                                 .apply { action = OverlayService.ACTION_SHOW }
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O)
@@ -694,10 +702,12 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                     "ping" -> {
                         // Unchanged frame: only tells the watchdog the app is alive.
                         OverlayService.instance?.ping()
-                        result.success(null)
+                        // false: no window (closed / never shown) — stop feeding it.
+                        result.success(OverlayService.isUpOrStarting)
                     }
                     "hide" -> {
-                        startService(Intent(this, OverlayService::class.java)
+                        // Only a running overlay (no service start just to stop it).
+                        if (OverlayService.isRunning) startService(Intent(this, OverlayService::class.java)
                             .apply { action = OverlayService.ACTION_HIDE })
                         result.success(null)
                     }
@@ -714,10 +724,15 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             .toTypedArray()
                         val lc = (call.argument<List<Number>>("lineColors") ?: emptyList())
                             .map { it.toLong().toInt() }.toIntArray()
+                        val ls = (call.argument<List<Number>>("lineShapes") ?: emptyList())
+                            .map { it.toInt() }.toIntArray()
+                        val msh = (call.argument<List<Number>>("markerShapes") ?: emptyList())
+                            .map { it.toInt() }.toIntArray()
                         OverlayService.instance?.update(
                             heading          = call.argument<Double>("heading") ?: 0.0,
                             headingValid     = call.argument<Boolean>("headingValid") ?: true,
                             windRose         = call.argument<Boolean>("windRose") ?: false,
+                            gpsStale         = call.argument<Boolean>("gpsStale") ?: false,
                             secondaryBearing = call.argument<Double>("secondaryBearing"),
                             primaryColor     = (call.argument<Number>("primaryColor")   ?: 0).toLong(),
                             secondaryColor   = (call.argument<Number>("secondaryColor") ?: 0).toLong(),
@@ -728,11 +743,13 @@ class MainActivity : FlutterActivity(), SensorEventListener {
                             lineLabels       = ll,
                             lineValues       = lv,
                             lineColors       = lc,
+                            lineShapes       = ls,
                             markerBearings   = mb,
                             markerColors     = mc,
                             markerScales     = ms,
+                            markerShapes     = msh,
                         )
-                        result.success(null)
+                        result.success(OverlayService.isUpOrStarting) // false: no window
                     }
                     else -> result.notImplemented()
                 }

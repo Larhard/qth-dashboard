@@ -209,8 +209,8 @@ class _HomeScreenState extends State<HomeScreen>
     if (!mounted) return;
     setState(() {});
     _showSettingSnack(started
-        ? '⚓ Anchor alarm restored (radius ${svc.radiusM.round()} m). Background service active.'
-        : '⚓ Anchor watch NOT running — Android refused to start it. Reopen the app.');
+        ? 'Anchor alarm restored (radius ${svc.radiusM.round()} m). Background service active.'
+        : 'Anchor watch NOT running — Android refused to start it. Reopen the app.');
   }
 
   // ── Day / Night mode ──────────────────────────────────────────────────────
@@ -425,18 +425,24 @@ class _HomeScreenState extends State<HomeScreen>
       _screenOn = false;
       _cancelClear();
 
-      // Show the floating overlay while the user is in another app.
-      if (OverlayController.instance.enabled) OverlayController.instance.show();
 
       // Keep sensors alive only for a background consumer that needs them
       // (backgroundSensorPlan: GPS-on-lock, an active anchor, or the overlay
       // while it is visible). The screen-off broadcast may come before or
       // after this pause, so ask the system whether the screen is on first
       // (last known state if that fails); the broadcast re-applies the plan.
+      // The floating overlay shows while the user is in another app — not
+      // when the pause is the screen going off / locking (nobody sees it; the
+      // next unlock shows it, [_onScreenChanged]).
       _screenChannel.invokeMethod<bool>('isInteractive').then((on) {
         if (on != null) _interactive = on;
       }).catchError((_) {}).whenComplete(() {
-        if (mounted && !_screenOn) _applyBackgroundPlan();
+        if (!mounted || _screenOn) return;
+        if (OverlayController.instance.enabled && _interactive) {
+          _showOverlay(); // re-plans the sensors once it is up
+        } else {
+          _applyBackgroundPlan();
+        }
       });
     } else if (state == AppLifecycleState.resumed) {
       _screenOn = true;
@@ -499,9 +505,24 @@ class _HomeScreenState extends State<HomeScreen>
 
   void _onScreenChanged(bool on) {
     _interactive = on;
+    // Unlocked over another app: the overlay (if it was not shown on pause).
+    if (on && !_screenOn && OverlayController.instance.enabled && !OverlayController.instance.isShown) {
+      _showOverlay();
+    }
     // In front, the resumed lifecycle owns the sensors (and the screen-off
     // pause arrives as a lifecycle change anyway).
     if (!_screenOn) _applyBackgroundPlan();
+  }
+
+  // Shows the overlay window and re-plans the sensors for whether it really
+  // came up (no permission: nothing to feed, so no compass / GPS for it).
+  void _showOverlay() {
+    OverlayController.instance.onGone = () {
+      if (mounted && !_screenOn) _applyBackgroundPlan();
+    };
+    OverlayController.instance.show().then((_) {
+      if (mounted && !_screenOn) _applyBackgroundPlan();
+    });
   }
 
   /// The sensors to keep while paused ([backgroundSensorPlan], §5.5 / §9).
@@ -509,7 +530,8 @@ class _HomeScreenState extends State<HomeScreen>
     final plan = backgroundSensorPlan(
       gpsOnLock: _gpsOnLock,
       anchorActive: AnchorService.instance.isActive,
-      overlayEnabled: OverlayController.instance.enabled,
+      // The window actually up (or being shown), not just the setting.
+      overlayEnabled: OverlayController.instance.enabled && OverlayController.instance.isShown,
       interactive: _interactive,
     );
     _sensors.applyBackground(plan);
@@ -1055,7 +1077,7 @@ class _HomeScreenState extends State<HomeScreen>
     _recomputePoi();
   }
 
-  // Long-press on the second POI row: its next category (never the first's).
+  // Long-press on the second POI row: its next category (rows independent).
   void _cycleSecondPoi() {
     final next = PoiService.instance.cycleSecond();
     HapticFeedback.selectionClick();
@@ -1190,6 +1212,10 @@ class _HomeScreenState extends State<HomeScreen>
   // one coloured text line per active item).  No-op unless the overlay is shown
   // and the screen is on; only a changed frame crosses the channel ([heartbeat]:
   // the 1 Hz tick, which pings the native watchdog when nothing changed).
+  /// Line glyph code the native overlay draws as an anchor (OverlayView.ANCHOR;
+  /// clear of the [MarkerShape] codes).
+  static const _overlayAnchorGlyph = 10;
+
   void _pushOverlay({bool heartbeat = false}) {
     if (!OverlayController.instance.isShown || !_interactive) return;
     final windRose  = _headingArrowMode == HeadingArrowMode.windRose;
@@ -1200,11 +1226,14 @@ class _HomeScreenState extends State<HomeScreen>
     // POI dots — exactly the main bearing ring (city / nav waypoint / MOB).
     final pos = _position;
     final markers = pos != null ? _bearingMarkers(pos) : const [];
-    final mB = <double>[]; final mC = <int>[]; final mS = <double>[];
+    final mB = <double>[]; final mC = <int>[]; final mS = <double>[]; final mShape = <int>[];
     for (final m in markers) {
-      mB.add(m.bearingDeg.toDouble());
+      // To 0.5° (the redraw gate): GPS jitter of a still boat must not send
+      // a new frame and redraw on every fix for a sub-pixel move.
+      mB.add((m.bearingDeg * 2).round() / 2);
       mC.add(m.color.toARGB32());
       mS.add(m.sizeScale);
+      mShape.add(m.shape.index);
     }
 
     // One coloured text line per active item, each in its dashboard palette colour.
@@ -1213,67 +1242,79 @@ class _HomeScreenState extends State<HomeScreen>
     final lineLabels = <String>[];
     final lineValues = <String>[];
     final lineColors = <int>[];
-    void addLine(String label, String value, Color c) {
+    final lineShapes = <int>[];
+    // [glyph]: what leads the line — its ring marker's shape
+    // ([MarkerShape.index]) or [_overlayAnchorGlyph]; -1: nothing.
+    void addLine(String label, String value, Color c, [int glyph = -1]) {
       lineLabels.add(label);
       lineValues.add(value);
       lineColors.add(c.toARGB32());
+      lineShapes.add(glyph);
     }
+    int g(MarkerKind k) => k.shape.index;
     String bd(double b, double distKm) =>
         '${b.round()}°  ${formatDistanceUnit(distKm, _speedUnit)}';
 
     if (pos != null) {
       final poi = _nearestPoi;
-      if (poi != null) addLine(poi.label, bd(poi.bearingDeg, poi.distKm), _poiColor);
+      if (poi != null) addLine(poi.label, bd(poi.bearingDeg, poi.distKm), _poiColor, g(MarkerKind.poi));
       final poi2 = _secondPoi;
-      if (poi2 != null) addLine(poi2.label, bd(poi2.bearingDeg, poi2.distKm), _poi2Color);
+      if (poi2 != null) addLine(poi2.label, bd(poi2.bearingDeg, poi2.distKm), _poi2Color, g(MarkerKind.poi2));
 
       final nav = WaypointService.instance.active;
       if (nav != null) {
         final b = bearing(pos.latitude, pos.longitude, nav.lat, nav.lon);
         final dk = haversineKm(pos.latitude, pos.longitude, nav.lat, nav.lon);
-        addLine(nav.name, bd(b, dk), _pal.nav);
+        addLine(nav.name, bd(b, dk), _pal.nav, g(MarkerKind.nav));
       }
       final mob = WaypointService.instance.emergency;
       if (mob != null) {
         final b = bearing(pos.latitude, pos.longitude, mob.lat, mob.lon);
         final dk = haversineKm(pos.latitude, pos.longitude, mob.lat, mob.lon);
-        addLine('MOB', bd(b, dk), _pal.emergency);
+        addLine('MOB', bd(b, dk), _pal.emergency, g(MarkerKind.mob));
       }
     }
 
     if (AnchorService.instance.isActive) {
       final a = AnchorService.instance;
+      // No "⚓" character: Android draws it as a colour emoji, ignoring the
+      // (night-red) text colour — the overlay draws an anchor glyph instead.
       final status = a.isMuted && a.level == AnchorAlarmLevel.idle
-          ? '⚓ MUTED'
+          ? 'Anchor MUTED'
           : switch (a.level) {
-              AnchorAlarmLevel.alarm   => '⚓ ALARM',
-              AnchorAlarmLevel.warning => '⚓ WARN',
-              AnchorAlarmLevel.idle    => '⚓ OK',
+              AnchorAlarmLevel.alarm   => 'Anchor ALARM',
+              AnchorAlarmLevel.warning => 'Anchor WARN',
+              AnchorAlarmLevel.idle    => 'Anchor OK',
             };
       final detail = a.gpsLost
           ? 'GPS lost ${a.gpsLossSeconds}s'
           : '${(a.distanceM ?? 0).round()}/${a.radiusM.round()} m';
       // Muted with a cause still active must not look safe.
-      addLine(status, detail, a.isMuted ? _pal.emergency : _anchorLevelColor(a.level));
+      addLine(status, detail, a.isMuted ? _pal.emergency : _anchorLevelColor(a.level), _overlayAnchorGlyph);
     }
 
     OverlayController.instance.update(OverlayFrame(
       heading: _heading,
       headingValid: _intendedSourceHasData,
       windRose: windRose,
+      gpsStale: pos != null && _gpsStaleSeconds > DisplayTuning.overlayStaleFixS,
       secondaryBearing: secondary,
       primaryColor: _headingColor,          // GPS/TRK/MAG colour, as on the dashboard
       secondaryColor: _secondaryHeadingColor,
-      northColor: _pal.emergency,
-      ringColor: _pal.pick(kDFg0, kN2),
-      bgColor: (_pal.tileBg).withValues(alpha: 0.92),
+      northColor: _pal.dialNorth,            // the dashboard dial's colours
+      ringColor: _pal.dialRing,
+      // Opaque: what is behind (another app) must not tint the pure-red night
+      // colours, and the letters' knock-outs then match the pill exactly.
+      bgColor: _pal.tileBg,
       textColor: _pal.textPrimary,
       lineLabels: lineLabels,
       lineValues: lineValues,
       lineColors: lineColors,
+      lineShapes: lineShapes,
       markerBearings: mB,
       markerColors: mC,
       markerScales: mS,
+      markerShapes: mShape,
     ), heartbeat: heartbeat);
   }
 
@@ -1305,7 +1346,7 @@ class _HomeScreenState extends State<HomeScreen>
     // Start background service — survives app kill. A refusal shows on the card.
     AnchorService.instance.startWatch().then((ok) {
       if (!ok && mounted) {
-        _showSettingSnack('⚓ Anchor watch NOT running — Android refused to start it.');
+        _showSettingSnack('Anchor watch NOT running — Android refused to start it.');
       }
     });
     // Restart GPS stream with distanceFilter = 0 + intervalDuration = 3 s.

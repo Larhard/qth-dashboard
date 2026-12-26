@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ backup / device transfer: the same as backup_rules.xml — only
+     the settings store with the user's own data (favourites, notes,
+     activations, waypoints / MOB, pinned zones, settings). Downloaded and
+     derived data is fetched again on the new phone. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <include domain="root" path="app_flutter/GetStorage.gs" />
+        <include domain="root" path="app_flutter/GetStorage.bak" />
+    </cloud-backup>
+    <device-transfer>
+        <include domain="root" path="app_flutter/GetStorage.gs" />
+        <include domain="root" path="app_flutter/GetStorage.bak" />
+    </device-transfer>
+</data-extraction-rules>

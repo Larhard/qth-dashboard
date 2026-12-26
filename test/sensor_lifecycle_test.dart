@@ -71,7 +71,7 @@ void main() {
   group('OverlayFrame: only changed frames are sent', () {
     const red = Color(0xFFFF0000), white = Color(0xFFFFFFFF);
     OverlayFrame frame({double heading = 100, double? sec = 50, List<String> labels = const ['Kraków'],
-            Color primary = white}) =>
+            Color primary = white, List<int> shapes = const [0], List<int> lineShapes = const [0]}) =>
         OverlayFrame(
           heading: heading,
           headingValid: true,
@@ -89,6 +89,8 @@ void main() {
           markerBearings: const [90],
           markerColors: const [0xFFFFFFFF],
           markerScales: const [1],
+          markerShapes: shapes,
+          lineShapes: lineShapes,
         );
 
     test('first frame and real changes are sent', () {
@@ -98,6 +100,17 @@ void main() {
       expect(frame(sec: null).differsFrom(frame()), isTrue);
       expect(frame(labels: const ['Nowy Targ']).differsFrom(frame()), isTrue);
       expect(frame(primary: red).differsFrom(frame()), isTrue);
+      expect(frame(shapes: const [1]).differsFrom(frame()), isTrue, reason: 'marker shape');
+      final stale = OverlayFrame(heading: 100, headingValid: true, windRose: false, gpsStale: true,
+          primaryColor: white, secondaryColor: white, northColor: red, ringColor: white, bgColor: white, textColor: white);
+      final fresh = OverlayFrame(heading: 100, headingValid: true, windRose: false,
+          primaryColor: white, secondaryColor: white, northColor: red, ringColor: white, bgColor: white, textColor: white);
+      expect(stale.differsFrom(fresh), isTrue, reason: 'GPS going stale is shown');
+      expect(stale.toMap()['gpsStale'], isTrue);
+      expect(frame(lineShapes: const [-1]).differsFrom(frame()), isTrue, reason: 'line glyph');
+      final m = frame(shapes: const [2], lineShapes: const [2]).toMap();
+      expect(m['markerShapes'], [2]);
+      expect(m['lineShapes'], [2]);
     });
 
     test('sub-0.5° jitter and identical frames are dropped (also across north)', () {

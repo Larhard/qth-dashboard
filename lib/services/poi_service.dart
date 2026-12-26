@@ -117,12 +117,6 @@ class PoiService {
   PoiCategory? cycle() {
     final next = nextActive(active, _current);
     if (next == null) return null;
-    // Onto the second row's category: the rows swap (the second shows what
-    // the first just left, not some other category).
-    if (next == secondOrNull) {
-      _second = currentOrNull;
-      if (_second case final s?) _store.write(_secondKey, s.id);
-    }
     _current = next;
     _store.write(_currentKey, next.id);
     _shown(next);
@@ -142,7 +136,8 @@ class PoiService {
   // An optional second POI row (Settings → Dashboard, default off): e.g. the
   // nearest town for "where am I" plus the nearest POTA park for a detour.
   // It shows another category than the first row; long-press cycles it
-  // through the active categories except the first row's.
+  // through ALL active categories on its own — independent of the first row
+  // (both may show the same category).
 
   bool get secondEnabled => _secondOn;
 
@@ -157,24 +152,27 @@ class PoiService {
     ReferenceService.instance.revision.value++; // let the dashboard refresh
   }
 
-  /// The second row's category: null when the row is off or no other category
-  /// is active. Snaps to the first candidate when the saved one is not.
+  /// The second row's category ([secondOf]): null when the row is off or
+  /// nothing is active.
   PoiCategory? get secondOrNull => _secondOn ? secondOf(active, currentOrNull, _second) : null;
 
-  /// Pure rule of [secondOrNull] (unit-tested): [saved] when it is active and
-  /// not the first row's [current], else the first such category; null when
-  /// there is none.
+  /// Pure rule of [secondOrNull] (unit-tested). The rows are independent
+  /// (user decision 2026-12-26): [saved] whenever it is active — even when the
+  /// first row shows it too. Not chosen yet / no longer active: the first
+  /// active category other than [current] (else [current]); null when
+  /// nothing is active.
   static PoiCategory? secondOf(List<PoiCategory> active, PoiCategory? current, PoiCategory? saved) {
-    final a = [for (final c in active) if (c != current) c];
-    if (a.isEmpty) return null;
-    return saved != null && a.contains(saved) ? saved : a.first;
+    if (active.isEmpty) return null;
+    if (saved != null && active.contains(saved)) return saved;
+    return active.firstWhere((c) => c != current, orElse: () => active.first);
   }
 
-  /// Long-press on the second row: its next category (never the first row's).
+  /// Long-press on the second row: its next active category (the first row's
+  /// included). Null when the row is off or fewer than two are active.
   PoiCategory? cycleSecond() {
     if (!_secondOn) return null;
-    final cur = currentOrNull;
-    final a = [for (final c in active) if (c != cur) c];
+    // Every active category, the first row's included (independent rows).
+    final a = active;
     final from = secondOrNull;
     if (a.length < 2 || from == null) return null;
     final next = nextActive(a, from)!;

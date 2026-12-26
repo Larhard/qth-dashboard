@@ -125,6 +125,7 @@ void main() {
   var interactive = true;
   final overlayCalls = <String>[];
   final overlayFrames = <Map>[]; // 'update' arguments
+  var overlayUp = true; // what native answers to ping / update (window up?)
   void mockChannels() {
     messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/screen'), (c) async {
       if (c.method == 'isInteractive') return interactive;
@@ -139,6 +140,7 @@ void main() {
     messenger.setMockMethodCallHandler(const MethodChannel('qth_helper/overlay'), (c) async {
       overlayCalls.add(c.method);
       if (c.method == 'update') overlayFrames.add(c.arguments as Map);
+      if (c.method == 'ping' || c.method == 'update') return overlayUp;
       return c.method == 'show' ? true : null;
     });
   }
@@ -182,6 +184,7 @@ void main() {
     interactive = true;
     overlayCalls.clear();
     overlayFrames.clear();
+    overlayUp = true;
     GetStorage().write('overlay_enabled', false);
     GetStorage().write('gps_on_lock', false);
     GetStorage().write('heading_source_mode', 0); // MAG primary
@@ -534,13 +537,14 @@ void main() {
       await t.longPress(find.byKey(const ValueKey('poi2Distance')));
       await t.pump();
       expect(PoiService.instance.secondOrNull, isNot(PoiCategory.port));
-      expect(PoiService.instance.secondOrNull, isNot(PoiCategory.cityLarge));
       expect(PoiService.instance.current, PoiCategory.cityLarge);
       expect(t.widget<CitySection>(rowOf(second: false)).hit.category, PoiCategory.cityLarge);
-      // Back to the port; anchoring: both rows one line, MOB reachable.
-      while (PoiService.instance.secondOrNull != PoiCategory.port) {
+      // Back to the port (bounded: rows independent, any category may come);
+      // anchoring: both rows one line, MOB reachable.
+      for (var i = 0; i < 40 && PoiService.instance.secondOrNull != PoiCategory.port; i++) {
         PoiService.instance.cycleSecond();
       }
+      expect(PoiService.instance.secondOrNull, PoiCategory.port);
       addTearDown(AnchorService.instance.debugReset);
       AnchorService.instance
         ..debugSetActive(lat: 50.3, lon: 19.94, radiusM: 60)
@@ -577,6 +581,29 @@ void main() {
       expect(colors[0], pal.poi(PoiCategory.cityLarge).toARGB32());
       expect(colors[1], pal.poi(PoiCategory.port).toARGB32());
       expect((f['markerBearings'] as List), hasLength(2));
+      // Shapes as on the dashboard ring: first row a circle, second a square,
+      // and each line led by its marker's shape.
+      expect(f['markerShapes'], unorderedEquals([MarkerShape.circle.index, MarkerShape.square.index]));
+      expect(f['lineShapes'], [MarkerShape.circle.index, MarkerShape.square.index]);
+      // The dashboard dial's colours; an opaque pill (nothing behind tints it).
+      expect(f['ringColor'], pal.dialRing.toARGB32());
+      expect(f['northColor'], pal.dialNorth.toARGB32());
+      expect((f['bgColor'] as int) >>> 24, 0xFF);
+      // An anchor watch adds a line led by the anchor glyph (no ring marker).
+      addTearDown(AnchorService.instance.debugReset);
+      AnchorService.instance
+        ..debugSetActive(lat: 50.3, lon: 19.94, radiusM: 60)
+        ..applySnapshot({'active': true, 'level': 0, 'dragLevel': 0, 'distanceM': 5.0, 'hasFix': true});
+      geo.emit(_fix(lat: 50.3001));
+      await t.pump(const Duration(seconds: 2));
+      final g = overlayFrames.last;
+      expect((g['lineLabels'] as List).last, 'Anchor OK');
+      expect((g['lineLabels'] as List).join(), isNot(contains('⚓')), reason: 'colour emoji at night');
+      expect(g['lineShapes'], [MarkerShape.circle.index, MarkerShape.square.index, 10], reason: 'anchor glyph');
+      for (final b in (g['markerBearings'] as List).cast<double>()) {
+        expect(b * 2, b * 2.roundToDouble(), reason: 'bearings to 0.5°: no redraw per GPS jitter');
+      }
+      AnchorService.instance.debugReset();
       t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await t.pump();
       await disposeHome(t);
@@ -632,6 +659,55 @@ void main() {
       await t.pump();
       await disposeHome(t);
       expect(compassCancels, greaterThan(0));
+    });
+
+    testWidgets('overlay window gone (native: no window): stops feeding it, sensors released', (t) async {
+      GetStorage().write('overlay_enabled', true);
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      await t.pump();
+      expect(OverlayController.instance.isShown, isTrue);
+      expect(compassOn(), isTrue);
+      overlayUp = false; // e.g. permission revoked, or the watchdog closed it
+      await t.pump(const Duration(seconds: 2));
+      await t.pump();
+      expect(OverlayController.instance.isShown, isFalse);
+      expect(compassOn(), isFalse, reason: 'nothing to feed');
+      expect(geo.streaming, isFalse);
+      final sent = overlayCalls.length;
+      await t.pump(const Duration(seconds: 3));
+      expect(overlayCalls.length, sent, reason: 'no more frames / pings');
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await disposeHome(t);
+    });
+
+    testWidgets('screen locked from the dashboard: no overlay (nor sensors) until unlocked', (t) async {
+      GetStorage().write('overlay_enabled', true);
+      await pumpHome(t);
+      geo.emit(_fix());
+      await t.pump();
+      interactive = false; // the pause comes from the screen going off
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await t.pump();
+      await t.pump();
+      expect(overlayCalls, isNot(contains('show')));
+      expect(compassOn(), isFalse);
+      // Unlocked over another app (native sends "on" only when unlocked).
+      await screenEvent(true);
+      await t.pump();
+      await t.pump();
+      expect(overlayCalls, contains('show'));
+      expect(OverlayController.instance.isShown, isTrue);
+      expect(compassOn(), isTrue);
+      t.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await t.pump();
+      await disposeHome(t);
     });
 
     testWidgets('GPS-on-lock: background GPS survives the screen off, compass does not run', (t) async {

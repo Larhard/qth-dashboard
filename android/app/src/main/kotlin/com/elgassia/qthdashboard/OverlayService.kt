@@ -48,6 +48,13 @@ class OverlayService : Service() {
         // Live instance so MainActivity's channel can push data without binding.
         @Volatile var instance: OverlayService? = null
         val isRunning: Boolean get() = instance != null
+
+        // When the app last asked for the window: the service starts a moment
+        // later, so meanwhile it counts as up ([isUpOrStarting]).
+        @Volatile var requestedAt = 0L
+        /** The window is up, or was asked for in the last 5 s. */
+        val isUpOrStarting: Boolean
+            get() = instance != null || SystemClock.elapsedRealtime() - requestedAt < 5000L
     }
 
     private var wm: WindowManager? = null
@@ -81,13 +88,21 @@ class OverlayService : Service() {
         override fun onReceive(context: Context, intent: Intent) {
             when (intent.action) {
                 Intent.ACTION_SCREEN_OFF -> { screenOn = false; stopWatchdog() }
-                Intent.ACTION_SCREEN_ON -> {
-                    screenOn = true
-                    if (view != null) startWatchdog()
-                }
+                // The lock screen hides the overlay and the app does not feed it
+                // there: "on" is when the user can see it — unlocked.
+                Intent.ACTION_SCREEN_ON -> if (!keyguardLocked()) onVisible()
+                Intent.ACTION_USER_PRESENT -> onVisible()
             }
         }
     }
+
+    private fun onVisible() {
+        screenOn = true
+        if (view != null) startWatchdog()
+    }
+
+    private fun keyguardLocked(): Boolean =
+        (getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager).isKeyguardLocked
 
     override fun onCreate() {
         super.onCreate()
@@ -95,19 +110,43 @@ class OverlayService : Service() {
         registerReceiver(screenReceiver, IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
         })
+        screenOn = (getSystemService(POWER_SERVICE) as android.os.PowerManager).isInteractive && !keyguardLocked()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_HIDE -> { teardown(); stopSelf(); return START_NOT_STICKY }
+            null -> { stopSelf(); return START_NOT_STICKY } // restarted after a kill: no app to feed it
             else -> {
                 if (!canDraw()) { stopSelf(); return START_NOT_STICKY }
-                startForeground(NOTIF_ID, notification())
+                startForegroundTyped()
                 addOverlay()
             }
         }
-        return START_STICKY
+        // Not sticky: after the process is killed nothing could drive it.
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Foreground with the LOCATION type too: started as the app leaves the
+     * screen (still allowed), it gives the process location access for as
+     * long as the overlay is up — so the app's background GPS, restarted after
+     * a screen off / on over another app, still gets fixes (a location service
+     * started from the background alone gets none, Android 11+). Refused
+     * (started too late / no permission): the plain overlay type.
+     */
+    private fun startForegroundTyped() {
+        val n = notification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val loc = android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            val base = if (Build.VERSION.SDK_INT >= 34)
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE else 0
+            try { startForeground(NOTIF_ID, n, base or loc); return } catch (_: Exception) {}
+            try { startForeground(NOTIF_ID, n, base); return } catch (_: Exception) {}
+        }
+        startForeground(NOTIF_ID, n)
     }
 
     override fun onDestroy() {
@@ -133,8 +172,7 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -143,6 +181,10 @@ class OverlayService : Service() {
         }
 
         attachDragAndTap(v)
+        // The pill grows with the names and the screen rotates: keep it on screen.
+        v.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) keepOnScreen(v)
+        }
         try { wm?.addView(v, params); view = v; instance = this } catch (_: Exception) { stopSelf() }
         startWatchdog()
     }
@@ -158,6 +200,23 @@ class OverlayService : Service() {
 
     private fun stopWatchdog() {
         handler.removeCallbacks(watchdog)
+    }
+
+    /** Clamps the pill inside the screen (it must stay visible and draggable). */
+    private fun keepOnScreen(v: View) {
+        val dm = resources.displayMetrics
+        val maxX = maxOf(0, dm.widthPixels - v.width)
+        val maxY = maxOf(0, dm.heightPixels - v.height)
+        val x = params.x.coerceIn(0, maxX); val y = params.y.coerceIn(0, maxY)
+        if (x != params.x || y != params.y) {
+            params.x = x; params.y = y
+            try { wm?.updateViewLayout(v, params) } catch (_: Exception) {}
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        view?.let { v -> v.post { keepOnScreen(v) } } // rotation: new screen size
     }
 
     private fun attachDragAndTap(v: View) {
@@ -181,6 +240,7 @@ class OverlayService : Service() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
+                    if (moved) keepOnScreen(v)
                     if (!moved) openApp()   // tap (not drag) → open the app
                     true
                 }
@@ -217,11 +277,13 @@ class OverlayService : Service() {
     }
 
     fun update(
-        heading: Double, headingValid: Boolean, windRose: Boolean,
+        heading: Double, headingValid: Boolean, windRose: Boolean, gpsStale: Boolean,
         secondaryBearing: Double?, primaryColor: Long, secondaryColor: Long,
         northColor: Long, ringColor: Long, bgColor: Long, textColor: Long,
         lineLabels: Array<String>, lineValues: Array<String>, lineColors: IntArray,
+        lineShapes: IntArray,
         markerBearings: DoubleArray, markerColors: IntArray, markerScales: DoubleArray,
+        markerShapes: IntArray,
     ) {
         lastFlutterUpdate = SystemClock.elapsedRealtime() // Flutter is alive → it drives
         val v = view ?: return
@@ -229,18 +291,20 @@ class OverlayService : Service() {
         // Redraw only when something visible changed (the app already sends only
         // changed frames; this also covers a repeated frame).
         val same = v.heading == heading.toFloat() && v.headingValid == headingValid &&
-            v.windRose == windRose &&
+            v.windRose == windRose && v.gpsStale == gpsStale &&
             (v.secondaryBearing == sec || (v.secondaryBearing.isNaN() && sec.isNaN())) &&
             v.primaryColor == primaryColor.toInt() && v.secondaryColor == secondaryColor.toInt() &&
             v.northColor == northColor.toInt() && v.ringColor == ringColor.toInt() &&
             v.bgColor == bgColor.toInt() && v.textColor == textColor.toInt() &&
             v.lineLabels.contentEquals(lineLabels) && v.lineValues.contentEquals(lineValues) &&
             v.lineColors.contentEquals(lineColors) && v.markerBearings.contentEquals(markerBearings) &&
-            v.markerColors.contentEquals(markerColors) && v.markerScales.contentEquals(markerScales)
+            v.markerColors.contentEquals(markerColors) && v.markerScales.contentEquals(markerScales) &&
+            v.lineShapes.contentEquals(lineShapes) && v.markerShapes.contentEquals(markerShapes)
         if (same) return
         v.heading = heading.toFloat()
         v.headingValid = headingValid
         v.windRose = windRose
+        v.gpsStale = gpsStale
         v.secondaryBearing = sec
         v.primaryColor = primaryColor.toInt()
         v.secondaryColor = secondaryColor.toInt()
@@ -254,6 +318,8 @@ class OverlayService : Service() {
         v.markerBearings = markerBearings
         v.markerColors = markerColors
         v.markerScales = markerScales
+        v.lineShapes = lineShapes
+        v.markerShapes = markerShapes
         v.applyData()
     }
 

@@ -7,22 +7,32 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.view.View
+import com.elgassia.qthdashboard.OverlayGeometry as G
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.sin
 
 /**
- * Compact always-on-top compass, drawn natively to MIRROR the in-app bearing ring
- * (see `_BearingRingPainter` in home_screen.dart): same ring, North marker, heading
- * cursor/arrow, secondary dash and POI dots (city / waypoint / MOB).
+ * Compact always-on-top compass, drawn natively to MIRROR the dashboard dial
+ * (`BearingRingPainter` + `ArrowWidget`, lib/widgets/compass_painters.dart):
+ * the thick ring with N / E / S / W knocked out of it, intercardinal ticks,
+ * shaped target markers (POI circle, second POI square, waypoint / MOB
+ * diamond) with a black outline, nudged apart with a leader line when they
+ * overlap; arrow mode shows the heading arrows (secondary dimmed), wind-rose
+ * mode rotates the dial under a fixed index with the secondary-heading dash.
  *
- * Layout (≈ 200 × 84 dp):
- *   [ bearing ring + dots ]   087°
- *                             <info line 1>
- *                             <info line 2>
+ * Layout (≈ 236 dp wide):
+ *   [ dial ]  087°
+ *             ● <name …>      123°  4.2 km
+ *             ■ <name …>       98°  12 km
  *
- * All colours arrive as ARGB ints from Dart so the app's single palette (incl. the
- * pure-red night rule) stays authoritative; this view hard-codes no semantic colour.
+ * Each text line starts with its marker's shape, so line ↔ ring marker reads
+ * at night (when every colour is red). All colours arrive from Dart (the
+ * palette and its pure-red night rule stay authoritative); black — valid at
+ * night — is the only colour drawn here.
  */
 @SuppressLint("ViewConstructor")
 class OverlayView(context: Context) : View(context) {
@@ -32,8 +42,11 @@ class OverlayView(context: Context) : View(context) {
 
     // ── Data (set on the main thread, then invalidate) ─────────────────────────
     @Volatile var heading = 0f
-    @Volatile var headingValid = true
+    // Until the app's first frame: "---" and no arrow (not a believable 0°).
+    @Volatile var headingValid = false
     @Volatile var windRose = false
+    /** No GPS fix for a while: distances dimmed, "GPS?" by the heading. */
+    @Volatile var gpsStale = false
     @Volatile var secondaryBearing = Float.NaN
     // Fallbacks until Dart pushes its Palette colours (CONSTITUTION §4: they must
     // obey the night pure-red rule, G = B = 0): the kN1 / kN2 / kN0 ramp values.
@@ -41,222 +54,351 @@ class OverlayView(context: Context) : View(context) {
     @Volatile var secondaryColor = 0xFF9A0000.toInt()
     @Volatile var northColor = 0xFFFF0000.toInt()
     @Volatile var ringColor = 0xFF9A0000.toInt()
-    @Volatile var bgColor = 0xCC000000.toInt()
+    @Volatile var bgColor = 0xFF000000.toInt()
+    /** Heading number fallback and the wind-rose index (the dial's textPrimary). */
     @Volatile var textColor = 0xFFCC0000.toInt()
-    // Info lines (city / waypoint / MOB / anchor), each with its palette colour.
-    // Each line is a croppable [lineLabels] (name) plus an always-visible
-    // [lineValues] (heading + distance) drawn flush-right so it is never pushed off.
+    // Info lines (POI rows / waypoint / MOB / anchor), each with its palette
+    // colour and marker shape (-1: none). The label (name) is croppable; the
+    // value (bearing + distance) is drawn flush-right and never pushed off.
     @Volatile var lineLabels = arrayOf<String>()
     @Volatile var lineValues = arrayOf<String>()
     @Volatile var lineColors = IntArray(0)
-    // POI markers (parallel arrays): bearing°, ARGB colour, size scale.
+    @Volatile var lineShapes = IntArray(0)
+    // Ring markers (parallel arrays): bearing°, ARGB colour, size scale, shape.
     @Volatile var markerBearings = DoubleArray(0)
     @Volatile var markerColors = IntArray(0)
     @Volatile var markerScales = DoubleArray(0)
+    @Volatile var markerShapes = IntArray(0)
 
-    // Height depends ONLY on the number of info lines, so only re-layout when that
-    // count changes; every other frame is a cheap repaint.
-    private var measuredLineCount = -1
+    // The size depends only on the number of lines and the names (values are
+    // measured as a fixed widest template, so a distance going 999 m → 1.0 km
+    // never resizes the pill): re-layout only when those change; every other
+    // frame (heading, distances) is a cheap repaint.
+    private var measuredLabels: Array<String>? = null
+    private var measuredShapes: IntArray? = null
 
     /** Called (main thread) only after a field changed (OverlayService.update
      *  skips unchanged frames), so every call is a real redraw. */
     fun applyData() {
-        if (lineLabels.size != measuredLineCount) {
-            measuredLineCount = lineLabels.size
+        val labels = measuredLabels
+        if (labels == null || !labels.contentEquals(lineLabels) || !lineShapes.contentEquals(measuredShapes)) {
+            measuredLabels = lineLabels
+            measuredShapes = lineShapes
             requestLayout()
         }
         invalidate()
     }
 
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.LEFT }
+    private val regular = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
+    private val bold = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val letter = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        textAlign = Paint.Align.CENTER
+    }
+    private val path = Path()
+    private val rect = RectF()
+    private val fm = Paint.FontMetrics()
+    private var ax = 0f
+    private var ay = 0f
 
     // Geometry (kept in sync between onMeasure and onDraw).
-    private val padV get() = dp(9f)
-    private val headingH get() = dp(26f)
-    private val lineH get() = dp(14f)
-    private val compassMin get() = dp(70f)
+    private val padV get() = dp(8f)
+    private val padL get() = dp(10f)
+    private val padR get() = dp(10f)
+    private val dialS get() = dp(78f)
+    private val headingH get() = dp(28f)
+    // Glanceable from a car mount (UI review): the figures larger and bold, the
+    // name a little smaller.
+    private val lineH get() = dp(20f)
+    private val lineText get() = dp(13f)
+    private val valueText get() = dp(15.5f)
+    private val glyphR get() = dp(4.6f)
+
+    /** Width of the widest value ([VALUE_TEMPLATE]); set in onMeasure. */
+    private var valueTemplateW = 0f
+    private val textX get() = padL + dialS + dp(10f)
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val contentH = headingH + lineLabels.size * lineH
-        val h = (padV * 2 + maxOf(compassMin, contentH)).toInt()
-        setMeasuredDimension(dp(210f).toInt(), h)
+        val h = (padV * 2 + max(dialS, contentH)).toInt()
+        // Wide enough for the longest name next to the widest value, within
+        // [236 dp, 86 % of the screen (≤ 330 dp)]: longer names are ellipsized.
+        text.typeface = bold; text.textSize = valueText
+        val valueW = text.measureText(VALUE_TEMPLATE)
+        valueTemplateW = valueW
+        text.typeface = regular; text.textSize = lineText
+        var lineW = 0f
+        for (i in lineLabels.indices) {
+            val glyph = if (i < lineShapes.size && lineShapes[i] >= 0) glyphR * 2 + dp(5f) else 0f
+            lineW = max(lineW, glyph + text.measureText(lineLabels[i]) + dp(6f) + valueW)
+        }
+        // No lines (no fix yet, no anchor): just the dial and the heading.
+        text.typeface = bold; text.textSize = dp(24f)
+        val minW = if (lineLabels.isEmpty()) textX + text.measureText("359°") + padR else dp(236f)
+        val maxW = minOf(dp(330f), resources.displayMetrics.widthPixels * 0.86f)
+        val w = (textX + lineW + padR).coerceIn(minW, max(minW, maxW))
+        setMeasuredDimension(w.toInt(), h)
     }
 
     override fun onDraw(canvas: Canvas) {
         val w = width.toFloat(); val h = height.toFloat()
+        val opaqueBg = withAlpha(bgColor, 255)
 
         // Background pill
-        fill.style = Paint.Style.FILL; fill.color = bgColor
-        canvas.drawRoundRect(RectF(0f, 0f, w, h), dp(12f), dp(12f), fill)
+        fill.color = bgColor
+        rect.set(0f, 0f, w, h)
+        canvas.drawRoundRect(rect, dp(12f), dp(12f), fill)
 
-        val cx = dp(40f); val cy = h / 2f; val r = dp(28f)
+        drawDial(canvas, padL + dialS / 2f, h / 2f, dialS, opaqueBg)
 
-        // ── Ring ──────────────────────────────────────────────────────────────
-        stroke.color = ringColor
-        stroke.alpha = if (windRose) 180 else 70
-        stroke.strokeWidth = dp(if (windRose) 2f else 1.5f)
-        canvas.drawCircle(cx, cy, r, stroke)
-        stroke.alpha = 255
-
-        if (windRose) {
-            // Rotating cardinal/intercardinal ticks; North = red arc + pointer + "N".
-            for (i in 0 until 8) {
-                val rel = ((i * 45.0) - heading + 360.0) % 360.0
-                if (i == 0) {
-                    drawArc(canvas, cx, cy, r, rel, northColor, dp(5f), 18.0)
-                    drawTick(canvas, cx, cy, r, rel, northColor, dp(3f), dp(11f))
-                    drawText(canvas, "N", cx, cy, r - dp(20f), rel, northColor, dp(11f))
-                } else {
-                    val cardinal = i % 2 == 0
-                    drawTick(canvas, cx, cy, r, rel,
-                        withAlpha(ringColor, if (cardinal) 200 else 130),
-                        dp(if (cardinal) 2.6f else 1.4f), dp(if (cardinal) 8f else 6f))
-                }
-            }
-            if (!secondaryBearing.isNaN()) {
-                drawDash(canvas, cx, cy, r, (secondaryBearing - heading + 360f) % 360f,
-                    secondaryColor)
-            }
-            // Fixed heading cursor at the top (12 o'clock).
-            drawTriangle(canvas, cx, cy, r, 0.0, primaryColor, dp(9f))
-        } else {
-            // Absolute (North-up): 4-tick crosshair + needle to the heading.
-            for (q in 0 until 4) {
-                drawTick(canvas, cx, cy, r, q * 90.0, withAlpha(ringColor, 90),
-                    dp(1.4f), dp(5f))
-            }
-            drawTick(canvas, cx, cy, r, 0.0, northColor, dp(2f), dp(7f)) // North mark
-            // Secondary heading as a dimmed needle (matches the main dashboard).
-            if (!secondaryBearing.isNaN()) {
-                drawNeedle(canvas, cx, cy, r, secondaryBearing.toDouble(),
-                    withAlpha(secondaryColor, 97))   // ~0.38 opacity, like the main view
-            }
-            if (headingValid) drawNeedle(canvas, cx, cy, r, heading.toDouble(), primaryColor)
-        }
-
-        // ── POI dots (city / waypoint / MOB) ───────────────────────────────────
-        for (i in markerBearings.indices) {
-            val rel = if (windRose) (markerBearings[i] - heading + 360.0) % 360.0
-                      else markerBearings[i]
-            val scale = if (i < markerScales.size) markerScales[i] else 1.0
-            val color = if (i < markerColors.size) markerColors[i] else primaryColor
-            val (x, y) = pt(cx, cy, r, rel)
-            fill.style = Paint.Style.FILL
-            fill.color = withAlpha(color, 70)
-            canvas.drawCircle(x, y, dp(5f) * scale.toFloat(), fill)   // glow
-            fill.color = color
-            canvas.drawCircle(x, y, dp(3f) * scale.toFloat(), fill)   // dot
-            if (scale > 1.3) {                                        // MOB outline
-                stroke.color = withAlpha(if (windRose) northColor else color, 160)
-                stroke.strokeWidth = dp(1.3f)
-                canvas.drawCircle(x, y, dp(3f) * scale.toFloat() + dp(1.3f), stroke)
-            }
-        }
-
-        // ── Numeric heading + per-POI info lines ────────────────────────────────
-        val tx = dp(82f)
-        val rightX = w - dp(8f)                  // flush-right edge for values
-        // Vertically centre the whole text block (heading + lines).
+        // ── Numeric heading + per-row info lines ────────────────────────────────
+        val tx = textX
+        val rightX = w - padR
         val blockH = headingH + lineLabels.size * lineH
-        var y = (h - blockH) / 2f + dp(20f)   // baseline of the heading number
+        var y = (h - blockH) / 2f + dp(22f)   // baseline of the heading number
 
-        // Numeric heading uses the SOURCE colour (GPS green / TRK yellow / MAG
-        // white) like the main dashboard — not the neutral text colour.
-        text.color = primaryColor; text.isFakeBoldText = true; text.textSize = dp(22f)
+        // The heading number in the SOURCE colour (GPS / TRK / MAG), as on the dashboard.
+        text.color = primaryColor; text.typeface = bold; text.textSize = dp(24f)
         text.textAlign = Paint.Align.LEFT
-        canvas.drawText(if (headingValid) "${Math.round(heading)}°" else "---", tx, y, text)
+        val hs = if (headingValid) "${Math.round(heading) % 360}°" else "---"
+        canvas.drawText(hs, tx, y, text)
+        if (gpsStale) {
+            // The distances below are old: say so (GPS not delivering).
+            val hx = tx + text.measureText(hs) + dp(8f)
+            text.textSize = lineText; text.color = textColor
+            canvas.drawText("GPS?", hx, y, text)
+        }
 
-        text.isFakeBoldText = false; text.textSize = dp(11f)
+        val glyphR = glyphR
         for (i in lineLabels.indices) {
             y += lineH
-            text.color = if (i < lineColors.size) lineColors[i] else textColor
+            val color = if (i < lineColors.size) lineColors[i] else textColor
+            val shape = if (i < lineShapes.size) lineShapes[i] else -1
+            var lx = tx
+            if (shape >= 0) {
+                val gy = y - lineText * 0.36f
+                if (shape == ANCHOR) drawAnchor(canvas, lx + glyphR, gy, glyphR * 1.15f, color)
+                else {
+                    // Sized to fit the glyph box as on the dashboard (MarkerGlyph).
+                    val r = glyphR * 1.25f / max(1.25f, G.markerExtent(shape, 1.0).toFloat())
+                    fill.color = color; shapePath(lx + glyphR, gy, r, shape); canvas.drawPath(path, fill)
+                    if (shape == G.TRIANGLE) drawBang(canvas, lx + glyphR, gy, r)
+                }
+                lx += glyphR * 2 + dp(5f)
+            }
+            // Stale fix: the figures are old — drawn dimmed.
+            text.color = if (gpsStale && shape != ANCHOR) withAlpha(color, 110) else color
+            // The value flush-right FIRST (always visible), bold like the dashboard's
+            // distance; then the label cropped to the room that is left.
             val value = if (i < lineValues.size) lineValues[i] else ""
-            // Draw the value flush-right FIRST (always visible), then crop the label
-            // to whatever width remains so heading/distance is never pushed off-view.
+            text.typeface = bold; text.textSize = valueText
             text.textAlign = Paint.Align.RIGHT
             canvas.drawText(value, rightX, y, text)
-            val valueW = text.measureText(value)
+            // The name's room is measured against the widest value (not this
+            // one): it changes only on re-layout, so the ellipsis is cached.
+            text.typeface = regular; text.textSize = lineText
             text.textAlign = Paint.Align.LEFT
-            val labelMaxW = rightX - tx - valueW - dp(6f)
-            canvas.drawText(ellipsize(lineLabels[i], labelMaxW), tx, y, text)
+            canvas.drawText(fitted(i, lineLabels[i], rightX - lx - valueTemplateW - dp(6f)), lx, y, text)
         }
     }
 
-    // ── Geometry helpers (deg: 0 = up/North-of-frame, clockwise) ───────────────
+    // ── The dial (BearingRingPainter + ArrowWidget) ─────────────────────────────
 
-    private fun pt(cx: Float, cy: Float, r: Float, deg: Double): Pair<Float, Float> {
+    private fun drawDial(c: Canvas, cx: Float, cy: Float, s: Float, knock: Int) {
+        val ringR = G.ringRadius(s)
+        val nFs = G.northFontSize(s)
+        val ringW = max(dp(2f), s * 0.035f)
+        val rot = if (windRose) heading.toDouble() else 0.0
+        // Sets (ax, ay): no allocation per point (redrawn at compass rate).
+        fun at(deg: Double, r: Float) {
+            val a = Math.toRadians(deg - rot) - Math.PI / 2
+            ax = cx + r * cos(a).toFloat(); ay = cy + r * sin(a).toFloat()
+        }
+
+        // Ring + intercardinal ticks
+        stroke.color = ringColor; stroke.strokeWidth = ringW; stroke.strokeCap = Paint.Cap.BUTT
+        c.drawCircle(cx, cy, ringR, stroke)
+        stroke.strokeWidth = max(dp(1.5f), s * 0.03f); stroke.strokeCap = Paint.Cap.ROUND
+        for (i in 0 until 4) {
+            val b = 45.0 + i * 90
+            at(b, ringR + ringW / 2); val ox = ax; val oy = ay; at(b, ringR - s * 0.09f); val ix = ax; val iy = ay
+            c.drawLine(ox, oy, ix, iy, stroke)
+        }
+
+        // Cardinal letters ON the ring, knocked out of it (N largest, north colour)
+        for ((l, b) in LETTERS) {
+            val north = l == "N"
+            letter.textSize = if (north) nFs else nFs * 0.75f
+            letter.color = if (north) northColor else ringColor
+            at(b, ringR); val px = ax; val py = ay
+            val tw = letter.measureText(l)
+            val th = letter.textSize          // ≈ the line height (height 1.0 in Dart)
+            fill.color = knock
+            c.drawCircle(px, py, max(tw, th) * 0.62f, fill)
+            // Vertically centre the text on the ring point.
+            letter.getFontMetrics(fm)
+            c.drawText(l, px, py - (fm.ascent + fm.descent) / 2f, letter)
+        }
+
+        if (windRose) {
+            // Fixed heading index at 12 o'clock + the secondary-heading dash.
+            val t = s * 0.07f
+            val top = cy - ringR + nFs * 0.62f + dp(1f)
+            fill.color = textColor
+            path.reset(); path.moveTo(cx, top); path.lineTo(cx - t, top + t * 1.5f); path.lineTo(cx + t, top + t * 1.5f)
+            path.close(); c.drawPath(path, fill)
+            stroke.color = textColor; stroke.strokeWidth = max(dp(2f), s * 0.035f)
+            c.drawLine(cx, top + t * 1.4f, cx, cy - s * 0.04f, stroke)
+            if (!secondaryBearing.isNaN()) {
+                val sb = secondaryBearing.toDouble()
+                at(sb, ringR + ringW); val ox = ax; val oy = ay; at(sb, ringR - s * 0.14f); val ix = ax; val iy = ay
+                stroke.color = withAlpha(secondaryColor, 217) // 0.85
+                stroke.strokeWidth = max(dp(2.5f), s * 0.045f)
+                c.drawLine(ox, oy, ix, iy, stroke)
+            }
+        }
+
+        // Target markers (drawn last = on top of the ring and letters)
+        val dotR = G.markerRadius(s)
+        val outlineW = max(dp(2f), s * 0.028f)
+        val placed = placed(ringR, dotR, outlineW)
+        val leaderW = max(dp(2f), s * 0.025f)
+        for (p in placed) {
+            if (p.shownDeg == p.marker.bearingDeg) continue
+            at(p.marker.bearingDeg, ringR); val fx = ax; val fy = ay; at(p.shownDeg, ringR); val tx = ax; val ty = ay
+            stroke.color = Color.BLACK; stroke.strokeWidth = leaderW + outlineW
+            c.drawLine(fx, fy, tx, ty, stroke)
+            stroke.color = p.marker.color; stroke.strokeWidth = leaderW
+            c.drawLine(fx, fy, tx, ty, stroke)
+            fill.color = p.marker.color; c.drawCircle(fx, fy, leaderW * 1.4f, fill)
+            stroke.color = Color.BLACK; stroke.strokeWidth = outlineW
+            c.drawCircle(fx, fy, leaderW * 1.4f, stroke)
+        }
+        for (p in placed) {
+            at(p.shownDeg, ringR); val x = ax; val y = ay
+            shapePath(x, y, dotR * p.marker.scale.toFloat(), p.marker.shape)
+            fill.color = p.marker.color; c.drawPath(path, fill)
+            stroke.color = Color.BLACK; stroke.strokeWidth = outlineW; stroke.strokeJoin = Paint.Join.MITER
+            c.drawPath(path, stroke)
+            if (p.marker.shape == G.TRIANGLE) drawBang(c, x, y, dotR * p.marker.scale.toFloat())
+        }
+
+        // Arrow mode (north-up dial): the heading arrows, secondary dimmed (0.38).
+        if (!windRose) {
+            val size = G.arrowSize(s)
+            if (!secondaryBearing.isNaN()) {
+                drawArrow(c, cx, cy, size, secondaryBearing.toDouble(), withAlpha(secondaryColor, 97))
+            }
+            if (headingValid) drawArrow(c, cx, cy, size, heading.toDouble(), primaryColor)
+        }
+    }
+
+    // Marker placement depends only on the markers and the dial: computed once
+    // per change of them, not per compass-rate repaint (no allocation then:
+    // the arrays are compared to the ones it was computed for).
+    private var pB: DoubleArray? = null
+    private var pS: DoubleArray? = null
+    private var pSh: IntArray? = null
+    private var pC: IntArray? = null
+    private var pR = -1f
+    private var placedCache: List<G.Placed> = emptyList()
+
+    private fun placed(ringR: Float, dotR: Float, outlineW: Float): List<G.Placed> {
+        if (pR != ringR || !markerBearings.contentEquals(pB) || !markerScales.contentEquals(pS) ||
+            !markerShapes.contentEquals(pSh) || !markerColors.contentEquals(pC)) {
+            val ms = markerBearings.indices.map { i ->
+                G.Marker(
+                    markerBearings[i],
+                    if (i < markerColors.size) markerColors[i] else primaryColor,
+                    if (i < markerScales.size) markerScales[i] else 1.0,
+                    if (i < markerShapes.size) markerShapes[i] else G.CIRCLE)
+            }
+            placedCache = G.placeMarkers(ms, ringR.toDouble(), dotR.toDouble(), (outlineW + dp(1f)).toDouble())
+            pB = markerBearings; pS = markerScales; pSh = markerShapes; pC = markerColors; pR = ringR
+        }
+        return placedCache
+    }
+
+    /** [path] = [shape] centred on (x, y) with "radius" r (as paintMarkerShape). */
+    private fun shapePath(x: Float, y: Float, r: Float, shape: Int) {
+        path.reset()
+        when (shape) {
+            G.SQUARE -> { val h = r * 0.9f; path.addRect(x - h, y - h, x + h, y + h, Path.Direction.CW) }
+            G.DIAMOND -> {
+                val dd = r * 1.25f
+                path.moveTo(x, y - dd); path.lineTo(x + dd, y); path.lineTo(x, y + dd); path.lineTo(x - dd, y); path.close()
+            }
+            G.TRIANGLE -> {
+                val t = r * 1.4f // circumradius, centred on the centroid
+                path.moveTo(x, y - t); path.lineTo(x + t * 0.866f, y + t * 0.5f); path.lineTo(x - t * 0.866f, y + t * 0.5f)
+                path.close()
+            }
+            else -> path.addCircle(x, y, r, Path.Direction.CW)
+        }
+    }
+
+    /** The dashboard's ArrowWidget: a needle with a notch, tip 0.92, barbs 0.46 at ±140°. */
+    private fun drawArrow(c: Canvas, cx: Float, cy: Float, size: Float, deg: Double, color: Int) {
+        val rr = size / 2f
         val a = Math.toRadians(deg)
-        return Pair(cx + r * sin(a).toFloat(), cy - r * cos(a).toFloat())
+        val b = Math.toRadians(140.0)
+        val t = rr * 0.92f; val br = rr * 0.46f
+        val tx = cx + t * sin(a).toFloat(); val ty = cy - t * cos(a).toFloat()
+        val lx = cx + br * sin(a - b).toFloat(); val ly = cy - br * cos(a - b).toFloat()
+        val rx = cx + br * sin(a + b).toFloat(); val ry = cy - br * cos(a + b).toFloat()
+        path.reset(); path.moveTo(tx, ty); path.lineTo(rx, ry); path.lineTo(cx, cy); path.lineTo(lx, ly); path.close()
+        fill.color = color
+        c.drawPath(path, fill)
     }
 
     private fun withAlpha(color: Int, a: Int) =
         Color.argb(a, Color.red(color), Color.green(color), Color.blue(color))
 
-    private fun drawTick(c: Canvas, cx: Float, cy: Float, r: Float, deg: Double,
-                         color: Int, width: Float, len: Float) {
-        val (ox, oy) = pt(cx, cy, r, deg)
-        val (ix, iy) = pt(cx, cy, r - len, deg)
-        stroke.color = color; stroke.strokeWidth = width; stroke.strokeCap = Paint.Cap.ROUND
-        c.drawLine(ox, oy, ix, iy, stroke)
-    }
+    // Ellipsized names, per line: recomputed only when the name or its room
+    // changes (the value beside it changes with every few metres).
+    private val fitIn = HashMap<Int, Triple<String, Float, String>>()
 
-    private fun drawArc(c: Canvas, cx: Float, cy: Float, r: Float, centerDeg: Double,
-                        color: Int, width: Float, halfSpanDeg: Double) {
-        stroke.color = color; stroke.strokeWidth = width
-        stroke.strokeCap = Paint.Cap.ROUND; stroke.style = Paint.Style.STROKE
-        // Android arc: 0° = 3 o'clock, clockwise.  Our deg 0 = up = Android -90.
-        val start = (centerDeg - 90 - halfSpanDeg).toFloat()
-        c.drawArc(RectF(cx - r, cy - r, cx + r, cy + r), start, (halfSpanDeg * 2).toFloat(), false, stroke)
-    }
-
-    private fun drawTriangle(c: Canvas, cx: Float, cy: Float, r: Float, deg: Double,
-                             color: Int, len: Float) {
-        val (tx, ty) = pt(cx, cy, r - len, deg)
-        val (lx, ly) = pt(cx, cy, r, deg - 6)
-        val (rx, ry) = pt(cx, cy, r, deg + 6)
-        fill.style = Paint.Style.FILL; fill.color = color
-        c.drawPath(Path().apply { moveTo(tx, ty); lineTo(lx, ly); lineTo(rx, ry); close() }, fill)
-    }
-
-    private fun drawNeedle(c: Canvas, cx: Float, cy: Float, r: Float, deg: Double, color: Int) {
-        val (tx, ty) = pt(cx, cy, r * 0.92f, deg)
-        val (lx, ly) = pt(cx, cy, r * 0.40f, deg - 140)
-        val (rx, ry) = pt(cx, cy, r * 0.40f, deg + 140)
-        fill.style = Paint.Style.FILL; fill.color = color
-        c.drawPath(Path().apply {
-            moveTo(tx, ty); lineTo(lx, ly); lineTo(cx, cy); lineTo(rx, ry); close()
-        }, fill)
-    }
-
-    private fun drawDash(c: Canvas, cx: Float, cy: Float, r: Float, deg: Float, color: Int) {
-        val (ox, oy) = pt(cx, cy, r + dp(1f), deg.toDouble())
-        val (ix, iy) = pt(cx, cy, r - dp(9f), deg.toDouble())
-        stroke.color = withAlpha(color, 220); stroke.strokeWidth = dp(3f); stroke.strokeCap = Paint.Cap.ROUND
-        c.drawLine(ox, oy, ix, iy, stroke)
-    }
-
-    private fun drawDot(c: Canvas, cx: Float, cy: Float, r: Float, deg: Double, color: Int, rad: Float) {
-        val (x, y) = pt(cx, cy, r, deg)
-        fill.style = Paint.Style.FILL; fill.color = color
-        c.drawCircle(x, y, rad, fill)
-    }
-
-    private fun drawText(c: Canvas, s: String, cx: Float, cy: Float, r: Float, deg: Double,
-                         color: Int, size: Float) {
-        val (x, y) = pt(cx, cy, r, deg)
-        text.color = color; text.isFakeBoldText = true; text.textSize = size
-        text.textAlign = Paint.Align.CENTER
-        c.drawText(s, x, y + size / 3f, text)
-        text.textAlign = Paint.Align.LEFT
+    private fun fitted(i: Int, s: String, maxW: Float): String {
+        val hit = fitIn[i]
+        if (hit != null && hit.first == s && abs(hit.second - maxW) < 0.5f) return hit.third
+        val out = ellipsize(s, maxW)
+        fitIn[i] = Triple(s, maxW, out)
+        return out
     }
 
     private fun ellipsize(s: String, maxW: Float): String {
         if (maxW <= 0f) return ""
         if (text.measureText(s) <= maxW) return s
-        var out = s
-        while (out.isNotEmpty() && text.measureText("$out…") > maxW) out = out.dropLast(1)
-        return "$out…"
+        val n = text.breakText(s, true, max(0f, maxW - text.measureText("…")), null)
+        return s.substring(0, n).trimEnd() + "…"
+    }
+
+    /** The black "!" in the MOB triangle of "radius" r (as paintMarkerShape). */
+    private fun drawBang(c: Canvas, x: Float, y: Float, r: Float) {
+        val t = r * 1.4f
+        stroke.color = Color.BLACK; stroke.strokeWidth = t * 0.17f; stroke.strokeCap = Paint.Cap.ROUND
+        c.drawLine(x, y - t * 0.42f, x, y + t * 0.02f, stroke)
+        fill.color = Color.BLACK; c.drawCircle(x, y + t * 0.25f, t * 0.095f, fill)
+    }
+
+    /** A small anchor (the anchor-watch line): ring, shank, stock and arms. */
+    private fun drawAnchor(c: Canvas, x: Float, y: Float, r: Float, color: Int) {
+        stroke.color = color; stroke.strokeWidth = max(dp(1.4f), r * 0.28f); stroke.strokeCap = Paint.Cap.ROUND
+        c.drawCircle(x, y - r * 0.78f, r * 0.22f, stroke)          // ring
+        c.drawLine(x, y - r * 0.56f, x, y + r, stroke)              // shank
+        c.drawLine(x - r * 0.5f, y - r * 0.25f, x + r * 0.5f, y - r * 0.25f, stroke) // stock
+        rect.set(x - r * 0.85f, y - r * 0.15f, x + r * 0.85f, y + r)
+        c.drawArc(rect, 20f, 140f, false, stroke)                   // arms
+    }
+
+    private companion object {
+        /** The widest value a line shows (bearing + distance), for the width. */
+        const val VALUE_TEMPLATE = "359°  88.8 km"
+        /** Line glyph code for the anchor watch (after the marker shapes). */
+        const val ANCHOR = 10
+        val LETTERS = listOf("N" to 0.0, "E" to 90.0, "S" to 180.0, "W" to 270.0)
     }
 }

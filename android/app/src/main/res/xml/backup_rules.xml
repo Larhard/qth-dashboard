@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android auto-backup (Android 11 and older; data_extraction_rules.xml is the
+     Android 12+ copy). Only what the user made is backed up: the app's
+     settings store (GetStorage: favourites, notes, activations, waypoints /
+     MOB, pinned zones, guide ticks, settings). Everything else is downloaded
+     or derived (reference lists, POI packs, maps, tile caches, parsed tables,
+     park boundaries) and would only push the backup over its 25 MB quota,
+     when Android skips the backup altogether. Including a path excludes the
+     rest. -->
+<full-backup-content>
+    <include domain="root" path="app_flutter/GetStorage.gs" />
+    <include domain="root" path="app_flutter/GetStorage.bak" />
+</full-backup-content>

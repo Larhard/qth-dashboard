@@ -13,12 +13,16 @@ import '../utils/anchor_math.dart';
 /// have different shapes, not only colours — at night every colour is red,
 /// and colours alone are hard to tell apart (colour blindness, glare). The
 /// same shape is drawn next to the matching dashboard row ([MarkerGlyph]).
-///   circle  — dashboard POI (city / port / reference)
-///   diamond — waypoint: the active nav target and the MOB look the same
-///             (they differ only in how they were created; user decision
-///             2026-12-24 — a separate hollow/square nav marker was hard to see)
-///   square  — kept for callers that draw other symbols
-enum MarkerShape { circle, square, diamond }
+///   circle   — dashboard POI (city / port / reference)
+///   square   — the second dashboard POI row
+///   diamond  — the active nav waypoint
+///   triangle — MOB: a warning triangle with a black "!" knocked out of it,
+///              so at night (every colour red; MOB only brighter) it never
+///              passes for a waypoint (user decision 2026-12-26, replacing
+///              the shared waypoint / MOB diamond of 2026-12-24)
+/// The index is sent to the native overlay (OverlayGeometry codes): append
+/// new shapes, never reorder.
+enum MarkerShape { circle, square, diamond, triangle }
 
 /// What a compass-ring marker stands for; fixes its shape and size.
 ///
@@ -31,7 +35,7 @@ extension MarkerKindStyle on MarkerKind {
         MarkerKind.poi => MarkerShape.circle,
         MarkerKind.poi2 => MarkerShape.square,
         MarkerKind.nav => MarkerShape.diamond,
-        MarkerKind.mob => MarkerShape.diamond,
+        MarkerKind.mob => MarkerShape.triangle,
       };
 
   /// Size multiplier: waypoints (nav and MOB) share the MOB size.
@@ -47,8 +51,9 @@ extension MarkerKindStyle on MarkerKind {
 typedef BearingMarker = ({double bearingDeg, Color color, double sizeScale, MarkerShape shape});
 
 /// Fills [shape] centred on [c] with "radius" [r] (diamond half-diagonal
-/// 1.25 r, square half-side 0.9 r — similar visual weight), then strokes
-/// [outline] around it when given.
+/// 1.25 r, square half-side 0.9 r, triangle circumradius 1.4 r — similar
+/// visual weight), then strokes [outline] around it when given. The MOB
+/// triangle carries a black "!" (black is valid at night).
 void paintMarkerShape(Canvas canvas, Offset c, double r, MarkerShape shape, Paint fill, [Paint? outline]) {
   switch (shape) {
     case MarkerShape.circle:
@@ -68,6 +73,22 @@ void paintMarkerShape(Canvas canvas, Offset c, double r, MarkerShape shape, Pain
         ..close();
       canvas.drawPath(path, fill);
       if (outline != null) canvas.drawPath(path, outline);
+    case MarkerShape.triangle:
+      final t = r * 1.4; // circumradius; centred on the centroid
+      final path = Path()
+        ..moveTo(c.dx, c.dy - t)
+        ..lineTo(c.dx + t * 0.8660, c.dy + t * 0.5)
+        ..lineTo(c.dx - t * 0.8660, c.dy + t * 0.5)
+        ..close();
+      canvas.drawPath(path, fill);
+      if (outline != null) canvas.drawPath(path, outline);
+      // "!" knocked out in black.
+      final ink = Paint()
+        ..color = Colors.black
+        ..strokeWidth = t * 0.17
+        ..strokeCap = StrokeCap.round;
+      canvas.drawLine(Offset(c.dx, c.dy - t * 0.42), Offset(c.dx, c.dy + t * 0.02), ink);
+      canvas.drawCircle(Offset(c.dx, c.dy + t * 0.25), t * 0.095, Paint()..color = Colors.black);
   }
 }
 
@@ -77,6 +98,7 @@ double markerExtent(MarkerShape shape, double r) => switch (shape) {
       MarkerShape.circle => r,
       MarkerShape.square => r * 0.9 * math.sqrt2,
       MarkerShape.diamond => r * 1.25,
+      MarkerShape.triangle => r * 1.4,
     };
 
 /// A marker as drawn: [shownDeg] equals the marker's bearing unless it had
@@ -149,7 +171,8 @@ class _GlyphPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final r = math.min(size.width, size.height) / 2 / 1.25;
+    // Fits the box: the diamond's 1.25 r (as before), the triangle's 1.4 r.
+    final r = math.min(size.width, size.height) / 2 / math.max(1.25, markerExtent(shape, 1));
     paintMarkerShape(canvas, size.center(Offset.zero), r, shape, Paint()..color = color);
   }
 

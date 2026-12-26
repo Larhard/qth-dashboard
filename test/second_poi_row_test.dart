@@ -42,28 +42,18 @@ void main() {
 
   group('pure rules (no data needed)', () {
     const l = PoiCategory.cityLocal, r = PoiCategory.cityRegional, p = PoiCategory.pota, x = PoiCategory.sota;
-    test('secondOf: the saved one unless it is the first row\'s or inactive; else the first other', () {
-      expect(PoiService.secondOf([l, r, p], l, null), r);
+    test('secondOf: independent rows — the saved one while active, even the first row\'s', () {
       expect(PoiService.secondOf([l, r, p], l, p), p);
-      expect(PoiService.secondOf([l, r, p], p, p), l, reason: 'never the first row\'s');
+      expect(PoiService.secondOf([l, r, p], p, p), p, reason: 'the same as the first row is allowed');
+      expect(PoiService.secondOf([l, r, p], l, null), r, reason: 'not chosen yet: another one than the first');
       expect(PoiService.secondOf([l, r, p], l, x), r, reason: 'saved one disabled / no data');
-      expect(PoiService.secondOf([l], l, r), isNull);
+      expect(PoiService.secondOf([l], l, r), l, reason: 'only one active: that one');
       expect(PoiService.secondOf([], null, r), isNull);
-    });
-    test('the second row\'s cycle skips the first row\'s category', () {
-      final cands = [for (final c in [l, r, p, x]) if (c != l) c];
-      var s = r;
-      final seen = <PoiCategory>[];
-      for (var i = 0; i < 3; i++) {
-        s = PoiService.nextActive(cands, s)!;
-        seen.add(s);
-      }
-      expect(seen, [p, x, r]);
     });
   });
 
   // One sequence: CityService / PoiService are process-wide singletons.
-  test('second row: off by default; another category than the first; cycles, snaps, persists, preloads', () async {
+  test('second row: off by default; independent of the first; cycles, snaps, persists, preloads', () async {
     final store = GetStorage();
     await store.write('poi_current', PoiCategory.cityLocal.id);
     final cs = CityService.instance;
@@ -92,27 +82,29 @@ void main() {
     expect(town.category, PoiCategory.cityLocal);
     expect(city.category, PoiCategory.cityLarge);
 
-    // Long-press on the second row: every active category but the first row's.
+    // Long-press on the second row: every active category, the first row's
+    // TOWN included (independent rows).
     final seen = <PoiCategory>[];
-    for (var i = 0; i < 3; i++) {
+    for (var i = 0; i < 4; i++) {
       seen.add(poi.cycleSecond()!);
     }
-    expect(seen, [PoiCategory.cityRegional, PoiCategory.port, PoiCategory.cityLarge],
-        reason: 'wraps, never the first row\'s TOWN');
+    expect(seen, [PoiCategory.cityRegional, PoiCategory.cityLocal, PoiCategory.port, PoiCategory.cityLarge]);
     expect(poi.current, PoiCategory.cityLocal, reason: 'the first row is untouched');
 
-    // The first row cycles onto the second's category: the rows swap (the
-    // second shows what the first just left).
+    // Both rows on the same category: allowed, both keep it.
     expect(poi.cycleSecond(), PoiCategory.cityRegional);
-    expect(poi.cycle(), PoiCategory.port);
-    expect(poi.secondOrNull, PoiCategory.cityRegional, reason: 'not its category: unchanged');
-    expect(poi.cycle(), PoiCategory.cityLarge);
-    expect(poi.cycle(), PoiCategory.cityRegional);
-    expect(poi.secondOrNull, PoiCategory.cityLarge, reason: 'swapped with the first row');
-    expect(store.read<String>('poi_second'), PoiCategory.cityLarge.id);
-    poi.cycle();
+    expect(poi.cycleSecond(), PoiCategory.cityLocal);
+    expect(poi.secondOrNull, PoiCategory.cityLocal);
+    expect(poi.dashboardCategories, {PoiCategory.cityLocal});
+    expect(poi.nearestSecond(52.23, 21.01)!.label, poi.nearest(52.23, 21.01)!.label);
+    // The first row cycling never moves the second.
+    for (var i = 0; i < 4; i++) {
+      poi.cycle();
+      expect(poi.secondOrNull, PoiCategory.cityLocal);
+    }
     expect(poi.current, PoiCategory.cityLocal);
-    expect(poi.secondOrNull, PoiCategory.cityLarge);
+    expect(poi.cycleSecond(), PoiCategory.port);
+    expect(poi.cycleSecond(), PoiCategory.cityLarge);
     expect(poi.cycleSecond(), PoiCategory.cityRegional);
 
     // A disabled category is never shown in the second row.
@@ -121,12 +113,11 @@ void main() {
     await poi.setEnabled(PoiCategory.cityRegional, true);
     expect(poi.secondOrNull, PoiCategory.cityRegional);
 
-    // Only one category active: no second row (never the same as the first).
+    // Only one category active: both rows show it; nothing to cycle to.
     for (final c in PoiCategory.values) {
       if (c != PoiCategory.cityLocal) await poi.setEnabled(c, false);
     }
-    expect(poi.secondOrNull, isNull);
-    expect(poi.nearestSecond(52.23, 21.01), isNull);
+    expect(poi.secondOrNull, PoiCategory.cityLocal);
     expect(poi.cycleSecond(), isNull);
     for (final c in PoiCategory.values) {
       await poi.setEnabled(c, true);

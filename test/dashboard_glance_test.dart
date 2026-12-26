@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show PictureRecorder;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
@@ -539,13 +540,40 @@ void main() {
   });
 
   group('compass-ring markers: a shape per target type', () {
-    test('POI and waypoint shapes differ; nav waypoint looks like MOB', () {
-      expect(MarkerKind.nav.shape, MarkerKind.mob.shape);
+    test('every target type has its own shape; MOB never passes for a waypoint (night: all red)', () {
+      final shapes = [for (final k in MarkerKind.values) k.shape];
+      expect(shapes.toSet(), hasLength(MarkerKind.values.length), reason: 'one shape per kind');
+      expect(MarkerKind.nav.shape, MarkerShape.diamond);
+      expect(MarkerKind.mob.shape, MarkerShape.triangle);
       expect(MarkerKind.nav.sizeScale, MarkerKind.mob.sizeScale);
-      expect(MarkerKind.poi.shape, isNot(MarkerKind.mob.shape));
       expect(MarkerKind.nav.sizeScale, greaterThan(MarkerKind.poi.sizeScale));
-      expect(MarkerKind.mob.shape, MarkerShape.diamond);
       expect(MarkerKind.poi.shape, MarkerShape.circle);
+      // At night MOB is also the brightest red, the waypoint a dimmer one.
+      final night = Palette.of(false);
+      expect(night.emergency, isNot(night.nav));
+      expect(night.emergency.r, greaterThan(night.nav.r));
+      // The codes the native overlay knows (OverlayGeometry): never reordered.
+      expect([for (final s in MarkerShape.values) s.index], [0, 1, 2, 3]);
+      expect(MarkerShape.values.last, MarkerShape.triangle);
+    });
+
+    testWidgets('the MOB triangle carries a black "!" (paints; differs from the diamond)', (t) async {
+      Future<List<int>> render(MarkerShape s) async {
+        final rec = PictureRecorder();
+        paintMarkerShape(Canvas(rec), const Offset(20, 20), 10, s, Paint()..color = kN0);
+        final img = await rec.endRecording().toImage(40, 40);
+        final bytes = (await img.toByteData())!.buffer.asUint8List();
+        return bytes;
+      }
+      late List<int> tri, dia;
+      await t.runAsync(() async {
+        tri = await render(MarkerShape.triangle);
+        dia = await render(MarkerShape.diamond);
+      });
+      int px(List<int> b, int x, int y) => b[(y * 40 + x) * 4]; // red channel
+      expect(px(tri, 20, 17), lessThan(60), reason: 'the "!" bar is black inside the triangle');
+      expect(px(dia, 20, 17), greaterThan(200), reason: 'the diamond is solid there');
+      expect(px(tri, 20, 26), greaterThan(200), reason: 'triangle base filled');
     });
 
     group('markers at (nearly) the same bearing stay visible', () {
@@ -624,7 +652,7 @@ void main() {
           t.widget<MarkerGlyph>(find.descendant(of: find.byType(row), matching: find.byType(MarkerGlyph))).shape;
       expect(glyphIn(CitySection), MarkerShape.circle);
       expect(glyphIn(NavWaypointCard), MarkerShape.diamond);
-      expect(glyphIn(MobSection), MarkerShape.diamond);
+      expect(glyphIn(MobSection), MarkerShape.triangle);
     });
 
     test('the second POI row: a square, unlike the first row and the waypoints', () {

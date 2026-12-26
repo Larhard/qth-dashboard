@@ -82,6 +82,11 @@ abstract final class DisplayTuning {
   /// A MOB dropped from a fix older than this asks for a fresh fix and moves
   /// the point to it; the MOB card shows the position's age until then (§5.4).
   static const int mobStaleFixS = 10;
+
+  /// The floating overlay dims its distances and shows "GPS?" after this long
+  /// without a fix (background fixes come ≤ 20 s apart plus a keep-alive
+  /// fix: longer means GPS is not delivering, e.g. location refused).
+  static const int overlayStaleFixS = 60;
 }
 
 /// Nearby points of interest (cities, ports, amateur-radio references).
