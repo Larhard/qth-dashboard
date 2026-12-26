@@ -350,6 +350,8 @@ class _HomeScreenState extends State<HomeScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     _holdTicker = createTicker(_onHoldTick);
+    // The alarm splash's hold lifts the anchor through the same path as Lift.
+    AnchorService.instance.liftHandler = _liftFromAlarm;
     _syncPocketLock();
     _gpsOnLock = GetStorage().read<bool>('gps_on_lock') ?? false;
     AnchorService.instance.onStateChanged = _onAnchorStateChanged;
@@ -402,6 +404,7 @@ class _HomeScreenState extends State<HomeScreen>
     WidgetsBinding.instance.removeObserver(this);
     _holdTicker.dispose();
     AnchorService.instance.onStateChanged = null;
+    if (AnchorService.instance.liftHandler == _liftFromAlarm) AnchorService.instance.liftHandler = null;
     ReferenceService.instance.revision.removeListener(_recomputePoi);
     ActivationService.instance.revision.removeListener(_onActivationChange);
     InZoneService.instance
@@ -1476,7 +1479,11 @@ class _HomeScreenState extends State<HomeScreen>
     return r ?? false;
   }
 
-  void _liftAnchor() {
+  void _liftFromAlarm() {
+    if (mounted) _liftAnchor(fromAlarm: true);
+  }
+
+  void _liftAnchor({bool fromAlarm = false}) {
     final prev = AnchorService.instance.prevGpsOnLock;
     AnchorService.instance.liftAnchor();
     // Disarm in-process + stop the background service.
@@ -1488,9 +1495,9 @@ class _HomeScreenState extends State<HomeScreen>
     // Restore normal (foreground) stream settings — see GpsTuning.profile.
     _sensors.startForegroundGps();
     setState(() {});
-    _showSettingSnack(
-      'Anchor lifted. GPS-on-lock ${prev ? 'stays on' : 'turned off'}.',
-    );
+    _showSettingSnack(fromAlarm
+        ? 'Alarm acknowledged — anchor lifted. Drop it again to re-arm.'
+        : 'Anchor lifted. GPS-on-lock ${prev ? 'stays on' : 'turned off'}.');
   }
 
   // ── Anchor card colours ───────────────────────────────────────────────────

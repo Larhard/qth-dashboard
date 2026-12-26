@@ -285,6 +285,23 @@ class AnchorService {
     return ok;
   }
 
+  /// Lifts the anchor the way the app's Lift does (registered by the home
+  /// screen: it also restores the GPS settings). Null: only the service side.
+  VoidCallback? liftHandler;
+
+  /// A full ALARM acknowledged (3-second hold on the splash) = the anchor is
+  /// lifted (user decision 2026-12-26): the watch stops and nothing rings
+  /// again until the anchor is dropped again.
+  void liftFromAlarm() {
+    final h = liftHandler;
+    if (h != null) {
+      h();
+    } else {
+      liftAnchor();
+      stopWatch();
+    }
+  }
+
   /// Stop the native watch (disarms in-process, stops the service).
   Future<void> stopWatch() async {
     try {

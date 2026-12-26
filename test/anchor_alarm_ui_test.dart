@@ -143,6 +143,8 @@ void main() {
             return null;
           case 'startAnchorService':
             return startOk;
+          case 'stopAnchorService':
+            return null;
           case 'startTestAlarm':
             return testAllowed;
           case 'notificationStatus':
@@ -217,7 +219,7 @@ void main() {
       expect(tapped, 1);
     });
 
-    testWidgets('hold 3 s mutes through the native authority; a short press does not', (t) async {
+    testWidgets('hold 3 s on the ALARM lifts the anchor (acknowledged); a short press does not', (t) async {
       await pumpApp(t);
       svc.debugSetActive();
       svc.applySnapshot(_snap(level: 2, drag: 2, dist: 70));
@@ -230,6 +232,7 @@ void main() {
       await g.up();
       await t.pump(const Duration(seconds: 2));
       expect(calls, isNot(contains('muteAnchor')));
+      expect(calls, isNot(contains('stopAnchorService')));
       expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
 
       // The host polls natively every second: keep answering the alarm until
@@ -242,11 +245,31 @@ void main() {
       await t.pump();
       await g.up();
       await t.pump();
-      expect(calls, contains('muteAnchor'));
-      // Only what was shown is muted: DRAG at level 2, overall ALARM.
-      expect(muteArgs, {'levels': [2, 0, 0, 0], 'state': 2});
+      // User decision 2026-12-26: a full alarm acknowledged = the anchor
+      // lifted (re-drop to re-arm) — never a mute that could ring again.
+      expect(calls, contains('stopAnchorService'));
+      expect(calls, isNot(contains('muteAnchor')));
+      expect(svc.isActive, isFalse);
       expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsNothing);
-      expect(svc.isMuted, isTrue);
+    });
+
+    testWidgets('hold 3 s on a WARNING mutes only what was shown (the anchor stays)', (t) async {
+      await pumpApp(t);
+      svc.debugSetActive();
+      svc.applySnapshot(_snap(level: 1, drag: 1, dist: 45));
+      nativeSnapshot = _snap(level: 1, drag: 1, dist: 45);
+      afterMute = _snap(level: 0, drag: 1, dist: 45, mutedDrag: true);
+      await t.pump();
+      final g = await t.startGesture(t.getCenter(find.byKey(const ValueKey('anchorMuteHold'))));
+      await t.pump();
+      await t.pump(const Duration(milliseconds: 3100));
+      await t.pump();
+      await g.up();
+      await t.pump();
+      expect(calls, contains('muteAnchor'));
+      expect(calls, isNot(contains('stopAnchorService')));
+      expect(muteArgs, {'levels': [1, 0, 0, 0], 'state': 1});
+      expect(svc.isActive, isTrue);
     });
 
     testWidgets('"Remove animations" on: a short press still does not mute; the hold is 3 real seconds', (t) async {
@@ -270,20 +293,20 @@ void main() {
       for (var i = 0; i < 60; i++) {
         await t.pump(const Duration(milliseconds: 16)); // the sweep runs back
       }
-      expect(calls, isNot(contains('muteAnchor')), reason: 'half a second is not a mute');
+      expect(calls, isNot(contains('stopAnchorService')), reason: 'half a second is not an acknowledgement');
       expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
 
       g = await t.startGesture(t.getCenter(hold));
       for (var i = 0; i < 100; i++) {
         await t.pump(const Duration(milliseconds: 16)); // 1.6 s
       }
-      expect(calls, isNot(contains('muteAnchor')), reason: 'still holding, not 3 s yet');
+      expect(calls, isNot(contains('stopAnchorService')), reason: 'still holding, not 3 s yet');
       for (var i = 0; i < 100; i++) {
         await t.pump(const Duration(milliseconds: 16)); // 3.2 s in all
       }
       await g.up();
       await t.pump();
-      expect(calls, contains('muteAnchor'));
+      expect(calls, contains('stopAnchorService'));
     });
 
     testWidgets('a hold restarts when the shown causes change under the finger', (t) async {
@@ -300,6 +323,7 @@ void main() {
       await t.pump(const Duration(milliseconds: 1100)); // host poll picks it up
       await t.pump(const Duration(milliseconds: 1200));
       expect(calls, isNot(contains('muteAnchor')));        // 3 s total, but restarted
+      expect(calls, isNot(contains('stopAnchorService'))); // a warning hold never lifts
       expect(find.byKey(const ValueKey('anchorAlarmOverlay')), findsOneWidget);
       await g.up();
       await t.pump();
@@ -368,12 +392,13 @@ void main() {
       expect(find.text('Alarm latched — the cause has cleared'), findsOneWidget);
     });
 
-    testWidgets('the alarm screen says how to lift (Menu), not "Waypoints screen"', (t) async {
+    testWidgets('the alarm screen says the hold lifts the anchor and how to re-arm', (t) async {
       await pumpApp(t);
       svc.debugSetActive();
       svc.applySnapshot(_snap(level: 2, drag: 2, dist: 70));
       await t.pump();
-      expect(find.text('Hold to mute, then lift or re-drop from Menu → Anchor.'), findsOneWidget);
+      expect(find.text('HOLD 3s TO LIFT ANCHOR'), findsOneWidget);
+      expect(find.textContaining('drop the anchor again (Menu → Anchor) to re-arm'), findsOneWidget);
       expect(find.textContaining('Waypoints'), findsNothing);
     });
 

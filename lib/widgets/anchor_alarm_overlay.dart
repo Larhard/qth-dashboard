@@ -17,9 +17,13 @@ import '../theme/palette.dart';
 ///                          app is inset above it (never covered): MOB and the
 ///                          anchor sheet's actions stay reachable.
 ///
-/// Muting is always a deliberate 3-second hold; it mutes only the causes (and
-/// levels) shown while the user held — the hold restarts whenever they change,
-/// and the native authority re-rings any cause that appears or worsens.
+/// Every acknowledgement is a deliberate 3-second hold:
+///   • on the ALARM splash it LIFTS the anchor (user decision 2026-12-26: a full
+///     alarm means check everything and drop again to re-arm — nothing may ring
+///     again in the middle of that emergency);
+///   • on the WARNING banner it mutes only the causes (and levels) shown while
+///     the user held — warnings are transient; one that escalates to an alarm
+///     rings. The hold restarts whenever what is shown changes.
 ///
 /// The host itself polls the native snapshot once per second while an anchor is
 /// active and the app is in the foreground (ONE periodic timer, only then), so
@@ -115,9 +119,15 @@ class _AnchorAlarmHostState extends State<AnchorAlarmHost>
     }
   }
 
+  /// The current hold began on the ALARM splash (it then lifts the anchor).
+  bool _holdOnAlarm = false;
+
   void _onMuteProgress() {
     // Remember what was on screen when the hold started.
-    if (_mute.value > 0 && _holdKey == null) _holdKey = _svc.shownKey;
+    if (_mute.value > 0 && _holdKey == null) {
+      _holdKey = _svc.shownKey;
+      _holdOnAlarm = _alarm;
+    }
     if (_mute.value == 0) _holdKey = null;
     // The real-time clock of the hold: runs while the sweep moves forward.
     if (_mute.status == AnimationStatus.forward) {
@@ -141,7 +151,12 @@ class _AnchorAlarmHostState extends State<AnchorAlarmHost>
     _holdKey = null;
     _resetHeld();
     if (!heldLongEnough) return; // never shorter than the deliberate hold
-    if (!sameAsShown) return; // the alarm changed under the finger: hold again
+    if (_holdOnAlarm && _alarm) {
+      // A full alarm acknowledged = the anchor lifted (re-drop to re-arm).
+      _svc.liftFromAlarm();
+      return;
+    }
+    if (!sameAsShown || _alarm) return; // changed under the finger (e.g. now an alarm): hold again
     _svc.mute(shownLevels: _svc.shownLevels, shownState: _svc.level.index);
   }
 
@@ -286,12 +301,11 @@ class AnchorAlarmOverlay extends StatelessWidget {
                               textAlign: TextAlign.center,
                               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: fg)),
                         const SizedBox(height: 48),
-                        // Mute — must HOLD for 3 s (a tap won't dismiss it).
-                        MuteHoldButton(controller: muteController, color: fg),
+                        // Acknowledge = lift — must HOLD for 3 s (a tap won't).
+                        MuteHoldButton(controller: muteController, color: fg, action: 'LIFT ANCHOR'),
                         const SizedBox(height: 16),
-                        // SAFETY: this splash only allows muting; lifting /
-                        // re-dropping is on the anchor card's sheet / Menu.
-                        Text('Hold to mute, then lift or re-drop from Menu → Anchor.',
+                        Text('Holding lifts the anchor: the watch stops. Check everything, '
+                            'then drop the anchor again (Menu → Anchor) to re-arm.',
                             key: const ValueKey('anchorAlarmHint'),
                             textAlign: TextAlign.center,
                             style: TextStyle(
@@ -364,14 +378,17 @@ class AnchorWarningBanner extends StatelessWidget {
   }
 }
 
-/// Hold-to-mute control with a MOB-style progress bar. A tap does nothing; the
-/// owner's status listener mutes after a continuous 3-second hold.
+/// Hold-to-acknowledge control with a MOB-style progress bar. A tap does
+/// nothing; the owner's status listener acts after a continuous 3-second hold
+/// ([action]: MUTE on the warning banner, LIFT ANCHOR on the alarm splash).
 class MuteHoldButton extends StatelessWidget {
   final AnimationController controller;
   final Color color;
   final bool compact;
+  final String action;
 
-  const MuteHoldButton({super.key, required this.controller, required this.color, this.compact = false});
+  const MuteHoldButton(
+      {super.key, required this.controller, required this.color, this.compact = false, this.action = 'MUTE'});
 
   @override
   Widget build(BuildContext context) {
@@ -399,7 +416,7 @@ class MuteHoldButton extends StatelessWidget {
               Text(
                   controller.value > 0
                       ? 'KEEP HOLDING…'
-                      : (compact ? 'HOLD 3s\nTO MUTE' : 'HOLD 3s TO MUTE'),
+                      : (compact ? 'HOLD 3s\nTO $action' : 'HOLD 3s TO $action'),
                   textAlign: TextAlign.center,
                   style: TextStyle(
                       fontSize: compact ? 12 : 16,
